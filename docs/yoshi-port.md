@@ -882,3 +882,89 @@ binary shrank **-25.10 MiB (-11.5%)** and `unlimited` improved 1% low (`15.0 fps
 - Vulkan verification (`4610` frames, `CRAFTED_SCENE_SCALE=80`, `CRAFTED_UPSCALER=fsr`): `0` validation errors,
   `0` shader failures, `0` `draws skipped`, `637` `.spv` regenerated. Visual comparison at frames `1700`, `3000`
   and `4600`: smooth, faithful Bokeh DoF in foreground and background, without artificial edge halos.
+
+## Deep FPS and 1% low optimization pass (2026-12-25)
+
+### Phase 1: diagnostic findings (temporary instrumentation, removed)
+
+Measurements over 2,408 frames (2,404 presents) in Rail-Yard Run (1080p FSR 1, sharpness 80, warm `pipeline-cache.bin`,
+no `--shot`) with temporary `F1-*` instrumentation; the instrumentation was removed before any commit.
+
+- **Steady state (frames 1800..2400, unlimited)**: wall `9.360 ms/frame` (`106.8 fps`); process CPU `27.917 ms/frame`
+  (user `22.031`, kernel `5.885`); guest `24.245 ms/frame` across 23 threads; host `3.672 ms/frame` across 43 threads.
+  Per frame on the replay path: `exec` `3.877 ms` (`walk` `3.296`, mirror begin `0.402`, mirror sync `0.210` in 56.5
+  calls, uniform snapshot `0.138`, queue submit `0.469` in 4.7 calls); `78,689` indirect dispatches and `9,199` host
+  calls (9,180 NVN). `tracking cpu` was `0.605-0.647 ms/frame` (`pre-snap` `0.394-0.432`, syncs `0.211-0.215`).
+- **Worst frames over 100 ms**: frame 4 startup `2.47 s`; frame 126 `1.49 s` (RomFS `226.5 ms`/208.2 MiB, 14,732 host
+  calls `318 ms`); frame 766 `714 ms` (pool init `99.0 ms`/21 pools, texture image `11.0 ms`/852, deswizzle `32.7 ms`/
+  839, replay walk `152.8 ms`, 522,623 host calls `340 ms`); frame 1608 `691 ms` (pool init `75.7 ms`/11 pools, replay
+  walk `54.2 ms`, 132,094 host calls `191 ms`); frame 775 `421 ms` (pool init `130.4 ms`/25 pools). Pool init cost is
+  external host-pointer import: `mem_thaw` `0.00 ms`, `vkGetMemoryHostPointerPropertiesEXT` occasionally 5-11 ms and
+  `vkAllocateMemory` about 0.3-0.5 ms/MiB (16 MiB pool 6.8-7.4 ms, 32 MiB 10.6-11.0 ms).
+- **Mirror merges**: `4.863 MiB/frame` in 4-5 dispatches from 10 storage-texel snapshots in the fragment stage (handles
+  `0x48`, `0x4a`, `0x4c`; programs `40682`, `40683`, `2324`, `215`): `3840 KiB + 960 KiB + 120 KiB + 60 KiB + 114 KiB`.
+  At frame 2100 the mirror vs snapshot diff was `0` changed 32-bit words in all 6 checked ranges (0.0%); CPU merge cost
+  is only `0.027 ms/frame`, so no semantic shortcut was taken.
+- **GPU passes**: at frame 2100 (unlimited) the two `2389x1345` passes (viewport `1913x1080`, full-buffer scissor) took
+  `605.6 us` (57 draws) and `13.9 us` (11 draws), plus about `90 us` for the `1024x512`..`2x1` mip chain; total render
+  passes `715.3 us` (`266 us` at 60 fps). The 35.7% buffer area outside the viewport is unused, but passes are only
+  about `0.6 ms` of the `6.9-7.9 ms` measured GPU average; FSR 1 accounts for about `1.1-1.2 ms` (bilinear game upscale
+  `gpu avg 5.72-6.07 ms` vs FSR 1 `6.88-7.26 ms`), RCAS about `0.5 ms` (sharpness 0: `6.37-6.70 ms`). Clamping render
+  area was therefore not worth the risk.
+- **Replay draw breakdown**: draws/dispatches 68-70% of `walk` (`~30k cycles/op`, 142-231 draws/frame), target/barrier/
+  clear 16-18% (`~11-13k cycles/op`), binds 10-12%, transfers 1-3%. Inside draw preparation: `bind_resources` 35%
+  (descriptor loop 53-57%, set commands 35-38%, support 4%), shader/pass/feedback 28%, pipeline bind + dynamic state
+  14.5%, feedback/vertex/occlusion 7%, scene/fixed/stats 6%, `vkCmdDraw*` 3.7%, pipeline lookup 3.5%.
+
+### Phases 2 and 3: runtime and recompiler codegen
+
+- Runtime candidates from the Phase 1 hotspots (mirror snapshot merge, pre-snap queries, descriptor loop, barrier
+  count, render-area clamp, `rt_dispatch` cache, SIMD helpers) were profiled or prototyped; none beat the existing
+  tuned paths and run-to-run variance (about 1-2%) enough to keep, so no runtime source change was committed.
+  `simd_fp.h` already takes the `RT_FPNATIVE` fast path skipping FOKT checks for plain arithmetic, and `--fpnative`
+  was already enabled by default.
+- Recompiled guest CPU averaged 24.2 ms/frame across 23 threads, but Phase 1 did not isolate a codegen bottleneck;
+  `recomp/gen.py --fpnative` regeneration (369 chunks plus an 11+ minute full build) was not justified and was skipped.
+
+### Phase 4: PGO (kept)
+
+- `tools/build_game.py --pgo-gen` now adds `-DCRAFTED_PGO_GEN` to the runtime flags so `plat_exit` calls
+  `__llvm_profile_dump()` before `ExitProcess` (commit `172db79`); without the define compiler-rt's atexit handler is
+  never run and no `.profraw` is written.
+- Profile collected over 2,404 frames covering title, menus, world map, Rail-Yard Run gameplay and pause
+  (`LLVM_PROFILE_FILE`), merged with `llvm-profdata merge` (136.2 MiB), then full build with `--pgo-use` (16m35s).
+  `--lto thin` stayed off (optional): a full ThinLTO link of about one million lines of generated C was not evaluated
+  after the runtime-only smoke, to avoid an unverified long link.
+- **Baseline vs PGO** (same 2,404-frame runs, 1080p FSR 1, warm `pipeline-cache.bin`, no `--shot`; two runs each):
+
+| Metric (unlimited) | Baseline `b61b6c0` (run 1 / run 2) | PGO `--pgo-use` (run 1 / run 2) |
+| :--- | :---: | :---: |
+| Total time / mean FPS | `35.8 s` / `67.5 fps`; `35.1 s` / `68.8 fps` | `34.3 s` / `70.4 fps`; `34.1 s` / `70.9 fps` |
+| 1% low | `13.7 fps`; `14.8 fps` | `13.7 fps`; `14.7 fps` |
+| Frames `>25 / >50 / >100 ms` | `95/38/17`; `97/40/18` | `86/42/19`; `96/42/18` |
+| Steady f1800 interval / replay | `8.68 ms (115.2 fps)` / `3.03 ms`; `8.20 ms (121.9 fps)` / `3.03 ms` | `7.45 ms (134.3 fps)` / `2.93 ms`; `7.37 ms (135.7 fps)` / `2.72 ms` |
+| Steady f2400 interval / replay | `9.05 ms (110.5 fps)` / `4.55 ms`; `8.68 ms (115.3 fps)` / `4.80 ms` | `7.82 ms (127.9 fps)` / `3.82 ms`; `9.42 ms (106.2 fps)` / `5.70 ms` |
+| GPU avg f1800 / f2400 | `7.23 / 7.53 ms`; `6.88 / 7.26 ms` | `6.16 / 6.57 ms`; `6.16 / 7.03 ms` |
+| `tracking cpu` f1800 / f2400 | `0.687 / 0.618 ms`; `0.667 / 0.581 ms` | `0.759 / 0.591 ms`; `0.627 / 0.932 ms` |
+| Worst-frame replay max | `154.0 ms` (f766); `154.2 ms` (f782) | `152.1 ms` (f796); `60.8 ms` (f1624) |
+| `yoshi_game.exe` | `193.17 MiB` (`202,552,320 B`) | `192.41 MiB` (`201,755,648 B`) |
+
+- At capped 60 fps with `CRAFTED_VK_PRESENT=fifo` both builds stay at `60.0 fps` in gameplay; PGO shows no material
+  change there (CPU headroom), as expected. PGO's measured win is on the CPU/uncapped path.
+
+### Phase 5: deployment, validation and release
+
+- Deployed `build\pgo_use\yoshi_game.exe` to `Yoshi-PC\game\yoshi_game.exe` (`201,755,648 B`, SHA-256
+  `d5985d1c5660b3ca38293b3d6b0bdf5ac2f5ec92ac2abeb4ebc7596258d30c15`); `Slot00`, `settings.ini`, profile and launcher
+  were not touched.
+- Verification on the deployed build: `--selftest` and `--probe-loader` passed `0 failures`; Vulkan 600 frames `0`
+  validation/shader errors, `0` unimplemented, `0` draws skipped; `CRAFTED_DESWIZZLE=check` 1,600 frames `0 differ`;
+  `CRAFTED_BIND_INC=check` 2,404 frames `0 mismatches`; visual capture at frame 1000 `1920x1080` clean; applicable
+  Python tests (`check_content.py`, `audit_exefs_test.py`, `check_content_test.py`, `extract_test.py`,
+  `game_profile_test.py`, `game_profile_c_test.py`, `hostenv_test.py`, `nvn_tex_test.py`, `xlate_smoke.py`) exit 0
+  (the Linux-only `linux_toolchain_smoke.py` requires a Linux toolchain and `settings_test.py` cannot spawn ninja from a
+  repo path with spaces); Blood `blood.exe test` `25/25 passed`, `0 failed`, `0 skipped`, `0 refused`.
+- Release assets (`github-release\`): regenerated only `CraftedRecomp-0.1.0-windows-x64.zip`
+  (`7,258,369 B` / `6.9 MiB`, SHA-256 `5164bf9a1814689b91cfed062c14c3bc53e7649cfeeaeef45d84fe55ba364c50`), `release.json`
+  and `SHA256SUMS`; toolchain zip left intact (`190,528,271 B`, SHA-256
+  `58cc23bcfe8590c9f485e796698d9ba6e58e924a582158fc83869090d04b07a`).

@@ -80,9 +80,12 @@ so async pipeline compilation stays active as in real gameplay):
 | **A0 baseline** *(no `--shot`)* | Clean baseline before Phase A/B | `70.5 fps` / `14.9 fps` | `36 / 17` | `0.881 ms/f` (`pre-snap 0.641`) | `218.27 MiB` (`228,868,608 B`) |
 | **Phase A (`5c173e5`)** | Double-buffered `vk_guest_written`, draw-loop cuts, `CRAFTED_BIND_INC=1` (`0 mismatches`), async `rumble_thread` | `71.2 fps` (`a13_unlim`; steady-state f2280 `118.6 -> 124.1 fps`, replay `4.91 -> 4.45 ms`) | `38 / 18` (`a13_unlim`) | `0.835 ms/f` (`fa_unlim`) | `218.27 MiB` (`228,876,288 B`) |
 | **Phase B (`3d443e4`)** | `--fpnative` (native IEEE-754 x86-64 + `FPCR.RMode -> MXCSR.RC`) + `-march=x86-64-v3` | `68.6 fps` / **`15.0 fps`** | **`34 / 16`** | **`0.805 ms/f`** (`pre-snap 0.548`, `22.5` queries) | **`193.17 MiB` (-11.5% / -25.10 MiB)** |
+| **Deep pass baseline (`b61b6c0`, no `--shot`)** | Clean baseline before the deep optimization pass (two runs) | `67.5-68.8 fps` / `13.7-14.8 fps` | `38-42 / 17-18` | `0.67 ms/f` (`pre-snap 0.44`) | `193.17 MiB` (`202,552,320 B`) |
+| **PGO (`--pgo-gen` + `--pgo-use`)** | Profile-guided build of recompiled code and runtime; `--pgo-gen` exit flush fixed in `172db79` (two runs) | **`70.4-70.9 fps`** / `13.7-14.7 fps` (steady f1800 `115-122 -> 134-136 fps`, replay `3.03 -> 2.72-2.93 ms`, GPU `6.9-7.2 -> 6.2 ms`) | **`42 / 18-19`** | `0.63-0.76 ms/f` (`pre-snap 0.41-0.57`) | **`192.41 MiB`** (`201,755,648 B`) |
 
-Full benchmark methodology and rejected experiments (e.g. `CRAFTED_GPL_DRAW_BUILD=0`, `CRAFTED_REPLAY_WORKERS=2`,
-`TEX_ASYNC`) are documented in [`docs/yoshi-port.md`](docs/yoshi-port.md).
+Full benchmark methodology, Phase 1 profiling findings and rejected experiments (e.g. `CRAFTED_GPL_DRAW_BUILD=0`,
+`CRAFTED_REPLAY_WORKERS=2`, `TEX_ASYNC`, runtime micro-candidates, ThinLTO) are documented in
+[`docs/yoshi-port.md`](docs/yoshi-port.md).
 
 ### System Requirements
 
