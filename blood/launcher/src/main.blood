@@ -1,0 +1,167 @@
+/// Yoshi's Crafted World launcher prototype built with pkg/ui (Win32 + D3D12 + DirectWrite) and bsqlite.
+namespace yoshi_launcher
+
+const RESOLUTIONS: [str; 3] = ["1920x1080", "2560x1440", "3840x2160"]
+const RES_LABELS: [str; 3] = ["1080p", "1440p", "4K"]
+const FPS_MODES: [str; 4] = ["60", "120", "display", "unlimited"]
+const LANGS: [str; 3] = ["es", "en", "ja"]
+const FSR_MODES: [str; 3] = ["fsr", "fsr3", "off"]
+const PROFILES: [str; 2] = [
+    "profile",
+    "build\\profile",
+]
+const PROFILE_LABELS: [str; 2] = ["profile (local)", "build\\profile"]
+const DEFAULT_DB: str = "bench.db"
+
+@derive(Copy, Eq)
+pub enum Msg {
+    SetRes(u8),
+    SetFps(u8),
+    SetLang(u8),
+    SetFsr(u8),
+    SetProfile(u8),
+    Launch,
+    Quit,
+}
+
+@derive(Copy)
+pub struct State {
+    res_idx: u8 = 0
+    fps_idx: u8 = 0
+    lang_idx: u8 = 0
+    fsr_idx: u8 = 0
+    prof_idx: u8 = 0
+    has_db: bool = false
+    db_rows: u64 = 0
+    best_fps: f64 = 0.0
+    best_gpu_ms: f64 = 0.0
+    launch_count: u64 = 0
+}
+
+pub fn build_command(s: State) -> str {
+    let res = RESOLUTIONS[s.res_idx.to_u64()]
+    let fps = FPS_MODES[s.fps_idx.to_u64()]
+    let lang = LANGS[s.lang_idx.to_u64()]
+    let fsr = FSR_MODES[s.fsr_idx.to_u64()]
+    let prof = PROFILES[s.prof_idx.to_u64()]
+    "CRAFTED_WINDOW_SIZE=${res} CRAFTED_FPS_LIMIT=${fps} CRAFTED_LANG=${lang} CRAFTED_UPSCALER=${fsr} yoshi_game.exe --profile \"${prof}\""
+}
+
+fn load_bench_summary(db_path: str) -> (bool, u64, f64, f64) needs { std.sys.Fs } {
+    let db = bsqlite.Database.open(db_path) catch { _ => return (false, 0, 0.0, 0.0) }
+    defer bsqlite.Database.close(move db)
+    let rows = db.query("SELECT mean_fps, gpu_ms FROM benchmarks ORDER BY id") catch { _ => return (true, 0, 0.0, 0.0) }
+    let n = rows.len()
+    let best_fps: f64 = 0.0
+    let best_gpu: f64 = 0.0
+    for i in 0..n {
+        let fps = if rows.cell(i, 0) is .Some(v) { v.as_f64() ?? 0.0 } else { 0.0 }
+        let gpu = if rows.cell(i, 1) is .Some(v) { v.as_f64() ?? 0.0 } else { 0.0 }
+        if i == 0 || fps > best_fps {
+            best_fps = fps
+            best_gpu = gpu
+        }
+    }
+    (true, n, best_fps, best_gpu)
+}
+
+fn btn_kind(active: bool) -> ui.kit.ButtonStyle {
+    if active {
+        ui.kit.ButtonStyle { kind: .Primary, size: .Sm, radius: 6.0 }
+    } else {
+        ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }
+    }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(20.0) })
+    let title = v.style(ui.Style { font: ui.Font.sized(19.0, ui.FACE_SEMIBOLD) })
+    let muted = v.style(ui.Style { color: .Some(t.muted) })
+    let card = v.style(ui.Style {
+        radius: 10.0, bg: .Some(t.surface), pad: ui.Insets.all(14.0)
+        border_w: 1.0, border: .Some(t.border),
+    })
+    let cmd_box = v.style(ui.Style {
+        radius: 6.0, bg: .Some(t.bg), pad: ui.Insets.all(10.0)
+        border_w: 1.0, border: .Some(t.border),
+    })
+    v.col("root", ui.Box { h: .Fill, gap: 12.0, style: root }) { mut v =>
+        v.key(ui.KeyIn.Escape, ui.Mods {}, .Quit)
+        v.text("title", "Yoshi's Crafted World - Launcher (Blood pkg/ui)", title)
+        v.col("opts", ui.Box { gap: 10.0, style: card }) { mut v =>
+            v.row("profile", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                v.label("Perfil / Slot00:")
+                for i in 0..2u8 {
+                    ui.kit.button(mut v, "p${i}", PROFILE_LABELS[i.to_u64()], btn_kind(s.prof_idx == i), .Dark, .SetProfile(i))
+                }
+            }
+            v.row("res", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                v.label("Resolucion:")
+                for i in 0..3u8 {
+                    ui.kit.button(mut v, "r${i}", RES_LABELS[i.to_u64()], btn_kind(s.res_idx == i), .Dark, .SetRes(i))
+                }
+            }
+            v.row("fps", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                v.label("FPS:")
+                for i in 0..4u8 {
+                    ui.kit.button(mut v, "f${i}", FPS_MODES[i.to_u64()], btn_kind(s.fps_idx == i), .Dark, .SetFps(i))
+                }
+            }
+            v.row("lang", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                v.label("Idioma:")
+                for i in 0..3u8 {
+                    ui.kit.button(mut v, "l${i}", LANGS[i.to_u64()], btn_kind(s.lang_idx == i), .Dark, .SetLang(i))
+                }
+            }
+            v.row("fsr", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                v.label("Upscaler:")
+                for i in 0..3u8 {
+                    ui.kit.button(mut v, "u${i}", FSR_MODES[i.to_u64()], btn_kind(s.fsr_idx == i), .Dark, .SetFsr(i))
+                }
+            }
+        }
+        v.col("bench", ui.Box { gap: 4.0, style: card }) { mut v =>
+            v.label("Benchmarks (bsqlite):")
+            if s.has_db {
+                v.text("db", "${s.db_rows} filas | mejor mean ${s.best_fps} fps | gpu ${s.best_gpu_ms} ms", muted)
+            } else {
+                v.text("db", "Sin bench.db todavia (ejecuta yoshi_cli db add)", muted)
+            }
+        }
+        v.col("cmd", ui.Box { gap: 6.0, style: cmd_box }) { mut v =>
+            v.text("cmdline", build_command(s), muted)
+        }
+        v.row("actions", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            let lbl = if s.launch_count == 0 { "Lanzar yoshi_game.exe" } else { "Comando preparado (${s.launch_count})" }
+            ui.kit.button(mut v, "launch", lbl, ui.kit.ButtonStyle { kind: .Primary, size: .Lg, radius: 8.0 }, .Dark, .Launch)
+            ui.kit.button(mut v, "quit", "Salir", ui.kit.ButtonStyle { kind: .Secondary, size: .Lg, radius: 8.0 }, .Dark, .Quit)
+        }
+    }
+}
+
+pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .SetRes(i) => s.res_idx = i,
+        .SetFps(i) => s.fps_idx = i,
+        .SetLang(i) => s.lang_idx = i,
+        .SetFsr(i) => s.fsr_idx = i,
+        .SetProfile(i) => s.prof_idx = i,
+        .Launch => s.launch_count += 1,
+        .Quit => cmds.quit(),
+    }
+    move cmds
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        let (has_db, db_rows, best_fps, best_gpu) = load_bench_summary(DEFAULT_DB)
+        let init = State {
+            has_db: has_db,
+            db_rows: db_rows,
+            best_fps: best_fps,
+            best_gpu_ms: best_gpu,
+        }
+        ui.run("Yoshi's Crafted World - Launcher", 680.0, 520.0, init, draw, on)
+    }
+}

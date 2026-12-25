@@ -1,0 +1,10 @@
+Package {
+    name: "yoshi_launcher"
+    version: "0.1.0"
+    entry: "yoshi_launcher.main"
+    src: "src"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+    ]
+}

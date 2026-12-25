@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <title>Yoshi's Crafted World - Inspector Slot00 (Blood WASM)</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, -apple-system, sans-serif; background: #14171d; color: #e8ecf2; }
+    body { max-width: 760px; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; }
+    .card { background: #1e232d; border: 1px solid #303746; border-radius: 10px; padding: 1.25rem; margin: 1rem 0; }
+    label { display: block; margin: .6rem 0 .2rem; color: #a9b4c6; font-size: .9rem; }
+    input, select, button { font: inherit; padding: .45rem .65rem; border-radius: 6px; border: 1px solid #3d4659; background: #14171d; color: #e8ecf2; }
+    button { background: #2c6be8; border-color: #2c6be8; cursor: pointer; margin-right: .5rem; margin-top: .8rem; }
+    pre { background: #0f1217; padding: .8rem; border-radius: 6px; overflow: auto; font-size: .85rem; }
+    .ok { color: #5ce08a; } .err { color: #ff7b7b; }
+  </style>
+</head>
+<body>
+  <h1>Inspector de Slot00 (Blood WebAssembly)</h1>
+  <div class="card">
+    <p>Carga una <strong>copia</strong> de <code>Slot00</code> (9,860 bytes). Todo se procesa localmente en <code>yoshi_save.wasm</code>.</p>
+    <input type="file" id="file">
+    <span id="status"></span>
+  </div>
+  <div class="card" id="editor" hidden>
+    <h2>Campos verificados</h2>
+    <label for="color">Color de Yoshi (P1, offset 0x16bc)</label>
+    <select id="color">
+      <option>Green</option><option>Blue</option><option>Red</option><option>Yellow</option>
+      <option>Pink</option><option>LightBlue</option><option>Orange</option><option>Purple</option>
+    </select>
+    <label for="area">Area actual (offset 0x17e4)</label>
+    <input id="area" maxlength="16" value="Area00">
+    <label for="playtime">Tiempo de juego (segundos, offset 0x002c)</label>
+    <input id="playtime" type="number" min="0" step="1">
+    <label for="counter28">Contador 0x0028</label>
+    <input id="counter28" type="number" min="0" step="1">
+    <div>
+      <button id="apply">Aplicar y descargar copia</button>
+    </div>
+    <h3>Resumen JSON desde WASM</h3>
+    <pre id="out"></pre>
+  </div>
+  <script>
+    let wasm = null;
+    let savePtr = 0;
+    let saveLen = 0;
+    const dec = new TextDecoder();
+    const enc = new TextEncoder();
+
+    function mem() { return new Uint8Array(wasm.memory.buffer); }
+    function alloc(bytes) {
+      const p = wasm.blood_alloc(bytes.length, 16) >>> 0;
+      if (!p) throw new Error("blood_alloc failed");
+      mem().set(bytes, p);
+      return p;
+    }
+    function readJson() {
+      const cap = 1024;
+      const outPtr = wasm.blood_alloc(cap, 16) >>> 0;
+      const n = wasm.yoshi_save_summary_json(savePtr, saveLen, outPtr, cap);
+      const text = dec.decode(mem().subarray(outPtr, outPtr + Math.min(n, cap)));
+      wasm.blood_free(outPtr, cap);
+      return JSON.parse(text);
+    }
+    function refresh() {
+      const info = readJson();
+      document.getElementById("out").textContent = JSON.stringify(info, null, 2);
+      document.getElementById("color").value = info.p1_color;
+      document.getElementById("area").value = info.area;
+      document.getElementById("playtime").value = info.playtime_secs;
+      document.getElementById("counter28").value = info.counter_28;
+      const st = document.getElementById("status");
+      st.textContent = info.valid ? "VALIDO (12/12 bloques, sin checksum)" : "INVALIDO";
+      st.className = info.valid ? "ok" : "err";
+      document.getElementById("editor").hidden = !info.valid;
+    }
+    async function init() {
+      const res = await fetch("yoshi_save.wasm");
+      const { instance } = await WebAssembly.instantiate(await res.arrayBuffer(), {});
+      wasm = instance.exports;
+      if (wasm.__wasm_call_ctors) wasm.__wasm_call_ctors();
+    }
+    document.getElementById("file").addEventListener("change", async (e) => {
+      const f = e.target.files[0];
+      if (!f || !wasm) return;
+      if (savePtr) wasm.blood_free(savePtr, saveLen);
+      const bytes = new Uint8Array(await f.arrayBuffer());
+      saveLen = bytes.length;
+      savePtr = alloc(bytes);
+      refresh();
+    });
+    document.getElementById("apply").addEventListener("click", () => {
+      if (!savePtr) return;
+      const cBytes = enc.encode(document.getElementById("color").value);
+      const aBytes = enc.encode(document.getElementById("area").value);
+      const cp = alloc(cBytes);
+      wasm.yoshi_save_set_p1_color(savePtr, saveLen, cp, cBytes.length);
+      wasm.blood_free(cp, cBytes.length);
+      const ap = alloc(aBytes);
+      wasm.yoshi_save_set_area(savePtr, saveLen, ap, aBytes.length);
+      wasm.blood_free(ap, aBytes.length);
+      const pt = BigInt(document.getElementById("playtime").value || "0");
+      wasm.yoshi_save_set_playtime_secs(savePtr, saveLen, pt);
+      wasm.yoshi_save_set_counter_28(savePtr, saveLen, Number(document.getElementById("counter28").value || "0") >>> 0);
+      refresh();
+      const copy = mem().slice(savePtr, savePtr + saveLen);
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([copy], { type: "application/octet-stream" }));
+      a.download = "Slot00.edited";
+      a.click();
+    });
+    init().catch(err => {
+      document.getElementById("status").textContent = "Error cargando WASM: " + err;
+      document.getElementById("status").className = "err";
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+layout checks on known descriptors: 26, failures 0
+layout checks on 3000 random descriptors: failures 0
+deswizzle checks: 192, failures 0
+bench layout            : C 89.29 ns/op, Blood 162.45 ns/op (1.82x) [2000000 calls]
+  (sink 40188944000000)
+bench deswizzle 384x384 DXT5  : C    28.56 ms (9971.0 MiB/s), Blood   111.60 ms (2551.3 MiB/s) (3.91x) [2000 calls]
+bench swizzle   384x384 DXT5  : C    41.22 ms (6907.0 MiB/s), Blood   102.35 ms (2781.9 MiB/s) (2.48x) [2000 calls]
+bench deswizzle 2688x288 DXT5 : C    26.05 ms (8518.5 MiB/s), Blood   130.14 ms (1704.9 MiB/s) (5.00x) [300 calls]
+bench swizzle   2688x288 DXT5 : C    24.57 ms (9031.9 MiB/s), Blood    92.45 ms (2400.1 MiB/s) (3.76x) [300 calls]
+HARNESS: passed

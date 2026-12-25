@@ -1,0 +1,45 @@
+=== exp3-cli: yoshi_cli.exe real-data verification and benchmark ===
+Tests: 6/6 passed (native):
+  - benchmark database round trip with bsqlite
+  - check_exefs with MemFs
+  - pak_info parses a UE4.18 footer and index header
+  - pak_stat reads a synthetic pak from MemFs
+  - parses perf log lines
+  - text helpers
+Binary size: 6,068,224 bytes (5.79 MiB, --release)
+
+Real-data runs (PowerShell Measure-Command wall time, includes process spawn):
+--- exefs (exit=0, 177.9 ms wall) ---
+  main       ad9ce4b90b5c91ea30767a1aabddce6783991ffee1e36f7d88376360b8aa6aff  OK
+  main.npdm  32b0cc8179493eeacbcef1562e0bb7a2b47c06ee0529cf8ebc74291162fcf8c2  OK
+  rtld       2cfa67cd7d8a23a013802428e93af6bc4d686a7b6feff85218e23076dfa45201  OK
+  sdk        a1304ee47493b0460187eade706d83b69cb743cdd65f4d12006aef5221c7a82c  OK
+
+--- pak (exit=0, 26.4 ms wall) ---
+pak: 5626486809 bytes, magic 1517228769, version 4
+  index offset 5609788014, size 16698750, sha1 fbfe03dcd0ab48d9a3d183a5678771aff797c0bf
+  mount point ../../../, 89022 entries, first entry PJ033/PJ033.uproject
+
+--- perf (exit=0, 78.6 ms wall) ---
+  bench_after.log:  60 samples, avg 50.30 fps (min 10.9, max 62.3), gpu 4.02 ms; summary 1444 f, mean 59.9, 1% low 51.9; 1920x1080, game x1.0, 3D x1.21076
+  bench_6c.log:     60 samples, avg 50.09 fps (min 9.6, max 61.7), gpu 7.55 ms; summary 1506 f, mean 60.0, 1% low 46.0; window "lost" (see note), game x1.0, 3D x1.50838
+  run_120c.log:     33 samples, avg 78.71 fps (min 10.8, max 121.3), gpu 8.56 ms; summary 2004 f, mean 58.0, 1% low 11.8; 1920x1080, game x1.0, 3D x1.50838
+  yoshi_game.log:    0 samples (no CRAFTED_TRACE=perf); summary 3598 f, mean 60.0, 1% low 46.5; window "lost" (fixed in blood/cli/src/perf.blood), game x1.33333, 3D x1.50838
+
+--- db (exit=0, 166.9 ms wall for 3x db add + 1x db list in bsqlite) ---
+id  label             commit   mean_fps            1%_low  gpu_ms             resolution  scene    frames
+1   phase-6b-native   9e1b8aa  50.30166666666666   51.9    4.017833333333334  1920x1080   1.21076  60
+2   phase-6c-fsr1-60  844adf6  50.09166666666667   46.0    7.550000000000001  lost        1.50838  60
+3   phase-6c-fsr1-120 844adf6  78.71212121212122   11.8    8.563939393939394  1920x1080   1.50838  33
+
+Note on window "lost": perf.blood matches `line.contains("gfx: window ")`, so a later `"gfx: window lost focus"` overwrites the `"gfx: window 1920x1080"` line.
+
+=== Python 3.12 (.venv) comparison ===
+Wall-clock (includes Python interpreter startup):
+  python exefs sha256: 327.7 ms (vs Blood 177.9 ms -> Blood 1.84x faster wall-clock)
+  python pak stat:     190.2 ms (vs Blood  26.4 ms -> Blood 7.20x faster wall-clock)
+  python perf scan:    215.9 ms (vs Blood  78.6 ms -> Blood 2.75x faster wall-clock)
+In-process (excludes Python startup, uses OpenSSL SHA-NI in hashlib):
+  python exefs sha256:  57.9 ms
+  python pak stat:       1.14 ms
+  python perf scan:      3.64 ms (306 samples)

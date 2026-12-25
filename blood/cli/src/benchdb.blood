@@ -1,0 +1,78 @@
+/// Historical benchmark results in SQLite through pkg/bsqlite.
+namespace yoshi_cli
+
+pub struct BenchmarkRow {
+    id: i64
+    label: str
+    commit_hash: str
+    mean_fps: f64
+    low1_fps: f64
+    gpu_ms: f64
+    resolution: str
+    scene_scale: f64
+    frames: i64
+    source: str
+}
+
+pub const SCHEMA: str =
+    "CREATE TABLE IF NOT EXISTS benchmarks (id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT NOT NULL, commit_hash TEXT NOT NULL, mean_fps REAL NOT NULL, low1_fps REAL, gpu_ms REAL, resolution TEXT, scene_scale REAL, frames INTEGER, source TEXT)"
+
+pub fn db_open(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
+    bsqlite.Database.open_rw(path)?
+}
+
+pub fn db_add(mut db: bsqlite.Database, r: BenchmarkRow) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text(r.label),
+        bsqlite.OwnedVal.text(r.commit_hash),
+        bsqlite.OwnedVal.Real(r.mean_fps),
+        bsqlite.OwnedVal.Real(r.low1_fps),
+        bsqlite.OwnedVal.Real(r.gpu_ms),
+        bsqlite.OwnedVal.text(r.resolution),
+        bsqlite.OwnedVal.Real(r.scene_scale),
+        bsqlite.OwnedVal.Int(r.frames),
+        bsqlite.OwnedVal.text(r.source),
+    ]
+    let _ = db.exec_params("INSERT INTO benchmarks (label, commit_hash, mean_fps, low1_fps, gpu_ms, resolution, scene_scale, frames, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", params.view_of())?
+}
+
+fn cell_i64(rs: bsqlite.RowSet, row: u64, col: u64) -> i64 {
+    if rs.cell(row, col) is .Some(v) { v.as_i64() ?? 0 } else { 0 }
+}
+
+fn cell_f64(rs: bsqlite.RowSet, row: u64, col: u64) -> f64 {
+    if rs.cell(row, col) is .Some(v) { v.as_f64() ?? 0.0 } else { 0.0 }
+}
+
+fn cell_str(rs: bsqlite.RowSet, row: u64, col: u64) -> str {
+    if rs.cell(row, col) is .Some(v) { v.as_str() ?? "" } else { "" }
+}
+
+pub fn db_list(mut db: bsqlite.Database) -> Vec<BenchmarkRow> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query("SELECT id, label, commit_hash, mean_fps, low1_fps, gpu_ms, resolution, scene_scale, frames, source FROM benchmarks ORDER BY id")?
+    let out: Vec<BenchmarkRow> = []
+    for i in 0..rows.len() {
+        out.push(BenchmarkRow {
+            id: cell_i64(rows, i, 0),
+            label: cell_str(rows, i, 1),
+            commit_hash: cell_str(rows, i, 2),
+            mean_fps: cell_f64(rows, i, 3),
+            low1_fps: cell_f64(rows, i, 4),
+            gpu_ms: cell_f64(rows, i, 5),
+            resolution: cell_str(rows, i, 6),
+            scene_scale: cell_f64(rows, i, 7),
+            frames: cell_i64(rows, i, 8),
+            source: cell_str(rows, i, 9),
+        })
+    }
+    out
+}
+
+pub fn render_rows(rows: Vec<BenchmarkRow>) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("id  label              commit      mean_fps  1%_low  gpu_ms  resolution  scene  frames  source\n")
+    for r in rows {
+        b.push_str("${r.id}  ${r.label}  ${r.commit_hash}  ${r.mean_fps}  ${r.low1_fps}  ${r.gpu_ms}  ${r.resolution}  ${r.scene_scale}  ${r.frames}  ${r.source}\n")
+    }
+    b.to_str() ?? ""
+}

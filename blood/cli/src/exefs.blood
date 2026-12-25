@@ -1,0 +1,85 @@
+/// ExeFS SHA-256 verification against tools/data/exefs_hashes.json (same table tools/extract.py and
+/// tools/build_game.py read).
+namespace yoshi_cli
+
+pub struct FileHash {
+    name: str
+    actual: str
+    expected: Option<str>
+    ok: bool
+}
+
+/// Expected hashes of one title/version as (file name, sha256) pairs; None when the title or version is absent.
+pub fn expected_hashes(json_text: str, title: str, version: str) -> Option<Vec<(str, str)>> fails { std.json.Bad } {
+    let cur = std.json.Cursor.new(std.bytes.of_str(json_text))
+    let ent = match cur.get_field(title)? {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let ver = match ent.get_field(version)? {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let out: Vec<(str, str)> = []
+    let more = true
+    while more {
+        let f = c_next(mut ver)?
+        if f is .Some(field) {
+            let name = std.text.from_utf8_slice(field.key_raw) catch { std.Malformed { .. } => "" }
+            let h = field.value.as_str()?
+            out.push((name, h))
+        } else {
+            more = false
+        }
+    }
+    .Some(out)
+}
+
+fn c_next(mut c: std.json.Cursor) -> Option<std.json.Field> fails { std.json.Bad } {
+    c.next_field()?
+}
+
+/// SHA-256 of a file as lower-case hex.
+pub fn sha256_file(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data = std.sys.Fs.read(path)?
+    let h = std.crypto.Sha256.new()
+    h.update(data)
+    hex_of(h.finish())
+}
+
+/// Hashes every regular file of `dir` and compares it with the expected table (entries not in the table: expected
+/// None and ok false).
+pub fn check_exefs(dir: str, json_text: str, title: str, version: str) -> Vec<FileHash>
+    needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad } {
+    let opt = expected_hashes(json_text, title, version)?
+    let exp: Vec<(str, str)> = if opt is .Some(v) { v } else { Vec.new() }
+    let out: Vec<FileHash> = []
+    for e in std.sys.Fs.list(dir)? {
+        if e.kind != std.sys.FileKind.File { continue }
+        let actual = sha256_file(std.path.join(dir, e.name))?
+        let want: Option<str> = .None
+        for pair in exp {
+            if pair.0 == e.name { want = .Some(pair.1.clone()) }
+        }
+        let ok = match want {
+            .Some(w) => w == actual,
+            .None => false,
+        }
+        out.push(FileHash { name: e.name.clone(), actual: actual, expected: want, ok: ok })
+    }
+    out
+}
+
+pub fn render_exefs(files: Vec<FileHash>) -> str {
+    let b = std.bytes.Bytes.new()
+    for f in files {
+        b.push_str("  ")
+        b.push_str(f.name)
+        b.push_str("  ")
+        b.push_str(f.actual)
+        b.push_str("  ")
+        b.push_str(if f.ok { "OK" } else { "MISMATCH" })
+        b.push_str("\n")
+    }
+    b.to_str() ?? ""
+}

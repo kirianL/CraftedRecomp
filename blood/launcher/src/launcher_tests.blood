@@ -1,0 +1,25 @@
+/// Headless UI tests for yoshi_launcher (runs without a window using ui.FakeShell).
+namespace yoshi_launcher
+
+test "build_command formats selected options" {
+    let s = State { res_idx: 2, fps_idx: 1, lang_idx: 1, fsr_idx: 1, prof_idx: 0 }
+    let cmd = build_command(s)
+    assert cmd.contains("CRAFTED_WINDOW_SIZE=3840x2160")
+    assert cmd.contains("CRAFTED_FPS_LIMIT=120")
+    assert cmd.contains("CRAFTED_LANG=en")
+    assert cmd.contains("CRAFTED_UPSCALER=fsr3")
+    assert cmd.contains("yoshi_game.exe")
+}
+
+test "headless draw and button activation updates state" {
+    let s = State { has_db: true, db_rows: 3, best_fps: 78.7, best_gpu_ms: 8.5 }
+    let w = ui.Scene.open<Msg>(64, 680.0, 520.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let btn4k = ui.key("root").child("opts").child("res").child("r2")
+    w.input_with(mut s, .Activate { id: btn4k }, draw, on)
+    assert s.res_idx == 2
+    let btn120 = ui.key("root").child("opts").child("fps").child("f1")
+    w.input_with(mut s, .Activate { id: btn120 }, draw, on)
+    assert s.fps_idx == 1
+}

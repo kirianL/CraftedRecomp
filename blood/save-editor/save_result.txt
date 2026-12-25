@@ -1,0 +1,32 @@
+=== exp5-save-wasm: Slot00 parser/inspector/editor (native CLI + wasm32-unknown-unknown) ===
+Real Slot00 inspection (copies only, originals untouched):
+  - Length: 9,860 bytes (0x2684), unencrypted, NO CRC/checksum (verified across 5 saves: all differing bytes map to real fields).
+  - 12 reversed 4-byte section tags + EOF\0 trailer:
+    0x0000 u32 version=1
+    0x0004 emag (game), 0x000c yalp (play), 0x09c0 ihsy (yshi, 8x132B),
+    0x0dec rsca (acsr, 185x12B), 0x16a4 rylp (plyr, 2 entries: P1 @0x16bc, P2 @0x1750),
+    0x17dc mdlw (wldm, area @0x17e4), 0x1b24 dlrw (wrld, 6x20B), 0x1ba8 tseq (qest, 121x20B),
+    0x2528 stds (sdts, 20x8B), 0x25d4 aeht (thea, 8x8B), 0x2620 ahcg (gcha, 17x4B),
+    0x2670 omed (demo, flags @0x2678), 0x267c u32 len=4, 0x2680 "EOF\0".
+
+Tests: 3/3 passed (native)
+  - parses synthetic Slot00 with all 12 sections
+  - rejects truncated or corrupted Slot00
+  - round-trip edits through ABI exports
+
+Native CLI (exp5-save-wasm/yoshi_save.exe, 221,184 bytes, --release):
+  Slot00.copy (profile_6a):
+    VALID (9860 bytes, 12/12 sections, EOF ok, checksum=none)
+    play_flag=0 counter_18=0 counter_28=1 playtime=205s p1_color=Green p2_color=Red area=Area00
+  Slot00.user.copy (build/profile copy):
+    VALID (9860 bytes, 12/12 sections, EOF ok, checksum=none)
+    play_flag=1 counter_18=27 counter_28=81 playtime=2056s demo_flags=16 p1_color=Blue p2_color=Red area=Area02
+  set-color Pink -> p1_color=Pink, VALID (12/12 sections, EOF ok)
+
+WebAssembly (wasm32-unknown-unknown --emit cdylib --release):
+  yoshi_save.wasm: 40,673 bytes (39.7 KiB), 0 JS imports
+  Node.js v26.14.0 smoke test (web/smoke.mjs against Slot00.copy):
+    before: valid=true, p1_color=Green, area=Area00, playtime_secs=205, counter_28=1
+    edit_rc: { rc1: 0, rc2: 0, rc3: 0, rc4: 0 }
+    after:  valid=true, p1_color=Orange, area=Area01, playtime_secs=999, counter_28=42
+    WASM_SMOKE: passed

@@ -1,0 +1,161 @@
+/// Tests for the CLI helpers: text, ExeFS hash check, pak footer/index parsing, perf log parsing and bsqlite.
+namespace yoshi_cli
+
+test "text helpers" {
+    assert hex_of([0u8, 15u8, 171u8, 255u8]) == "000fabff"
+    assert token_after("[host] mean 60.0 fps", "mean ") == .Some("60.0")
+    assert number_after("mean 60.0 fps", "mean ") == .Some(60.0)
+    assert integer_after("frametime: exit: 1506 frames", "frametime: exit: ") == .Some(1506)
+    assert token_after("no key here", "nope") == .None
+}
+
+test "parses perf log lines" {
+    let text = "[host] perf: frame 60: interval avg 16.50 ms max 20.00 ms (60.6 fps); render thread blocked: pacing 0%\n[host] perf: frame 60: gpu avg 2.50 ms (400 parts timed, 0 not); fence wait per frame: render thread 0.00 ms, other threads 0.00 ms; vram 1200 of 3500 MiB; ram working set 2600 MiB, private 3900 MiB; bound: cpu\n[host] perf: frame 120: interval avg 16.00 ms max 19.00 ms (62.5 fps); render thread blocked: pacing 0%\n[host] perf: frame 120: gpu avg 2.00 ms (400 parts timed, 0 not); fence wait per frame: render thread 0.00 ms, other threads 0.00 ms; vram 1200 of 3500 MiB; ram working set 2600 MiB, private 3900 MiB; bound: cpu\n[host] frametime: exit: 1506 frames in 25.2 s, mean 60.0 fps, 1% low 46.0 fps, over 25 ms 6, 50 ms 0, 100 ms 0\n[host] gfx: window 1920x1080 at DPI 96, swapchain 1920x1080 format 44\n[host] gfx: window lost focus\n[host] vk: render scale: game resolution x1, 3D x1.50838\n"
+    let s = parse_perf_log(text)
+    assert s.samples == 2
+    assert s.fps_avg > 61.5 && s.fps_avg < 61.6
+    assert s.fps_min == 60.6
+    assert s.fps_max == 62.5
+    assert s.gpu_ms_avg == 2.25
+    assert s.gpu_samples == 2
+    assert s.summary_frames == 1506
+    assert s.summary_mean_fps == 60.0
+    assert s.summary_low1_fps == 46.0
+    assert s.window == "1920x1080"
+    assert s.scene_scale == 1.50838
+    assert s.render_scale == 1.0
+}
+
+test "check_exefs with MemFs" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/exefs")?
+        std.sys.write_text("/exefs/main", "main data")?
+        std.sys.write_text("/exefs/sdk", "sdk data")?
+        let h_main = sha256_file("/exefs/main")?
+        let h_sdk = sha256_file("/exefs/sdk")?
+        let good = "{\"T\": {\"1\": {\"main\": \"${h_main}\", \"sdk\": \"${h_sdk}\"}}}"
+        let files = check_exefs("/exefs", good, "T", "1")?
+        assert files.len() == 2
+        for f in files {
+            assert f.ok
+            if f.name == "main" { assert f.actual == h_main }
+            if f.name == "sdk" { assert f.actual == h_sdk }
+        }
+        let bad = "{\"T\": {\"1\": {\"main\": \"${h_sdk}\", \"sdk\": \"${h_main}\"}}}"
+        let files_bad = check_exefs("/exefs", bad, "T", "1")?
+        for f in files_bad { assert !f.ok }
+        let missing = "{\"T\": {\"1\": {\"main\": \"${h_main}\"}}}"
+        let files_missing = check_exefs("/exefs", missing, "T", "1")?
+        for f in files_missing {
+            if f.name == "sdk" { assert !f.ok && f.expected is .None }
+        }
+        assert expected_hashes(good, "T", "2")? is .None
+        assert expected_hashes(good, "X", "1")? is .None
+    }
+}
+
+test "pak_info parses a UE4.18 footer and index header" {
+    let footer: Vec<u8> = Vec.new()
+    footer.resize_u8(44, 0)
+    footer[0] = 0xE1
+    footer[1] = 0x12
+    footer[2] = 0x6F
+    footer[3] = 0x5A
+    footer[4] = 4
+    footer[8] = 0x00
+    footer[9] = 0x01   // index offset 0x100
+    footer[16] = 0x40  // index size 0x40
+    let head: Vec<u8> = Vec.new()
+    head.push_u32_le(10)
+    for b in b"../../../" { head.push_byte(b) }
+    head.push_byte(0)
+    head.push_u32_le(3)
+    head.push_u32_le(5)
+    for b in b"a.bin" { head.push_byte(b) }
+    let info = pak_info(footer, head, 0x1000)
+    assert info.valid
+    assert info.file_size == 0x1000
+    assert info.magic == 0x5A6F12E1
+    assert info.version == 4
+    assert info.index_offset == 0x100
+    assert info.index_size == 0x40
+    assert info.index_hash == "0000000000000000000000000000000000000000"
+    assert info.mount_point == "../../../"
+    assert info.entry_count == 3
+    assert info.first_entry == "a.bin"
+    // invalid cases
+    let bad_footer: Vec<u8> = Vec.new()
+    bad_footer.resize_u8(44, 0)
+    let bad_magic = pak_info(bad_footer, head, 0x1000)
+    assert !bad_magic.valid
+    assert bad_magic.error == "bad magic"
+    let bad_range = pak_info(footer, head, 0x110)
+    assert !bad_range.valid
+    assert bad_range.error == "index outside the file"
+}
+
+test "pak_stat reads a synthetic pak from MemFs" {
+    provide { std.sys.MemFs } {
+        let data: Vec<u8> = Vec.new()
+        data.resize_u8(0x200, 0)
+        // index at 0x100: mount "" (len 0), 1 entry "x", name len 1
+        data[0x100] = 0
+        data[0x101] = 0
+        data[0x102] = 0
+        data[0x103] = 0
+        data[0x104] = 1
+        data[0x105] = 0
+        data[0x106] = 0
+        data[0x107] = 0
+        data[0x108] = 1
+        data[0x109] = 0
+        data[0x10A] = 0
+        data[0x10B] = 0
+        data[0x10C] = 120   // 'x'
+        // footer at 0x200 - 44 = 0x1d4
+        let fo = 0x200u64 - 44
+        data[fo] = 0xE1
+        data[fo + 1] = 0x12
+        data[fo + 2] = 0x6F
+        data[fo + 3] = 0x5A
+        data[fo + 4] = 4
+        data[fo + 8] = 0x00
+        data[fo + 9] = 0x01   // index offset 0x100
+        data[fo + 16] = 0x10  // index size 0x10
+        std.sys.Fs.write("/t.pak", data)?
+        let info = pak_stat("/t.pak")?
+        assert info.valid
+        assert info.file_size == 0x200
+        assert info.index_offset == 0x100
+        assert info.entry_count == 1
+        assert info.first_entry == "x"
+    }
+}
+
+test "benchmark database round trip with bsqlite" {
+    provide { std.sys.MemFs } {
+        let db = db_open("/bench.db")?
+        defer bsqlite.Database.close(move db)
+        let _ = db.exec(SCHEMA)?
+        let r1 = BenchmarkRow { id: 0, label: "60fps", commit_hash: "9e1b8aa", mean_fps: 60.0, low1_fps: 51.9,
+                                gpu_ms: 3.5, resolution: "1920x1080", scene_scale: 1.50838, frames: 50,
+                                source: "a.log" }
+        let r2 = BenchmarkRow { id: 0, label: "120fps", commit_hash: "9e1b8aa", mean_fps: 120.0, low1_fps: 100.0,
+                                gpu_ms: 3.9, resolution: "1920x1080", scene_scale: 1.50838, frames: 50,
+                                source: "b.log" }
+        db_add(mut db, r1)?
+        db_add(mut db, r2)?
+        let rows = db_list(mut db)?
+        assert rows.len() == 2
+        assert rows[0].id == 1
+        assert rows[0].label == "60fps"
+        assert rows[0].mean_fps == 60.0
+        assert rows[0].low1_fps == 51.9
+        assert rows[0].gpu_ms == 3.5
+        assert rows[0].resolution == "1920x1080"
+        assert rows[1].label == "120fps"
+        assert rows[1].mean_fps == 120.0
+        assert rows[1].low1_fps == 100.0
+        assert rows[1].source == "b.log"
+    }
+}

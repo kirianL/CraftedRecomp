@@ -1,0 +1,160 @@
+/// CraftedRecomp companion CLI: ExeFS hash check, .pak structure check, perf log parsing and benchmark history in
+/// SQLite (pkg/bsqlite).
+namespace yoshi_cli
+
+fn print(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(s) catch { _ => () }
+}
+
+fn usage() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("usage: yoshi_cli exefs <exefs_dir> <exefs_hashes.json> [title] [version]")
+    std.sys.Stdio.eprintln("       yoshi_cli pak <pak_file>")
+    std.sys.Stdio.eprintln("       yoshi_cli perf <log>...")
+    std.sys.Stdio.eprintln("       yoshi_cli db add <db> <label> <commit> <log>...")
+    std.sys.Stdio.eprintln("       yoshi_cli db list <db>")
+    2
+}
+
+fn run_exefs(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() < 2 { return usage() }
+    let dir = args[0]
+    let hashes = args[1]
+    let title = if args.len() > 2 { args[2] } else { "01006000040C2800" }
+    let version = if args.len() > 3 { args[3] } else { "65536" }
+    try {
+        let text = std.sys.Fs.read_text(hashes)?
+        let files = check_exefs(dir, text, title, version)?
+        print(render_exefs(files))
+        let all_ok = files.len() > 0
+        for f in files {
+            if !f.ok { all_ok = false }
+        }
+        if all_ok { 0 } else { 1 }
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("exefs: I/O error")
+            1
+        },
+        std.json.Bad { .. } => {
+            std.sys.Stdio.eprintln("exefs: bad JSON")
+            1
+        },
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("exefs: malformed text")
+            1
+        },
+    }
+}
+
+fn run_pak(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() < 1 { return usage() }
+    try {
+        let info = pak_stat(args[0])?
+        print(render_pak(info))
+        if info.valid { 0 } else { 1 }
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("pak: I/O error")
+            1
+        },
+    }
+}
+
+fn run_perf(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() < 1 { return usage() }
+    try {
+        for path in args {
+            let text = std.sys.Fs.read_text(path)?
+            let s = parse_perf_log(text)
+            print(render_perf(path, s))
+        }
+        0
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("perf: I/O error")
+            1
+        },
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("perf: malformed text")
+            1
+        },
+    }
+}
+
+fn run_db_add(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() < 4 { return usage() }
+    let db_path = args[0]
+    let label = args[1].clone()
+    let commit = args[2].clone()
+    let logs = args[3..]
+    try {
+        let db = db_open(db_path)?
+        defer bsqlite.Database.close(move db)
+        let _ = db.exec(SCHEMA)?
+        for path in logs {
+            let text = std.sys.Fs.read_text(path)?
+            let s = parse_perf_log(text)
+            let r = BenchmarkRow {
+                id: 0
+                label: label.clone()
+                commit_hash: commit.clone()
+                mean_fps: s.fps_avg
+                low1_fps: s.summary_low1_fps
+                gpu_ms: s.gpu_ms_avg
+                resolution: if s.window.len() > 0 { s.window.clone() } else { "unknown" }
+                scene_scale: s.scene_scale
+                frames: s.samples.to_i64()
+                source: path.clone()
+            }
+            db_add(mut db, r)?
+            print("added  $label  $path  mean ${s.fps_avg} fps  1% low ${s.summary_low1_fps} fps  gpu ${s.gpu_ms_avg} ms  ${s.window}  scene x${s.scene_scale}\n")
+        }
+        0
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("db add: I/O error")
+            1
+        },
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("db add: malformed log")
+            1
+        },
+        _ => {
+            std.sys.Stdio.eprintln("db add: sqlite error")
+            1
+        },
+    }
+}
+
+fn run_db_list(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() < 1 { return usage() }
+    try {
+        let db = db_open(args[0])?
+        defer bsqlite.Database.close(move db)
+        let _ = db.exec(SCHEMA)?
+        let rows = db_list(mut db)?
+        print(render_rows(rows))
+        0
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("db list: sqlite error")
+            1
+        },
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() < 1 { return usage() }
+    let cmd = args[0]
+    if cmd == "exefs" { return run_exefs(args[1..]) }
+    if cmd == "pak" { return run_pak(args[1..]) }
+    if cmd == "perf" { return run_perf(args[1..]) }
+    if cmd == "db" {
+        if args.len() < 2 { return usage() }
+        if args[1] == "add" { return run_db_add(args[2..]) }
+        if args[1] == "list" { return run_db_list(args[2..]) }
+        return usage()
+    }
+    usage()
+}

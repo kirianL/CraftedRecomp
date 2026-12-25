@@ -1,0 +1,69 @@
+# Drives the PC Settings page from the title screen of the original Switch UE4 build, with an empty profile:
+#   CRAFTED_SHOTS_DIR=<dir> yoshi_game.exe --frames 3000 --profile <empty> --input-script tests/input/pc_settings.txt
+# Past the logo (A at 310), + opens the title's Options, Down moves to PC Settings (runtime/game_settings.c) and A
+# opens the page, which is the game's own Settings widgets with our rows (runtime/settings_page.c), a group at a time.
+# The page is then worked with keys sent through SDL (KEY=, as a keyboard): E and Q (R and L) switch group, Down and
+# Up move, and a shot of each group is saved as <dir>/pc-settings-<n>-<group>.png (SHOT=); Enter opens Map controls and
+# Escape goes back. Nothing is applied: one change on the CraftedRecomp group (Gamepad in background) is discarded at the
+# leave prompt, so the profile gets no settings.ini. The log shows "PC Settings chosen on the title screen",
+# "settings_page: PC Settings open", "1 changed setting not applied, dropped" and "settings_page: PC Settings closed".
+# The title takes input at different presents from run to run; + at 1500 has opened Options in every run so far.
+310-315 A
+1500-1504 PLUS
+1600-1604 DOWN
+1660-1664 A
+1790 SHOT=pc-settings-1-display
+# the cursor two rows down, then R (E): Graphics opens at its first row
+1800-1803 KEY=Down
+1816-1819 KEY=Down
+1832-1835 KEY=E
+1880 SHOT=pc-settings-2-graphics
+# the cursor on Apply, then L: Display at its first row, Game aspect and Apply no longer look focused
+1890-1893 KEY=Down
+1906-1909 KEY=Down
+1922-1925 KEY=Down
+1938-1941 KEY=Down
+1954-1957 KEY=Down
+1970-1973 KEY=Down
+1986-1989 KEY=Down
+2002-2005 KEY=Down
+2050 SHOT=pc-settings-2b-graphics-apply
+2060-2063 KEY=Q
+2108 SHOT=pc-settings-3-display-back
+2118-2121 KEY=Down
+2134-2137 KEY=Down
+2150-2153 KEY=Down
+2166-2169 KEY=Down
+2182-2185 KEY=Down
+2198-2201 KEY=Down
+2246 SHOT=pc-settings-3b-display-restore
+# R twice: Audio
+2256-2259 KEY=E
+2272-2275 KEY=E
+2320 SHOT=pc-settings-4-audio
+2330-2333 KEY=E
+2378 SHOT=pc-settings-5-controls
+# Map controls (its first row): R does nothing there; B goes back to its row
+2388-2391 KEY=Return
+2436 SHOT=pc-settings-6-map-controls
+2446-2449 KEY=E
+2494 SHOT=pc-settings-6b-map-controls-e
+2504-2507 KEY=Escape
+2552 SHOT=pc-settings-7-controls-back
+2562-2565 KEY=E
+2610 SHOT=pc-settings-8-craftedrecomp
+# round to Display and back with L; one change (Gamepad in background), then leave: the prompt, Discard
+2620-2623 KEY=E
+2668 SHOT=pc-settings-9-display-round
+2678-2681 KEY=Q
+2694-2697 KEY=Down
+2710-2713 KEY=Down
+2726-2729 KEY=Down
+2742-2745 KEY=Right
+2758-2761 KEY=Escape
+2806 SHOT=pc-settings-10-leave
+2816-2819 KEY=Down
+2832-2835 KEY=Down
+2848-2851 KEY=Return
+2896 SHOT=pc-settings-11-options
+2906-2909 KEY=Escape

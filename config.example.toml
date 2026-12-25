@@ -1,0 +1,13 @@
+# Local paths for tools/extract.py (copy to config.local.toml, which git ignores).
+
+[input]
+# Base game NSP or XCI for Yoshi's Crafted World (Title ID 01006000040C2000).
+base = 'C:\Games\YoshiCraftedWorld\base.nsp'
+# Update 1.0.1 NSP (Title ID 01006000040C2800, v65536). Leave empty if merged into the base game.
+updates = ['C:\Games\YoshiCraftedWorld\update_1_0_1.nsp']
+# Keys dumped from your own console.
+keys = 'C:\Games\YoshiCraftedWorld\prod.keys'
+
+[work]
+# Where extracted files are written when --dest is not passed.
+dir = 'build'

@@ -1,0 +1,54 @@
+/// Small text helpers shared by the CLI and the log parsers.
+namespace yoshi_cli
+
+/// Lower-case hex of `bytes`.
+pub fn hex_of(bytes: [u8]) -> str {
+    let hex_chars: [u8; 16] = b"0123456789abcdef"
+    let out = std.bytes.Bytes.new()
+    for b in bytes {
+        out.push_byte(hex_chars[(b >> 4).to_u64()])
+        out.push_byte(hex_chars[(b & 15).to_u64()])
+    }
+    out.to_str() ?? ""
+}
+
+/// Text between `key` and the next space (or the end of the line), or None if `key` is absent.
+pub fn token_after(line: str, key: str) -> Option<str> {
+    let i = line.find(key) catch { std.NotFound { .. } => return .None }
+    let rest = line[i + key.len()..]
+    let n = rest.find(" ") catch { std.NotFound { .. } => rest.len() }
+    .Some(rest[..n].clone())
+}
+
+/// The number starting at `key` (digits, dots and minus sign only), or None.
+pub fn number_after(line: str, key: str) -> Option<f64> {
+    let i = line.find(key) catch { std.NotFound { .. } => return .None }
+    let rest = line[i + key.len()..]
+    let n = rest.len()
+    let k = 0
+    while k < n {
+        let ch = rest.byte(k)
+        if (ch >= 48 && ch <= 57) || ch == 46 || ch == 45 { k += 1 } else { break }
+    }
+    if k == 0 { return .None }
+    let v = std.num.parse_f64(rest[..k]) catch { std.Malformed { .. } => return .None }
+    .Some(v)
+}
+
+/// The integer starting at `key` (digits only), or None.
+pub fn integer_after(line: str, key: str) -> Option<u64> {
+    let i = line.find(key) catch { std.NotFound { .. } => return .None }
+    let rest = line[i + key.len()..]
+    let n = rest.len()
+    let k = 0
+    while k < n {
+        let ch = rest.byte(k)
+        if ch >= 48 && ch <= 57 { k += 1 } else { break }
+    }
+    if k == 0 { return .None }
+    let v = std.num.parse_u64(rest[..k]) catch {
+        std.Overflow { .. } => return .None,
+        std.Malformed { .. } => return .None,
+    }
+    .Some(v)
+}

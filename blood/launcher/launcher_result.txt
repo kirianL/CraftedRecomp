@@ -1,0 +1,19 @@
+=== exp4-launcher: Blood pkg/ui (Win32 + D3D12 + DirectWrite) + bsqlite ===
+Attempt 1 (with pkg/ui.desktop): FAILED (confirmed Blood 0.0.22 Windows bug):
+  refused external package `ui.desktop` (win/desktop_win.c):
+  inline assembly keyword `__asm__` is not allowed on MSVC x86 targets: errno 1
+
+Attempt 2 (pure pkg/ui + bsqlite, no ui.desktop): PASSED
+  blood test exp4-launcher: 2/2 passed (native, ui.FakeShell + ui.OutlineText)
+    - yoshi_launcher.build_command formats selected options
+    - yoshi_launcher.headless draw and button activation updates state
+  blood build yoshi_launcher.main --release: EXIT=0
+  Binary size: 6,917,632 bytes (6.60 MiB)
+
+Headless D3D12 offscreen render (--headless-render launcher_shot.png --frames 3):
+  saved PNG: launcher_shot.png (144,762 bytes, ok)
+  ui headless run (Blood + owned D3D12 + DirectWrite R8 atlas):
+    last frame: 22 quads, 26 text runs, 0 strokes, 0 images, viewport 680x440@2x
+    frames: 1 paint, 0 relayout, 2 rebuild
+    GPU submit: n=3 min=405 us p50=468 us p99=1776 us max=1776 us
+  EXIT=0

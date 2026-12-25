@@ -1,0 +1,147 @@
+/// Model of the per-mip GPU ownership of textures (runtime/vk_texture.c: `gpu_mips`, `all_mips`,
+/// `own_written`, `cpu_mips_range`, `vk_texture_gpu_written_level`), checked with pkg/verify.
+///
+/// In the runtime a texture keeps a bit mask of the mip levels the GPU has written (`gpu_mips`) and a global flag
+/// (`pub.gpu_owned`). Phase 6A fixed textures whose GPU-written ownership was tracked with a single global flag: a
+/// GPU write to one mip made the whole texture look GPU-owned and its CPU-loaded mips were not uploaded.
+///
+/// The model keeps a ghost `wrote_by_gpu` mask: the mips the GPU actually wrote. The safety invariant is that the
+/// runtime's mask equals the ghost mask and that the flag equals "mask != 0". The `mutant` model reproduces the old
+/// global-flag behavior (any GPU write marks every mip) and must be caught by the same specification.
+namespace yoshi_verify
+
+
+@derive(Eq, Ord, Hash, Copy)
+pub struct OwnState {
+    pub gpu_mips: u32
+    pub gpu_owned: bool
+    pub wrote_by_gpu: u32
+}
+
+@derive(Eq, Ord, Hash, Copy)
+pub enum OwnAct {
+    WriteLevel { level: u8 },
+    WriteAll,
+}
+
+pub struct MipOwnerModel {
+    pub levels: u8
+    pub mutant: bool
+}
+
+pub fn all_mips(levels: u8) -> u32 {
+    if levels >= 32 { 0xFFFFFFFFu32 } else { (1u32 << levels.to_u32()) - 1u32 }
+}
+
+impl verify.Named<OwnAct> for MipOwnerModel {
+    fn action_name(_m: Self, a: OwnAct) -> str {
+        match a {
+            OwnAct.WriteLevel { level } => "write_level ${level}",
+            OwnAct.WriteAll => "write_all",
+        }
+    }
+}
+
+impl verify.Model<OwnState, OwnAct> for MipOwnerModel {
+    fn init(m: Self, mut out: Vec<OwnState>) {
+        let _ = m
+        out.push(OwnState { gpu_mips: 0, gpu_owned: false, wrote_by_gpu: 0 })
+    }
+    fn actions(m: Self, s: OwnState, mut out: Vec<OwnAct>) {
+        let _ = s
+        for lv: u8 in 0..m.levels {
+            out.push(OwnAct.WriteLevel { level: lv })
+        }
+        out.push(OwnAct.WriteAll)
+    }
+    fn step(m: Self, s: OwnState, a: OwnAct) -> Option<OwnState> {
+        let all = all_mips(m.levels)
+        match a {
+            OwnAct.WriteLevel { level } => {
+                if level >= m.levels { Option.None } else {
+                    let bit = 1u32 << level.to_u32()
+                    let written = s.gpu_mips | bit
+                    // The old global-flag bug: any GPU write made every mip look GPU-owned.
+                    let runtime = if m.mutant { all } else { written }
+                    Option.Some(OwnState { gpu_mips: runtime, gpu_owned: true, wrote_by_gpu: s.wrote_by_gpu | bit })
+                }
+            },
+            OwnAct.WriteAll => Option.Some(OwnState { gpu_mips: all, gpu_owned: true,
+                                                      wrote_by_gpu: s.wrote_by_gpu | all }),
+        }
+    }
+    fn check(m: Self, s: OwnState, mut broken: Vec<verify.FailureId>) {
+        let all = all_mips(m.levels)
+        if (s.gpu_mips & ~all) != 0 {
+            broken.push(verify.FailureId.invariant("mips_in_range", verify.FailureKind.Custom("gpu_mips outside all_mips")))
+        }
+        if s.gpu_owned != (s.gpu_mips != 0) {
+            broken.push(verify.FailureId.invariant("owned_flag", verify.FailureKind.Custom("gpu_owned != (gpu_mips != 0)")))
+        }
+        if s.gpu_mips != s.wrote_by_gpu {
+            broken.push(verify.FailureId.invariant("per_mip_ownership",
+                verify.FailureKind.Custom("gpu_mips claims mips the GPU never wrote")))
+        }
+    }
+}
+
+/// runtime/vk_texture.c cpu_mips_range: the storage byte range covering `cpu_mips`, or the whole storage.
+pub fn cpu_range(d: yoshi_layout.TexDesc, L: yoshi_layout.TexLayout, gpu_mips: u32,
+                  cpu_mips: u32) -> (u64, u64) {
+    if gpu_mips == 0 || L.layers > 1 || yoshi_layout.is_linear(d) { return (0, L.size) }
+    let levels = if d.levels != 0 { d.levels } else { 1 }
+    let lo: u64 = std.u64.MAX
+    let hi: u64 = 0
+    for lv in 0..levels {
+        if (cpu_mips & (1u32 << lv)) == 0 { continue }
+        let a = yoshi_layout.tex_level_offset(d, lv)
+        let b = if lv + 1 < levels { yoshi_layout.tex_level_offset(d, lv + 1) } else { L.size }
+        if a < lo { lo = a }
+        if b > hi { hi = b }
+    }
+    if lo >= hi || hi > L.size { return (0, L.size) }
+    (lo, hi)
+}
+
+test "per-mip GPU ownership model is proved" {
+    let sp = verify.spec<MipOwnerModel, OwnState, OwnAct>(MipOwnerModel { levels: 4, mutant: false })
+    let found = sp.try_explore(.{ name: "mip_owner" })
+    found.verdict.assert_proved()
+}
+
+test "the old global gpu_owned flag is caught by the same model" {
+    let good = verify.spec<MipOwnerModel, OwnState, OwnAct>(MipOwnerModel { levels: 4, mutant: false })
+        .try_explore(.{ name: "mip_owner" })
+    good.verdict.assert_proved()
+    let mutant = verify.spec<MipOwnerModel, OwnState, OwnAct>(MipOwnerModel { levels: 4, mutant: true })
+        .try_explore(.{ name: "mip_owner" })
+    verify.breaks("global_gpu_owned", mutant.verdict, op: .None, kind: .None).assert_caught()
+}
+
+test "cpu_mips_range covers exactly the CPU-owned mips" {
+    // 384x384 DXT5, 4 levels: a sparse texture whose mip chain enters the mip tail
+    let d = yoshi_layout.TexDesc { target: 1, format: 0x48, flags: 0x20, samples: 0, width: 384, height: 384,
+                                   depth: 1, levels: 4, stride: 0, pkg_block_h: 0 }
+    let L = yoshi_layout.tex_layout(d)
+    assert L.layers == 1 && !yoshi_layout.is_linear(d)
+    let all = all_mips(4)
+    for gpu in 0..16u32 {
+        let gpu_mips = gpu & all
+        let cpu_mips = all & ~gpu_mips
+        assert (cpu_mips | gpu_mips) == all
+        assert (cpu_mips & gpu_mips) == 0
+        let (lo, hi) = cpu_range(d, L, gpu_mips, cpu_mips)
+        assert lo < hi
+        assert hi <= L.size
+        for lv in 0..4u32 {
+            if (cpu_mips & (1u32 << lv)) != 0 {
+                let a = yoshi_layout.tex_level_offset(d, lv)
+                let b = if lv + 1 < 4 { yoshi_layout.tex_level_offset(d, lv + 1) } else { L.size }
+                assert a >= lo && b <= hi
+            }
+        }
+        if gpu_mips == 0 || cpu_mips == 0 {
+            assert lo == 0 && hi == L.size
+        }
+    }
+}

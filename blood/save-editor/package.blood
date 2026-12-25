@@ -1,0 +1,9 @@
+Package {
+    name: "yoshi_save"
+    version: "0.1.0"
+    entry: "yoshi_save.main"
+    src: "src"
+    ffi: Ffi {
+        symbols: ["yoshi_save_*"]
+    }
+}

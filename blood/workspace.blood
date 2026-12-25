@@ -1,0 +1,9 @@
+Workspace {
+    members: [
+        "c-abi",
+        "verify",
+        "cli",
+        "launcher",
+        "save-editor"
+    ]
+}

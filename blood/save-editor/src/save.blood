@@ -1,0 +1,309 @@
+/// Yoshi's Crafted World Slot00 save parser, validator, editor and C/WASM ABI exports.
+///
+/// Format observed directly across 5 real saves (all 9,860 bytes = 0x2684, unencrypted, no CRC/checksum):
+///   0x0000: u32 version (1)
+///   0x0004: "emag" ("game"), u32 ver (1)
+///   0x000c: "yalp" ("play"), u32 ver (1)  [0x0014..0x09bf]
+///           0x0014 u32 play_flag, 0x0018 u32 counter_18, 0x0028 u32 counter_28,
+///           0x002c u64 playtime_ticks (100 ns units), 0x0038 i64 saved_ticks (FDateTime::Ticks),
+///           0x0044 u32 mode_char ('1'), 0x0050 u32 mask_50, 0x005c..0x006c flags, 0x0978 u32 count (17)
+///   0x09c0: "ihsy" ("yshi"), u32 ver (1), u32 count (8), stride 0x84 (132 B)
+///   0x0dec: "rsca" ("acsr"), u32 ver (1), u32 count (185), stride 12 B
+///   0x16a4: "rylp" ("plyr"), u32 ver (1), 2 player entries (P1 color @0x16bc, P2 color @0x1750)
+///   0x17dc: "mdlw" ("wldm"), u32 ver (1), current area string @0x17e4 ("Area00", "Area02", "None")
+///   0x1b24: "dlrw" ("wrld"), u32 ver (1), u32 count (6), stride 20 B
+///   0x1ba8: "tseq" ("qest"), u32 ver (1), u32 count (121), stride 20 B
+///   0x2528: "stds" ("sdts"), u32 ver (1), u32 count (20), stride 8 B
+///   0x25d4: "aeht" ("thea"), u32 ver (1), u32 count (8), stride 8 B
+///   0x2620: "ahcg" ("gcha"), u32 ver (1), u32 count (17), stride 4 B
+///   0x2670: "omed" ("demo"), u32 ver (1), u32 flags
+///   0x267c: u32 trailer_len (4), 0x2680: "EOF\0"
+/// Wide strings store u32 length (including NUL terminator) followed by u32 code units.
+namespace yoshi_save
+
+pub const SAVE_SIZE: u64 = 9860
+pub const TICKS_PER_SEC: u64 = 10000000
+
+pub const OFF_VERSION: u64 = 0x0000
+pub const OFF_GAME: u64 = 0x0004
+pub const OFF_PLAY: u64 = 0x000C
+pub const OFF_PLAY_FLAG: u64 = 0x0014
+pub const OFF_COUNTER_18: u64 = 0x0018
+pub const OFF_COUNTER_28: u64 = 0x0028
+pub const OFF_PLAYTIME: u64 = 0x002C
+pub const OFF_SAVED_TICKS: u64 = 0x0038
+pub const OFF_MODE_CHAR: u64 = 0x0044
+pub const OFF_MASK_50: u64 = 0x0050
+pub const OFF_YSHI: u64 = 0x09C0
+pub const OFF_RSCA: u64 = 0x0DEC
+pub const OFF_PLYR: u64 = 0x16A4
+pub const OFF_P1_COLOR: u64 = 0x16BC
+pub const OFF_P2_COLOR: u64 = 0x1750
+pub const OFF_WLDM: u64 = 0x17DC
+pub const OFF_AREA: u64 = 0x17E4
+pub const OFF_WRLD: u64 = 0x1B24
+pub const OFF_QEST: u64 = 0x1BA8
+pub const OFF_SDTS: u64 = 0x2528
+pub const OFF_THEA: u64 = 0x25D4
+pub const OFF_GCHA: u64 = 0x2620
+pub const OFF_DEMO: u64 = 0x2670
+pub const OFF_DEMO_FLAGS: u64 = 0x2678
+pub const OFF_TRAILER_LEN: u64 = 0x267C
+pub const OFF_EOF: u64 = 0x2680
+
+pub const MAX_WIDE_CHARS: u64 = 16
+
+pub struct SectionSpec {
+    pub offset: u64
+    pub tag: str
+    pub rev_name: str
+    pub expected_count: u32
+    pub has_count: bool
+}
+
+pub const SECTIONS: [SectionSpec; 12] = [
+    SectionSpec { offset: 0x0004, tag: "emag", rev_name: "game", expected_count: 0, has_count: false },
+    SectionSpec { offset: 0x000C, tag: "yalp", rev_name: "play", expected_count: 0, has_count: false },
+    SectionSpec { offset: 0x09C0, tag: "ihsy", rev_name: "yshi", expected_count: 8, has_count: true },
+    SectionSpec { offset: 0x0DEC, tag: "rsca", rev_name: "acsr", expected_count: 185, has_count: true },
+    SectionSpec { offset: 0x16A4, tag: "rylp", rev_name: "plyr", expected_count: 2, has_count: false },
+    SectionSpec { offset: 0x17DC, tag: "mdlw", rev_name: "wldm", expected_count: 0, has_count: false },
+    SectionSpec { offset: 0x1B24, tag: "dlrw", rev_name: "wrld", expected_count: 6, has_count: true },
+    SectionSpec { offset: 0x1BA8, tag: "tseq", rev_name: "qest", expected_count: 121, has_count: true },
+    SectionSpec { offset: 0x2528, tag: "stds", rev_name: "sdts", expected_count: 20, has_count: true },
+    SectionSpec { offset: 0x25D4, tag: "aeht", rev_name: "thea", expected_count: 8, has_count: true },
+    SectionSpec { offset: 0x2620, tag: "ahcg", rev_name: "gcha", expected_count: 17, has_count: true },
+    SectionSpec { offset: 0x2670, tag: "omed", rev_name: "demo", expected_count: 0, has_count: false },
+]
+
+pub struct SaveSummary {
+    pub valid: bool
+    pub size: u64
+    pub version: u32
+    pub sections_ok: u32
+    pub has_eof: bool
+    pub has_checksum: bool
+    pub play_flag: u32
+    pub counter_18: u32
+    pub counter_28: u32
+    pub playtime_ticks: u64
+    pub playtime_secs: u64
+    pub saved_ticks: u64
+    pub mode_char: u32
+    pub mask_50: u32
+    pub demo_flags: u32
+    pub p1_color: str
+    pub p2_color: str
+    pub area: str
+    pub error: str
+}
+
+pub fn read_u32(b: [u8], at: u64) -> u32 {
+    if at + 4 > b.len() { return 0 }
+    b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24)
+}
+
+pub fn read_u64(b: [u8], at: u64) -> u64 {
+    read_u32(b, at).to_u64() | (read_u32(b, at + 4).to_u64() << 32)
+}
+
+pub fn write_u32(mut b: [u8], at: u64, v: u32) {
+    if at + 4 > b.len() { return }
+    b[at] = (v & 0xFF).to_u8()
+    b[at + 1] = ((v >> 8) & 0xFF).to_u8()
+    b[at + 2] = ((v >> 16) & 0xFF).to_u8()
+    b[at + 3] = ((v >> 24) & 0xFF).to_u8()
+}
+
+pub fn write_u64(mut b: [u8], at: u64, v: u64) {
+    write_u32(mut b, at, (v & 0xFFFFFFFF).to_u32())
+    write_u32(mut b, at + 4, (v >> 32).to_u32())
+}
+
+fn tag_matches(b: [u8], at: u64, tag: str) -> bool {
+    if at + 4 > b.len() || tag.len() != 4 { return false }
+    b[at] == tag.byte(0) && b[at + 1] == tag.byte(1) && b[at + 2] == tag.byte(2) && b[at + 3] == tag.byte(3)
+}
+
+pub fn read_wide_ascii(b: [u8], at: u64, max_chars: u64) -> str {
+    if at + 4 > b.len() { return "" }
+    let raw_len = read_u32(b, at).to_u64()
+    if raw_len == 0 || raw_len > max_chars + 1 { return "" }
+    let out = std.bytes.Bytes.new()
+    for i in 0..raw_len {
+        let off = at + 4 + i * 4
+        if off + 4 > b.len() { break }
+        let ch = read_u32(b, off)
+        if ch == 0 { break }
+        if ch >= 32 && ch <= 126 { out.push_byte(ch.to_u8()) } else { out.push_byte(63u8) }
+    }
+    out.to_str() ?? ""
+}
+
+pub fn write_wide_ascii(mut b: [u8], at: u64, s: str, max_chars: u64) -> bool {
+    let n = s.len()
+    if n == 0 || n > max_chars { return false }
+    if at + 4 + (max_chars + 1) * 4 > b.len() { return false }
+    for i in 0..n {
+        let ch = s.byte(i)
+        if ch < 32 || ch > 126 { return false }
+    }
+    write_u32(mut b, at, (n + 1).to_u32())
+    for i in 0..max_chars + 1 {
+        let v: u32 = if i < n { s.byte(i).to_u32() } else { 0u32 }
+        write_u32(mut b, at + 4 + i * 4, v)
+    }
+    true
+}
+
+pub fn validate_save(b: [u8]) -> u32 {
+    if b.len() != SAVE_SIZE { return 0 }
+    if read_u32(b, OFF_VERSION) != 1 { return 0 }
+    let ok: u32 = 0
+    for s in SECTIONS {
+        if tag_matches(b, s.offset, s.tag) && read_u32(b, s.offset + 4) == 1 {
+            if !s.has_count || read_u32(b, s.offset + 8) == s.expected_count {
+                ok += 1
+            }
+        }
+    }
+    if ok != 12 { return 0 }
+    if read_u32(b, OFF_TRAILER_LEN) != 4 { return 0 }
+    if b[OFF_EOF] != 69 || b[OFF_EOF + 1] != 79 || b[OFF_EOF + 2] != 70 || b[OFF_EOF + 3] != 0 { return 0 }
+    1
+}
+
+pub fn parse_save(b: [u8]) -> SaveSummary {
+    let ok_cnt: u32 = 0
+    for s in SECTIONS {
+        if tag_matches(b, s.offset, s.tag) && read_u32(b, s.offset + 4) == 1 {
+            if !s.has_count || read_u32(b, s.offset + 8) == s.expected_count {
+                ok_cnt += 1
+            }
+        }
+    }
+    let has_eof = b.len() == SAVE_SIZE && read_u32(b, OFF_TRAILER_LEN) == 4 &&
+                  b[OFF_EOF] == 69 && b[OFF_EOF + 1] == 79 && b[OFF_EOF + 2] == 70 && b[OFF_EOF + 3] == 0
+    let valid = b.len() == SAVE_SIZE && read_u32(b, OFF_VERSION) == 1 && ok_cnt == 12 && has_eof
+    let pt = read_u64(b, OFF_PLAYTIME)
+    let err: str = if b.len() != SAVE_SIZE {
+        "unexpected size (expected 9860 bytes)"
+    } else if read_u32(b, OFF_VERSION) != 1 {
+        "unsupported version"
+    } else if ok_cnt != 12 {
+        "missing or invalid section tag/count"
+    } else if !has_eof {
+        "missing EOF trailer"
+    } else {
+        ""
+    }
+    SaveSummary {
+        valid: valid
+        size: b.len()
+        version: read_u32(b, OFF_VERSION)
+        sections_ok: ok_cnt
+        has_eof: has_eof
+        has_checksum: false
+        play_flag: read_u32(b, OFF_PLAY_FLAG)
+        counter_18: read_u32(b, OFF_COUNTER_18)
+        counter_28: read_u32(b, OFF_COUNTER_28)
+        playtime_ticks: pt
+        playtime_secs: pt / TICKS_PER_SEC
+        saved_ticks: read_u64(b, OFF_SAVED_TICKS)
+        mode_char: read_u32(b, OFF_MODE_CHAR)
+        mask_50: read_u32(b, OFF_MASK_50)
+        demo_flags: read_u32(b, OFF_DEMO_FLAGS)
+        p1_color: read_wide_ascii(b, OFF_P1_COLOR, MAX_WIDE_CHARS)
+        p2_color: read_wide_ascii(b, OFF_P2_COLOR, MAX_WIDE_CHARS)
+        area: read_wide_ascii(b, OFF_AREA, MAX_WIDE_CHARS)
+        error: err
+    }
+}
+
+pub fn render_summary(s: SaveSummary) -> str {
+    if !s.valid {
+        return "Slot00: INVALID (${s.error}), size=${s.size}, sections_ok=${s.sections_ok}/12, eof=${s.has_eof}\n"
+    }
+    "Slot00: VALID (${s.size} bytes, version ${s.version}, ${s.sections_ok}/12 sections, EOF ok, checksum=none)\n  play_flag=${s.play_flag} counter_18=${s.counter_18} counter_28=${s.counter_28} mode_char=${s.mode_char} mask_50=${s.mask_50}\n  playtime=${s.playtime_secs}s (${s.playtime_ticks} ticks), saved_ticks=${s.saved_ticks}, demo_flags=${s.demo_flags}\n  p1_color=${s.p1_color} p2_color=${s.p2_color} area=${s.area}\n"
+}
+
+fn copy_out(s: str, mut dst: [u8]) -> i32 {
+    let n = s.len()
+    let k = if n < dst.len() { n } else { dst.len() }
+    for i in 0..k { dst[i] = s.byte(i) }
+    n.to_i32()
+}
+
+// ---- C / WebAssembly ABI exports (no fails, flat slices)
+
+@export("yoshi_save_expected_size")
+pub fn export_expected_size() -> u32 { SAVE_SIZE.to_u32() }
+
+@export("yoshi_save_validate")
+pub fn export_validate(buf: [u8]) -> u32 { validate_save(buf) }
+
+@export("yoshi_save_playtime_secs")
+pub fn export_playtime_secs(buf: [u8]) -> u64 { read_u64(buf, OFF_PLAYTIME) / TICKS_PER_SEC }
+
+@export("yoshi_save_saved_ticks")
+pub fn export_saved_ticks(buf: [u8]) -> u64 { read_u64(buf, OFF_SAVED_TICKS) }
+
+@export("yoshi_save_counter_18")
+pub fn export_counter_18(buf: [u8]) -> u32 { read_u32(buf, OFF_COUNTER_18) }
+
+@export("yoshi_save_counter_28")
+pub fn export_counter_28(buf: [u8]) -> u32 { read_u32(buf, OFF_COUNTER_28) }
+
+@export("yoshi_save_demo_flags")
+pub fn export_demo_flags(buf: [u8]) -> u32 { read_u32(buf, OFF_DEMO_FLAGS) }
+
+@export("yoshi_save_p1_color")
+pub fn export_p1_color(buf: [u8], mut dst: [u8]) -> i32 {
+    copy_out(read_wide_ascii(buf, OFF_P1_COLOR, MAX_WIDE_CHARS), mut dst)
+}
+
+@export("yoshi_save_p2_color")
+pub fn export_p2_color(buf: [u8], mut dst: [u8]) -> i32 {
+    copy_out(read_wide_ascii(buf, OFF_P2_COLOR, MAX_WIDE_CHARS), mut dst)
+}
+
+@export("yoshi_save_area")
+pub fn export_area(buf: [u8], mut dst: [u8]) -> i32 {
+    copy_out(read_wide_ascii(buf, OFF_AREA, MAX_WIDE_CHARS), mut dst)
+}
+
+@export("yoshi_save_set_p1_color")
+pub fn export_set_p1_color(mut buf: [u8], color: [u8]) -> i32 {
+    if validate_save(buf) == 0 { return -1 }
+    let s = std.text.from_utf8_slice(color) catch { std.Malformed { .. } => return -2 }
+    if write_wide_ascii(mut buf, OFF_P1_COLOR, s, MAX_WIDE_CHARS) { 0 } else { -3 }
+}
+
+@export("yoshi_save_set_area")
+pub fn export_set_area(mut buf: [u8], area: [u8]) -> i32 {
+    if validate_save(buf) == 0 { return -1 }
+    let s = std.text.from_utf8_slice(area) catch { std.Malformed { .. } => return -2 }
+    if write_wide_ascii(mut buf, OFF_AREA, s, MAX_WIDE_CHARS) { 0 } else { -3 }
+}
+
+@export("yoshi_save_set_playtime_secs")
+pub fn export_set_playtime_secs(mut buf: [u8], secs: u64) -> i32 {
+    if validate_save(buf) == 0 { return -1 }
+    if secs > 0xFFFFFFFFu64 { return -2 }
+    write_u64(mut buf, OFF_PLAYTIME, secs * TICKS_PER_SEC)
+    0
+}
+
+@export("yoshi_save_set_counter_28")
+pub fn export_set_counter_28(mut buf: [u8], val: u32) -> i32 {
+    if validate_save(buf) == 0 { return -1 }
+    write_u32(mut buf, OFF_COUNTER_28, val)
+    0
+}
+
+@export("yoshi_save_summary_json")
+pub fn export_summary_json(buf: [u8], mut dst: [u8]) -> i32 {
+    let s = parse_save(buf)
+    let j = "{\"valid\":${s.valid},\"size\":${s.size},\"version\":${s.version},\"sections_ok\":${s.sections_ok},\"has_eof\":${s.has_eof},\"has_checksum\":false,\"play_flag\":${s.play_flag},\"counter_18\":${s.counter_18},\"counter_28\":${s.counter_28},\"playtime_secs\":${s.playtime_secs},\"saved_ticks\":\"${s.saved_ticks}\",\"mode_char\":${s.mode_char},\"mask_50\":${s.mask_50},\"demo_flags\":${s.demo_flags},\"p1_color\":\"${s.p1_color}\",\"p2_color\":\"${s.p2_color}\",\"area\":\"${s.area}\"}"
+    copy_out(j, mut dst)
+}

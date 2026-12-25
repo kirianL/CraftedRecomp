@@ -1,0 +1,11 @@
+Package {
+    name: "yoshi_verify"
+    version: "0.1.0"
+    src: "src"
+    deps: [
+        Dep { name: "yoshi_layout", source: .Path { path: "../c-abi" } }
+    ]
+    test_deps: [
+        Dep { name: "verify", source: .Blood }
+    ]
+}

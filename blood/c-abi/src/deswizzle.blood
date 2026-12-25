@@ -1,0 +1,144 @@
+/// Tegra X1 block-linear swizzle / deswizzle, ported from CraftedRecomp's runtime/tex_deswizzle.c (MIT; based on
+/// public descriptions of deko3d and Ryujinx BlockLinearLayout).
+namespace yoshi_layout
+
+/// Geometry of one level (runtime/tex_deswizzle.c nvn_deswizzle_geom).
+@derive(Copy, Eq)
+pub struct Geom {
+    row_bytes: u32
+    rows: u32
+    slices: u32
+    base: u64
+    th: u32
+    td: u32
+    bpb: u32
+}
+
+/// Offset of (x byte, y row) within a GOB (64 bytes x 8 rows).
+pub fn gob_off(x: u32, y: u32) -> u32 {
+    (x % 64 / 32) * 256 + (y % 8 / 2) * 64 + (x % 32 / 16) * 32 + (y % 2) * 16 + x % 16
+}
+
+/// Byte offset of (x byte, y row, z slice) in a block-linear level `gobs_x` GOBs wide.
+pub fn bl_offset_gobs(x: u32, y: u32, z: u32, gobs_x: u32, rows: u32, th: u32, td: u32) -> u64 {
+    let bh = 1 << th
+    let bd = 1 << td
+    let gx = gobs_x.to_u64()
+    let blocks_y = ((rows + 8 * bh - 1) / (8 * bh)).to_u64()
+    let block = 512u64 * bh.to_u64() * bd.to_u64()
+    (z / bd).to_u64() * gx * blocks_y * block
+        + (y / (8 * bh)).to_u64() * gx * block
+        + (x / 64).to_u64() * block
+        + ((z % bd) * bh + (y % (8 * bh)) / 8).to_u64() * 512u64
+        + gob_off(x, y).to_u64()
+}
+
+/// Geometry of one level, like nvn_deswizzle_geom: .None for textures the copy does not handle.
+pub fn deswizzle_geom(d: TexDesc, level: u32, layer: u32) -> Option<Geom> {
+    if d.target == 5 || d.target == 6 || d.target == 10 || is_linear(d) || d.samples > 1 { return .None }
+    let t = fmt_of(d.format)
+    if t.bpb == 0 { return .None }
+    let levels = if d.levels != 0 { d.levels } else { 1 }
+    if level >= levels { return .None }
+    let L = tex_layout(d)
+    if layer >= L.layers { return .None }
+    let one_d = d.target == 0 || d.target == 3
+    let w = mip(d.width, level)
+    let h = if one_d { 1 } else { mip(d.height, level) }
+    let slices = if d.target == 2 { mip(if d.depth != 0 { d.depth } else { 1 }, level) } else { 1 }
+    let row_bytes = ((w + t.bw - 1) / t.bw) * t.bpb
+    let rows = (h + t.bh - 1) / t.bh
+    let base = layer.to_u64() * L.layer_size + tex_level_offset(d, level)
+    let (th, td) = tex_level_tiles(d, level)
+    .Some(Geom { row_bytes: row_bytes, rows: rows, slices: slices, base: base, th: th, td: td, bpb: t.bpb })
+}
+
+/// Copies one whole level from block-linear storage `bl` to linear rows `lin` (row pitch `pitch`).
+pub fn bl_to_linear(bl: [u8], bl_base: u64, mut lin: [u8], pitch: u64, row_bytes: u32, gobs_x: u32,
+                     rows: u32, slices: u32, th: u32, td: u32) {
+    let seg: [u64; 4] = [0, 32, 256, 288]
+    let block: u64 = 512u64 << th << td
+    for z in 0..slices {
+        for y in 0..rows {
+            let row_off = (z.to_u64() * rows.to_u64() + y.to_u64()) * pitch
+            let g0 = bl_base + bl_offset_gobs(0, y, z, gobs_x, rows, th, td)
+            let g = g0
+            let x: u32 = 0
+            while x + 64 <= row_bytes {
+                for k in 0..4 {
+                    let so = seg[k]
+                    let lo = row_off + x.to_u64() + k * 16u64
+                    std.slice.copy_bytes(mut lin[lo..lo + 16u64], bl[g + so..g + so + 16u64])
+                }
+                x += 64
+                g += block
+            }
+            let k: u32 = 0
+            while x < row_bytes {
+                let n: u64 = if row_bytes - x < 16 { (row_bytes - x).to_u64() } else { 16u64 }
+                let so = seg[k]
+                let lo = row_off + x.to_u64()
+                std.slice.copy_bytes(mut lin[lo..lo + n], bl[g + so..g + so + n])
+                x += 16
+                k += 1
+            }
+        }
+    }
+}
+
+/// Copies one whole level from linear rows `lin` (row pitch `pitch`) to block-linear storage `bl`.
+pub fn linear_to_bl(mut bl: [u8], bl_base: u64, lin: [u8], pitch: u64, row_bytes: u32, gobs_x: u32,
+                     rows: u32, slices: u32, th: u32, td: u32) {
+    let seg: [u64; 4] = [0, 32, 256, 288]
+    let block: u64 = 512u64 << th << td
+    for z in 0..slices {
+        for y in 0..rows {
+            let row_off = (z.to_u64() * rows.to_u64() + y.to_u64()) * pitch
+            let g0 = bl_base + bl_offset_gobs(0, y, z, gobs_x, rows, th, td)
+            let g = g0
+            let x: u32 = 0
+            while x + 64 <= row_bytes {
+                for k in 0..4 {
+                    let so = seg[k]
+                    let lo = row_off + x.to_u64() + k * 16u64
+                    std.slice.copy_bytes(mut bl[g + so..g + so + 16u64], lin[lo..lo + 16u64])
+                }
+                x += 64
+                g += block
+            }
+            let k: u32 = 0
+            while x < row_bytes {
+                let n: u64 = if row_bytes - x < 16 { (row_bytes - x).to_u64() } else { 16u64 }
+                let so = seg[k]
+                let lo = row_off + x.to_u64()
+                std.slice.copy_bytes(mut bl[g + so..g + so + n], lin[lo..lo + n])
+                x += 16
+                k += 1
+            }
+        }
+    }
+}
+
+/// nvn_deswizzle: one level and layer from block-linear storage to linear rows.
+pub fn deswizzle_level(d: TexDesc, level: u32, layer: u32, src: [u8], mut dst: [u8], pitch: u64) -> bool {
+    let g = match deswizzle_geom(d, level, layer) {
+        .Some(v) => v,
+        .None => return false,
+    }
+    let gobs_x = tex_level_gobs_x(d, level)
+    if gobs_x == 0 || pitch < g.row_bytes.to_u64() { return false }
+    bl_to_linear(src, g.base, mut dst, pitch, g.row_bytes, gobs_x, g.rows, g.slices, g.th, g.td)
+    true
+}
+
+/// nvn_swizzle: one level and layer from linear rows to block-linear storage.
+pub fn swizzle_level(d: TexDesc, level: u32, layer: u32, src: [u8], pitch: u64, mut dst: [u8]) -> bool {
+    let g = match deswizzle_geom(d, level, layer) {
+        .Some(v) => v,
+        .None => return false,
+    }
+    let gobs_x = tex_level_gobs_x(d, level)
+    if gobs_x == 0 || pitch < g.row_bytes.to_u64() { return false }
+    linear_to_bl(mut dst, g.base, src, pitch, g.row_bytes, gobs_x, g.rows, g.slices, g.th, g.td)
+    true
+}

@@ -1,0 +1,8 @@
+Package {
+    name: "yoshi_layout"
+    version: "0.1.0"
+    src: "src"
+    ffi: Ffi {
+        symbols: ["yoshi_*"]
+    }
+}

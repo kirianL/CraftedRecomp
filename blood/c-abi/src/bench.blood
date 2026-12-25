@@ -1,0 +1,65 @@
+/// Benchmarks for `blood bench` (experiments/blood-yoshi): layout and level queries of Yoshi's sparse textures.
+namespace yoshi_layout
+
+fn bench_desc_2688() -> TexDesc {
+    TexDesc { target: 1, format: 0x48, flags: 0x20, samples: 0, width: 2688, height: 288, depth: 1, levels: 1,
+              stride: 0, pkg_block_h: 0 }
+}
+
+fn bench_desc_384_lv10() -> TexDesc {
+    TexDesc { target: 1, format: 0x48, flags: 0x20, samples: 0, width: 384, height: 384, depth: 1, levels: 10,
+              stride: 0, pkg_block_h: 0 }
+}
+
+/// One `tex_layout` of a 2688x288 DXT5 sparse texture per step.
+pub fn bench_layout_2688(mut b: std.perf.Bencher) -> u64 {
+    let d = bench_desc_2688()
+    let acc: u64 = 0
+    while b.step() {
+        let L = tex_layout(d)
+        acc = acc ^ L.size
+    }
+    acc
+}
+
+/// One `tex_layout` of a 384x384 DXT5 sparse texture with 10 mips per step.
+pub fn bench_layout_384_lv10(mut b: std.perf.Bencher) -> u64 {
+    let d = bench_desc_384_lv10()
+    let acc: u64 = 0
+    while b.step() {
+        let L = tex_layout(d)
+        acc = acc ^ L.size
+    }
+    acc
+}
+
+/// Level offset and GOB width of every mip of the 384x384 10-mip texture per step.
+pub fn bench_levels_384_lv10(mut b: std.perf.Bencher) -> u64 {
+    let d = bench_desc_384_lv10()
+    let acc: u64 = 0
+    while b.step() {
+        for lv in 0..10 {
+            acc = acc ^ tex_level_offset(d, lv.to_u32()) ^ tex_level_gobs_x(d, lv.to_u32()).to_u64()
+        }
+    }
+    acc
+}
+
+/// Block-linear deswizzle of one 384x384 DXT5 sparse level (1536x96 bytes) per step, into a reusable buffer.
+pub fn bench_deswizzle_384(mut b: std.perf.Bencher) -> u64 {
+    let d = TexDesc { target: 1, format: 0x48, flags: 0x20, samples: 0, width: 384, height: 384, depth: 1,
+                      levels: 1, stride: 0, pkg_block_h: 0 }
+    let L = tex_layout(d)
+    let lin_sz: u64 = 1555 * 96
+    let bl: Vec<u8> = Vec.new()
+    bl.resize_u8(L.size, 0x5A)
+    let lin: Vec<u8> = Vec.new()
+    lin.resize_u8(lin_sz, 0)
+    let acc: u64 = 0
+    while b.step() {
+        if deswizzle_level(d, 0, 0, bl.slice_mut(0, L.size), mut lin.slice_mut(0, lin_sz), 1555) {
+            acc = acc ^ lin[0].to_u64()
+        }
+    }
+    acc
+}

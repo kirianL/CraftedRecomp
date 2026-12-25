@@ -1,0 +1,101 @@
+/// UE4 .pak footer and index header check (UE 4.18 FPakInfo: magic, version, index offset/size/hash = 44 bytes at
+/// the end of the file, then the index: mount point FString, entry count, entries).
+namespace yoshi_cli
+
+pub const PAK_MAGIC: u32 = 0x5A6F12E1
+pub const PAK_FOOTER_SIZE: u64 = 44
+
+pub struct PakInfo {
+    valid: bool
+    file_size: u64
+    magic: u32
+    version: u32
+    index_offset: u64
+    index_size: u64
+    index_hash: str
+    mount_point: str
+    entry_count: u32
+    first_entry: str
+    error: str
+}
+
+pub fn u32_le(b: [u8], at: u64) -> u32 {
+    b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24)
+}
+
+pub fn u64_le(b: [u8], at: u64) -> u64 {
+    u32_le(b, at).to_u64() | (u32_le(b, at + 4).to_u64() << 32)
+}
+
+fn utf8_or_empty(b: [u8]) -> str {
+    // Mount point strings keep their trailing NUL within the FString length (mlen 10 for "../../../").
+    let n = b.len()
+    let k = 0
+    while k < n && b[k] != 0 { k += 1 }
+    (std.text.from_utf8_slice(b[..k]) catch { std.Malformed { .. } => "" }).clone()
+}
+
+fn status_info(file_size: u64, magic: u32, version: u32, index_offset: u64, index_size: u64,
+               index_hash: str, error: str) -> PakInfo {
+    PakInfo { valid: false, file_size: file_size, magic: magic, version: version, index_offset: index_offset,
+              index_size: index_size, index_hash: index_hash.clone(), mount_point: "", entry_count: 0, first_entry: "",
+              error: error.clone() }
+}
+
+/// Parses the 44-byte footer (from its magic) and the first bytes of the index.
+pub fn pak_info(footer: [u8], index_head: [u8], file_size: u64) -> PakInfo {
+    if footer.len() < PAK_FOOTER_SIZE { return status_info(file_size, 0, 0, 0, 0, "", "footer too short") }
+    let magic = u32_le(footer, 0)
+    if magic != PAK_MAGIC { return status_info(file_size, magic, 0, 0, 0, "", "bad magic") }
+    let version = u32_le(footer, 4)
+    let index_offset = u64_le(footer, 8)
+    let index_size = u64_le(footer, 16)
+    let index_hash = hex_of(footer[24..44])
+    if index_offset == 0 || index_size == 0 || index_offset + index_size > file_size {
+        return status_info(file_size, magic, version, index_offset, index_size, index_hash, "index outside the file")
+    }
+    if index_head.len() < 8 {
+        return status_info(file_size, magic, version, index_offset, index_size, index_hash, "no index bytes")
+    }
+    let mlen = u32_le(index_head, 0)
+    if mlen > 256 || index_head.len() < 4 + mlen.to_u64() + 4 {
+        return status_info(file_size, magic, version, index_offset, index_size, index_hash, "unreadable index header")
+    }
+    let mount_point = utf8_or_empty(index_head[4..4 + mlen.to_u64()])
+    let entry_count = u32_le(index_head, 4 + mlen.to_u64())
+    let first_entry: str = ""
+    let at = 8 + mlen.to_u64()
+    if index_head.len() >= at + 4 {
+        let nlen = u32_le(index_head, at)
+        if nlen <= 512 && index_head.len() >= at + 4 + nlen.to_u64() {
+            first_entry = utf8_or_empty(index_head[at + 4..at + 4 + nlen.to_u64()])
+        }
+    }
+    PakInfo { valid: true, file_size: file_size, magic: magic, version: version, index_offset: index_offset,
+               index_size: index_size, index_hash: index_hash, mount_point: mount_point,
+               entry_count: entry_count, first_entry: first_entry, error: "" }
+}
+
+/// Reads the footer and the first 512 bytes of the index of a pak file.
+pub fn pak_stat(path: str) -> PakInfo needs { std.sys.Fs } fails { std.sys.IoError } {
+    let st = std.sys.Fs.lstat(path)?
+    if st.len < PAK_FOOTER_SIZE {
+        return status_info(st.len, 0, 0, 0, 0, "", "file too small")
+    }
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(fd)
+    let footer = std.sys.Fs.read_exact_at(fd, st.len - PAK_FOOTER_SIZE, PAK_FOOTER_SIZE)?
+    let magic = u32_le(footer, 0)
+    if magic != PAK_MAGIC { return status_info(st.len, magic, 0, 0, 0, "", "bad magic") }
+    let index_offset = u64_le(footer, 8)
+    let index_head = if index_offset < st.len {
+        let n = if st.len - index_offset < 512 { st.len - index_offset } else { 512 }
+        std.sys.Fs.read_exact_at(fd, index_offset, n)?
+    } else { [] }
+    pak_info(footer, index_head, st.len)
+}
+
+pub fn render_pak(p: PakInfo) -> str {
+    if !p.valid { return "pak: INVALID (${p.error})\n" }
+    "pak: ${p.file_size} bytes, magic ${p.magic}, version ${p.version}\n  index offset ${p.index_offset}, size ${p.index_size}, sha1 ${p.index_hash}\n  mount point ${p.mount_point}, ${p.entry_count} entries, first entry ${p.first_entry}\n"
+}

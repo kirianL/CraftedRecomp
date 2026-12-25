@@ -1,0 +1,80 @@
+/// Unit tests for Yoshi's Crafted World Slot00 save parser and editor.
+namespace yoshi_save
+
+fn make_synthetic_save() -> Vec<u8> {
+    let b: Vec<u8> = Vec.new()
+    b.resize_u8(SAVE_SIZE, 0)
+    let m = b.items.slice_mut(0, SAVE_SIZE)
+    write_u32(mut m, OFF_VERSION, 1)
+    for s in SECTIONS {
+        for i in 0..4u64 { m[s.offset + i] = s.tag.byte(i) }
+        write_u32(mut m, s.offset + 4, 1)
+        if s.has_count { write_u32(mut m, s.offset + 8, s.expected_count) }
+    }
+    write_u32(mut m, OFF_PLAYTIME, 2050000000)
+    write_u32(mut m, OFF_COUNTER_28, 1)
+    write_u32(mut m, OFF_MODE_CHAR, 49)
+    let _ = write_wide_ascii(mut m, OFF_P1_COLOR, "Green", MAX_WIDE_CHARS)
+    let _ = write_wide_ascii(mut m, OFF_P2_COLOR, "Red", MAX_WIDE_CHARS)
+    let _ = write_wide_ascii(mut m, OFF_AREA, "Area00", MAX_WIDE_CHARS)
+    write_u32(mut m, OFF_TRAILER_LEN, 4)
+    m[OFF_EOF] = 69
+    m[OFF_EOF + 1] = 79
+    m[OFF_EOF + 2] = 70
+    m[OFF_EOF + 3] = 0
+    b
+}
+
+test "parses synthetic Slot00 with all 12 sections" {
+    let b = make_synthetic_save()
+    let s = parse_save(b)
+    assert s.valid
+    assert s.size == SAVE_SIZE
+    assert s.sections_ok == 12
+    assert s.has_eof
+    assert !s.has_checksum
+    assert s.playtime_secs == 205
+    assert s.p1_color == "Green"
+    assert s.p2_color == "Red"
+    assert s.area == "Area00"
+}
+
+test "rejects truncated or corrupted Slot00" {
+    let short: Vec<u8> = Vec.new()
+    short.resize_u8(16, 0)
+    assert validate_save(short) == 0
+    assert !parse_save(short).valid
+
+    let b = make_synthetic_save()
+    b[OFF_EOF] = 0
+    assert validate_save(b) == 0
+    assert !parse_save(b).has_eof
+
+    let c = make_synthetic_save()
+    c[OFF_QEST] = 0
+    assert validate_save(c) == 0
+    assert parse_save(c).sections_ok == 11
+}
+
+test "round-trip edits through ABI exports" {
+    let b = make_synthetic_save()
+    {
+        let m = b.items.slice_mut(0, SAVE_SIZE)
+        assert export_set_p1_color(mut m, b"Blue") == 0
+        assert export_set_area(mut m, b"Area02") == 0
+        assert export_set_playtime_secs(mut m, 2056) == 0
+        assert export_set_counter_28(mut m, 81) == 0
+    }
+    assert validate_save(b) == 1
+    let s = parse_save(b)
+    assert s.p1_color == "Blue"
+    assert s.area == "Area02"
+    assert s.playtime_secs == 2056
+    assert s.counter_28 == 81
+    // Rejects overly long names
+    {
+        let m = b.items.slice_mut(0, SAVE_SIZE)
+        assert export_set_p1_color(mut m, b"ThisNameIsMuchTooLongToFit") == -3
+    }
+    assert parse_save(b).p1_color == "Blue"
+}

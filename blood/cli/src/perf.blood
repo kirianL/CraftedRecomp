@@ -1,0 +1,101 @@
+/// Parses a CRAFTED_TRACE=perf log: the per-60-frame interval fps and GPU time samples, the frametime summary, the
+/// render scale and the window size.
+namespace yoshi_cli
+
+pub struct PerfSummary {
+    samples: u64
+    fps_avg: f64
+    fps_min: f64
+    fps_max: f64
+    gpu_ms_avg: f64
+    gpu_samples: u64
+    summary_frames: u64
+    summary_mean_fps: f64
+    summary_low1_fps: f64
+    window: str
+    scene_scale: f64
+    render_scale: f64
+}
+
+pub fn parse_perf_log(text: str) -> PerfSummary {
+    let samples: u64 = 0
+    let fps_sum: f64 = 0.0
+    let fps_min: f64 = 0.0
+    let fps_max: f64 = 0.0
+    let gpu_sum: f64 = 0.0
+    let gpu_samples: u64 = 0
+    let summary_frames: u64 = 0
+    let summary_mean: f64 = 0.0
+    let summary_low1: f64 = 0.0
+    let window: str = ""
+    let scene_scale: f64 = 0.0
+    let render_scale: f64 = 0.0
+    for line in text.lines() {
+        if token_after(line, "perf: frame ") is .Some(_) && line.contains("interval avg ") {
+            if number_after(line, " ms (") is .Some(fps) {
+                samples += 1
+                fps_sum += fps
+                if samples == 1 || fps < fps_min { fps_min = fps }
+                if samples == 1 || fps > fps_max { fps_max = fps }
+            }
+        }
+        if token_after(line, "perf: frame ") is .Some(_) && line.contains("gpu avg ") {
+            if number_after(line, "gpu avg ") is .Some(g) {
+                gpu_samples += 1
+                gpu_sum += g
+            }
+        }
+        if line.contains("frametime: exit: ") || line.contains("frametime: 60 s: ") {
+            let key = if line.contains("frametime: exit: ") { "frametime: exit: " } else { "frametime: 60 s: " }
+            if integer_after(line, key) is .Some(n) { summary_frames = n }
+            if number_after(line, "mean ") is .Some(v) { summary_mean = v }
+            if number_after(line, "1% low ") is .Some(v) { summary_low1 = v }
+        }
+        if line.contains("gfx: window ") {
+            if token_after(line, "gfx: window ") is .Some(tok) {
+                if is_resolution_token(tok) { window = tok }
+            }
+        }
+        if line.contains("vk: render scale:") {
+            if number_after(line, "game resolution x") is .Some(v) { render_scale = v }
+            if number_after(line, ", 3D x") is .Some(v) { scene_scale = v }
+        }
+    }
+    PerfSummary {
+        samples: samples
+        fps_avg: if samples > 0 { fps_sum / samples.to_f64() } else { 0.0 }
+        fps_min: fps_min
+        fps_max: fps_max
+        gpu_ms_avg: if gpu_samples > 0 { gpu_sum / gpu_samples.to_f64() } else { 0.0 }
+        gpu_samples: gpu_samples
+        summary_frames: summary_frames
+        summary_mean_fps: summary_mean
+        summary_low1_fps: summary_low1
+        window: window
+        scene_scale: scene_scale
+        render_scale: render_scale
+    }
+}
+
+fn is_resolution_token(tok: str) -> bool {
+    let n = tok.len()
+    if n < 3 { return false }
+    let first = tok.byte(0)
+    if first < 48 || first > 57 { return false }
+    let seen_x = false
+    for i in 0..n {
+        let ch = tok.byte(i)
+        if ch >= 48 && ch <= 57 {
+            continue
+        } else if ch == 120 && !seen_x && i > 0 && i + 1 < n {
+            seen_x = true
+        } else {
+            return false
+        }
+    }
+    seen_x
+}
+
+pub fn render_perf(name: str, s: PerfSummary) -> str {
+    "  $name: ${s.samples} fps samples, avg ${s.fps_avg} fps (min ${s.fps_min}, max ${s.fps_max}); gpu ${s.gpu_ms_avg} ms (${s.gpu_samples} samples)\n    summary: ${s.summary_frames} frames, mean ${s.summary_mean_fps} fps, 1% low ${s.summary_low1_fps} fps; window ${s.window}, game x${s.render_scale}, 3D x${s.scene_scale}\n"
+}

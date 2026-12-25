@@ -1,0 +1,94 @@
+/// C ABI exports of the NVN layout and deswizzle (harness/harness.c calls them through the DLL).
+namespace yoshi_layout
+
+/// runtime/nvn_obj.h nvn_texdesc as a flat C struct (bitfields expanded to plain fields).
+@repr(C)
+@derive(Copy)
+pub struct AbiDesc {
+    target: i32
+    format: i32
+    flags: u32
+    samples: i32
+    width: u32
+    height: u32
+    depth: u32
+    levels: u32
+    stride: u32
+    pkg_block_h: i32
+}
+
+/// runtime/nvn_obj.h nvn_texlayout (with 4 bytes of padding to 40 bytes).
+@repr(C)
+@derive(Copy)
+pub struct AbiLayout {
+    size: u64
+    layer_size: u64
+    align: u32
+    layers: u32
+    bpb: u32
+    tile_h: u32
+    tile_d: u32
+    reserved: u32
+}
+
+pub fn TexDesc.from_abi(a: AbiDesc) -> TexDesc {
+    TexDesc {
+        target: a.target
+        format: a.format
+        flags: a.flags
+        samples: a.samples
+        width: a.width
+        height: a.height
+        depth: a.depth
+        levels: a.levels
+        stride: a.stride
+        pkg_block_h: a.pkg_block_h
+    }
+}
+
+/// nvn_tex_layout
+@export("yoshi_layout_compute")
+pub fn export_layout(a: AbiDesc) -> AbiLayout {
+    let L = tex_layout(TexDesc.from_abi(a))
+    AbiLayout {
+        size: L.size
+        layer_size: L.layer_size
+        align: L.align
+        layers: L.layers
+        bpb: L.bpb
+        tile_h: L.tile_h
+        tile_d: L.tile_d
+        reserved: 0
+    }
+}
+
+/// nvn_tex_level_gobs_x
+@export("yoshi_layout_level_gobs_x")
+pub fn export_level_gobs_x(a: AbiDesc, level: u32) -> u32 {
+    tex_level_gobs_x(TexDesc.from_abi(a), level)
+}
+
+/// nvn_tex_level_offset
+@export("yoshi_layout_level_offset")
+pub fn export_level_offset(a: AbiDesc, level: u32) -> u64 {
+    tex_level_offset(TexDesc.from_abi(a), level)
+}
+
+/// nvn_tex_level_tiles, packed as tileH | tileD << 32
+@export("yoshi_layout_level_tiles")
+pub fn export_level_tiles(a: AbiDesc, level: u32) -> u64 {
+    let r = tex_level_tiles(TexDesc.from_abi(a), level)
+    r.0.to_u64() | (r.1.to_u64() << 32)
+}
+
+/// nvn_deswizzle: block-linear storage (src) to linear rows (dst)
+@export("yoshi_deswizzle")
+pub fn export_deswizzle(a: AbiDesc, level: u32, layer: u32, src: [u8], mut dst: [u8], pitch: u64) -> i32 {
+    if deswizzle_level(TexDesc.from_abi(a), level, layer, src, mut dst, pitch) { 0 } else { -1 }
+}
+
+/// nvn_swizzle: linear rows (src) to block-linear storage (dst)
+@export("yoshi_swizzle")
+pub fn export_swizzle(a: AbiDesc, level: u32, layer: u32, src: [u8], pitch: u64, mut dst: [u8]) -> i32 {
+    if swizzle_level(TexDesc.from_abi(a), level, layer, src, pitch, mut dst) { 0 } else { -1 }
+}
