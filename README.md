@@ -1,9 +1,13 @@
-# CraftedRecomp
+<p align="center">
+  <img src="installer/assets/logo.png" alt="CraftedRecomp" width="520">
+</p>
 
-![Platform: Windows x64](https://img.shields.io/badge/platform-Windows%20x64-0078D4)
-![Backend: Vulkan 1.3+](https://img.shields.io/badge/renderer-Vulkan%201.3%2B-AC162C)
-![Status: Playable Alpha v0.1.0](https://img.shields.io/badge/status-Playable%20Alpha%20v0.1.0-E69F00)
-![License: MIT](https://img.shields.io/badge/license-MIT-3DA639)
+<p align="center">
+  <img src="https://img.shields.io/badge/platform-Windows%20x64-0078D4" alt="Platform: Windows x64">
+  <img src="https://img.shields.io/badge/renderer-Vulkan%201.3%2B-AC162C" alt="Backend: Vulkan 1.3+">
+  <img src="https://img.shields.io/badge/status-Playable%20Alpha%20v0.1.0-E69F00" alt="Status: Playable Alpha v0.1.0">
+  <img src="https://img.shields.io/badge/license-MIT-3DA639" alt="License: MIT">
+</p>
 
 Native Windows x86-64 static recompilation of *Yoshi's Crafted World* (Nintendo Switch, ARM64, Unreal Engine 4.18.3,
 NintendoSDK 4.4.1, Title ID `01006000040C2000`, Update `1.0.1` / `01006000040C2800` v65536) with a Vulkan renderer,
