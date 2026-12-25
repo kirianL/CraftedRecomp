@@ -1,0 +1,47 @@
+--- a/src/Ryujinx.Graphics.Shader/Translation/Optimizations/BranchElimination.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/Optimizations/BranchElimination.cs
+@@ -1,5 +1,6 @@
+ using Ryujinx.Graphics.Shader.IntermediateRepresentation;
+ using System;
++using System.Collections.Generic;
+ 
+ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+ {
+@@ -7,7 +8,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+     {
+         public static bool RunPass(BasicBlock block)
+         {
+-            if (block.HasBranch && IsRedundantBranch((Operation)block.GetLastOp(), Next(block)))
++            if (block.HasBranch && !HasPhi(block.Branch) && IsRedundantBranch((Operation)block.GetLastOp(), Next(block)))
+             {
+                 block.Branch = null;
+ 
+@@ -17,6 +18,28 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+             return false;
+         }
+ 
++        // CraftedRecomp: PhiFunctions.Remove appends copies into each predecessor block. Removing a branch
++        // into a block with PhiNodes merges the taken edge into the fallthrough edge, so the fallthrough
++        // block's copy overwrites the taken edge's value (UE4 adaptive BokehDoF scatter VS collapsed every
++        // uniform out-of-focus 2x2 tile to zero size).
++        private static bool HasPhi(BasicBlock target)
++        {
++            for (LinkedListNode<INode> node = target.Operations.First; node != null; node = node.Next)
++            {
++                if (node.Value is PhiNode)
++                {
++                    return true;
++                }
++
++                if (node.Value is Operation op && op.Inst != Instruction.Comment)
++                {
++                    return false;
++                }
++            }
++
++            return false;
++        }
++
+         private static bool IsRedundantBranch(Operation current, BasicBlock nextBlock)
+         {
+             // Here we check that:

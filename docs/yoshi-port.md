@@ -868,3 +868,33 @@ binario se redujo **-25.10 MiB (-11.5%)** y `unlimited` mejoro 1% low (`15.0 fps
   - `CraftedRecomp-toolchain-f22d119354ffc45c-windows-x64.zip`: `190,528,271 B` (`181.7 MiB`, intacto), SHA-256
     `58cc23bcfe8590c9f485e796698d9ba6e58e924a582158fc83869090d04b07a`.
   - `release.json` y `SHA256SUMS` actualizados.
+
+## Correccion de Bokeh DoF en traductor de shaders (2026-12-25)
+
+### Sintoma y causa raiz
+- En escenas con profundidad de campo (Bokeh DoF de UE4 4.18), los personajes y bordes en foco mostraban un halo
+  borroso coloreado hacia el fondo oscuro mientras las zonas desenfocadas uniformes (nubes cercanas y fondo lejano)
+  permanecian nitidas en su interior.
+- En el shader de vertices adaptativo de scatter Bokeh DoF (`shader-cache/in/27c446e6319b76bc...in`, previamente
+  cacheado como `74106071...spv`), `Optimizer.cs` propagaba y eliminaba las copias `QuadSize = (0, 0)` de los
+  sub-quads `SubQuadIndex != 0` directamente hacia los `PhiNode` del bloque de mezcla, dejando un bloque que solo
+  contenia `Branch Merge`.
+- `BranchElimination.cs` en `tools/vendor/ryujinx` eliminaba la rama condicional hacia `Merge` sin comprobar si el
+  bloque destino tenia `PhiNode`. Al bajar los phis en `PhiFunctions.Remove()`, la rama tomada caia sobre la copia
+  de `0.0` y anulaba `QuadSize` en el sub-quad 0 de cada bloque uniforme `2x2` fuera de foco; solo las siluetas de
+  alto contraste (`bAdaptiveSplit == true`) seguian emitiendo quads bokeh sin peso del fondo oscuro.
+
+### Correccion y verificacion
+- Parche `tools/xlate/patches/0020-keep-phi-branches.patch`: agrega `HasPhi(BasicBlock target)` en
+  `BranchElimination.cs` para impedir eliminar ramas condicionales cuyo destino contiene `PhiNode` (omitiendo
+  `Instruction.Comment` previos).
+- Traductor recompilado con nueva identidad `1a4f2a1cdc496d06` (`CraftedRecomp_xlate.exe`, `SHA-256`
+  `8A2929C927BD58C231573CA054D98A3420FBF7A42C82A5BDA79E9566BEDF82C2`).
+- Auditoria sobre los 637 `.in` cacheados: `637/637` traducidos sin fallos, `TOTAL_REAL_DROPS=0` (`27c446e6319b76bc`
+  pasa de 29 a 30 `OpBranchConditional` con la guarda `SubQuadIndex != 0`), y `spirv-val --target-env vulkan1.3`
+  con `0` errores en los 17 shaders revisados.
+- Desplegado en `Yoshi-PC\game\` (invalidando solo `*.spv`, `*.res.json` y `pipeline-cache.bin`, conservando `in\`,
+  `*.use`, `Slot00` y `settings.ini`).
+- Verificacion Vulkan (`4610` frames, `CRAFTED_SCENE_SCALE=80`, `CRAFTED_UPSCALER=fsr`): `0` errores de validacion,
+  `0` fallos de shaders, `0` `draws skipped`, `637` `.spv` regenerados. Comparacion visual en frames `1700`, `3000`
+  y `4600`: Bokeh DoF suave y fiel en primer plano y fondo, sin halos artificiales de borde.
