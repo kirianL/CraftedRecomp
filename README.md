@@ -40,7 +40,7 @@ Honest subsystem status based on verified runs (not inflated where full-campaign
 | **Audio** | **95%** | `audout` / `audren` continuous 48 kHz WASAPI playback with `0` underruns and `0` stalls verified. |
 | **Save Data** | **95%** | Persistent `Slot00` (`9,860 B`) save/reload in `profile/` with automatic backups. |
 | **PC Enhancements** | **90%** | Native 3D scaling (`1080p` / `1440p` / `4K`), AMD FSR 1 & FSR 3.1, optional NVIDIA DLSS, 60 / 120 / `display` / `unlimited` real-time pacing, F1 host overlay, all 14 NACP `0x7bff` languages, standalone SDL3 launcher. Open: 16:9 only (21:9 ultrawide pending); in-game UMG PC Settings hook pending. |
-| **Full-Game QA & Polish** | **45%** | Opening cutscenes, World 1 (*Region Ferroviaria*), Stage 1 (*Villa Locomotora*), pause/submenus, map return and re-entry verified at 60 and 120 fps. Full campaign completion and >60 fps timer audits across later worlds remain pending. |
+| **Full-Game QA & Polish** | **45%** | Opening cutscenes, World 1 (*Sunshine Station*), Stage 1 (*Rail-Yard Run*), pause/submenus, map return and re-entry verified at 60 and 120 fps. Full campaign completion and >60 fps timer audits across later worlds remain pending. |
 | **Companion Tools (`blood/`)** | **90%** | Optional Blood `0.0.22` tools: `save-editor` (CLI + 40 KiB zero-import WASM web UI), `cli` (`bsqlite`), `verify` formal model (`25/25` tests passing). |
 
 ## Performance & Benchmarks
@@ -57,7 +57,7 @@ Every number below was measured on real hardware with **zero invented or extrapo
 | **Driver / API** | NVIDIA `610.74` (`610.74.0.0`), Vulkan API `1.4.341`, SDL `3.4.22` |
 | **OS** | Windows 11 Home Single Language 26H2 (Build `26300.10253`, x64) |
 
-### Resolution & Upscaler Scaling (Stage 1: *Villa Locomotora*, 16:9)
+### Resolution & Upscaler Scaling (Stage 1: *Rail-Yard Run*, 16:9)
 
 | Output | Upscaler | FPS Cap | 3D View -> Output | Mean FPS | GPU / Frame Time | VRAM Used |
 | :--- | :--- | :--- | :--- | :---: | :---: | :---: |
@@ -71,7 +71,7 @@ Every number below was measured on real hardware with **zero invented or extrapo
 
 ### Runtime & Recompiler Optimization Impact
 
-Measured across deterministic 2,404-frame *Villa Locomotora* runs (1080p FSR 1, warm `pipeline-cache.bin`, no `--shot`
+Measured across deterministic 2,404-frame *Rail-Yard Run* runs (1080p FSR 1, warm `pipeline-cache.bin`, no `--shot`
 so async pipeline compilation stays active as in real gameplay):
 
 | Pass | Key Changes | `unlimited` Mean / 1% Low | Frames `>50 / >100 ms` | `tracking cpu` (f1800) | `yoshi_game.exe` Size |
@@ -184,7 +184,7 @@ CraftedRecomp/
 
 ## Known Issues
 
-- During the Stage 1 (*Villa Locomotora*) train cutscene, Kamek's model renders solid white while other characters
+- During the Stage 1 (*Rail-Yard Run*) train cutscene, Kamek's model renders solid white while other characters
   render normally (under investigation).
 - Full-campaign 120 fps completion testing beyond World 1 / Stage 1 is still pending.
 - Output aspect ratio is 16:9 only (21:9 ultrawide patches are not implemented yet).

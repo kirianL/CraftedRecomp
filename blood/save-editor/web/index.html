@@ -1,8 +1,8 @@
 <!doctype html>
-<html lang="es">
+<html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>Yoshi's Crafted World - Inspector Slot00 (Blood WASM)</title>
+  <title>Yoshi's Crafted World - Slot00 Inspector (Blood WASM)</title>
   <style>
     :root { color-scheme: dark; font-family: system-ui, -apple-system, sans-serif; background: #14171d; color: #e8ecf2; }
     body { max-width: 760px; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; }
@@ -15,29 +15,29 @@
   </style>
 </head>
 <body>
-  <h1>Inspector de Slot00 (Blood WebAssembly)</h1>
+  <h1>Slot00 Inspector (Blood WebAssembly)</h1>
   <div class="card">
-    <p>Carga una <strong>copia</strong> de <code>Slot00</code> (9,860 bytes). Todo se procesa localmente en <code>yoshi_save.wasm</code>.</p>
+    <p>Load a <strong>copy</strong> of <code>Slot00</code> (9,860 bytes). Everything is processed locally in <code>yoshi_save.wasm</code>.</p>
     <input type="file" id="file">
     <span id="status"></span>
   </div>
   <div class="card" id="editor" hidden>
-    <h2>Campos verificados</h2>
-    <label for="color">Color de Yoshi (P1, offset 0x16bc)</label>
+    <h2>Verified fields</h2>
+    <label for="color">Yoshi color (P1, offset 0x16bc)</label>
     <select id="color">
       <option>Green</option><option>Blue</option><option>Red</option><option>Yellow</option>
       <option>Pink</option><option>LightBlue</option><option>Orange</option><option>Purple</option>
     </select>
-    <label for="area">Area actual (offset 0x17e4)</label>
+    <label for="area">Current area (offset 0x17e4)</label>
     <input id="area" maxlength="16" value="Area00">
-    <label for="playtime">Tiempo de juego (segundos, offset 0x002c)</label>
+    <label for="playtime">Play time (seconds, offset 0x002c)</label>
     <input id="playtime" type="number" min="0" step="1">
-    <label for="counter28">Contador 0x0028</label>
+    <label for="counter28">Counter 0x0028</label>
     <input id="counter28" type="number" min="0" step="1">
     <div>
-      <button id="apply">Aplicar y descargar copia</button>
+      <button id="apply">Apply and download copy</button>
     </div>
-    <h3>Resumen JSON desde WASM</h3>
+    <h3>WASM JSON summary</h3>
     <pre id="out"></pre>
   </div>
   <script>
@@ -70,7 +70,7 @@
       document.getElementById("playtime").value = info.playtime_secs;
       document.getElementById("counter28").value = info.counter_28;
       const st = document.getElementById("status");
-      st.textContent = info.valid ? "VALIDO (12/12 bloques, sin checksum)" : "INVALIDO";
+      st.textContent = info.valid ? "VALID (12/12 blocks, no checksum)" : "INVALID";
       st.className = info.valid ? "ok" : "err";
       document.getElementById("editor").hidden = !info.valid;
     }
@@ -110,7 +110,7 @@
       a.click();
     });
     init().catch(err => {
-      document.getElementById("status").textContent = "Error cargando WASM: " + err;
+      document.getElementById("status").textContent = "Error loading WASM: " + err;
       document.getElementById("status").className = "err";
     });
   </script>
