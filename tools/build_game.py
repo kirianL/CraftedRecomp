@@ -379,6 +379,7 @@ def main():
         pf = f'-fprofile-instr-generate={args.pgo_gen}' if args.pgo_gen else '-fprofile-instr-generate'
         GEN_FLAGS.append(pf)
         RT_FLAGS.append(pf)
+        RT_FLAGS.append('-DCRAFTED_PGO_GEN')   # platform plat_exit: __llvm_profile_dump before ExitProcess
         CXX_FLAGS.append(pf)
         LINK_FLAGS.append(pf)
     elif args.pgo_use:
