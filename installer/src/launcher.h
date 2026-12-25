@@ -185,6 +185,7 @@ int dlss_wanted(void);              // the player said yes to DLSS and the drive
 int task_start(TaskKind kind);      // on a thread; 0 when started
 int task_run(TaskKind kind);        // on this thread; 0 on success
 void task_wait(void);
+void task_check_auto(void);         // silent startup check for a newer release; logs only, never a task or error
 void ui_log(const char *fmt, ...);  // a line in the window's log, logs/launcher.log and the task log
 void launcher_log(const char *fmt, ...);
 int relaunch(void);                 // start LAUNCHER_EXE from g_dir

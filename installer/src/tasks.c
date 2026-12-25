@@ -371,23 +371,33 @@ static int sink(void *ctx, const void *p, size_t n, uint64_t total) {
     return 0;
 }
 
-static Json *get_json(const char *url) {
+static Json *get_json_ex(const char *url, int quiet) {
     Sink s = {0};
     sha256_init(&s.sha);
     char err[512] = "";
     int status = plat_http_get(url, "application/vnd.github+json", sink, &s, err, sizeof err);
     if (status != 200) {
-        if (status == 404) fail("not found: %s", url);
-        else if (status > 0) fail("%s answered HTTP %d", url, status);
-        else fail("%s", err);
+        if (quiet) {
+            if (status > 0) launcher_log("update check: %s answered HTTP %d", url, status);
+            else launcher_log("update check: %s (%s)", url, err);
+        } else {
+            if (status == 404) fail("not found: %s", url);
+            else if (status > 0) fail("%s answered HTTP %d", url, status);
+            else fail("%s", err);
+        }
         buf_free(&s.mem);
         return NULL;
     }
     Json *j = s.mem.s ? json_parse(s.mem.s) : NULL;
     buf_free(&s.mem);
-    if (!j) fail("%s did not answer JSON", url);
+    if (!j) {
+        if (quiet) launcher_log("update check: %s did not answer JSON", url);
+        else fail("%s did not answer JSON", url);
+    }
     return j;
 }
+
+static Json *get_json(const char *url) { return get_json_ex(url, 0); }
 
 // Downloads url to dest (through dest.part), checks the SHA-256 and size, then renames it into place.
 static int download(const char *url, const char *dest, const char *sha256, uint64_t size) {
@@ -1004,25 +1014,71 @@ static int do_install(void) {
 
 // ---- update
 
-static int check_latest(char *ver, size_t cap, Json **release) {
-    char url[1024];
-    repo_url(url, sizeof url, "releases/latest%s", "");
-    ui_log("checking %s", url);
-    Json *rel = get_json(url);
+static int check_latest_url(const char *url, char *ver, size_t cap, Json **release, int quiet) {
+    if (!quiet) ui_log("checking %s", url);
+    Json *rel = get_json_ex(url, quiet);
     if (!rel) return -1;
     const char *tag = json_str(rel, "tag_name");
     if (!tag) {
         json_free(rel);
+        if (quiet) {
+            launcher_log("update check: latest release has no tag");
+            return -1;
+        }
         return fail("the latest release has no tag");
     }
     str_copy(ver, cap, tag[0] == 'v' ? tag + 1 : tag);
     SDL_LockMutex(g_status.mu);
     str_copy(g_status.latest, sizeof g_status.latest, ver);
-    g_status.update_available = version_cmp(ver, g_version) > 0;
+    int available = version_cmp(ver, g_version) > 0;
+    g_status.update_available = available;
+    // Startup check: show the notice only if the player has not started anything and there is no notice yet.
+    if (quiet && available && g_status.running == TASK_NONE && !g_status.failed && !g_status.notice[0])
+        snprintf(g_status.notice, sizeof g_status.notice, "Version %s is available.", ver);
     SDL_UnlockMutex(g_status.mu);
-    ui_log("latest release %s, this folder %s", ver, g_version);
+    if (quiet) {
+        if (available) launcher_log("update check: version %s is available (using %s)", ver, g_version);
+        else launcher_log("update check: up to date (%s)", g_version);
+    } else {
+        ui_log("latest release %s, this folder %s", ver, g_version);
+    }
     *release = rel;
     return 0;
+}
+
+static int check_latest(char *ver, size_t cap, Json **release) {
+    char url[1024];
+    repo_url(url, sizeof url, "releases/latest%s", "");
+    return check_latest_url(url, ver, cap, release, 0);
+}
+
+static int SDLCALL auto_check_thread(void *arg) {
+    char *url = arg;
+    char ver[64];
+    Json *rel = NULL;
+    if (!check_latest_url(url, ver, sizeof ver, &rel, 1)) json_free(rel);
+    SDL_free(url);
+    return 0;
+}
+
+// Called from the window once at startup: asks GitHub for the latest release without showing a task, progress or
+// error. Offline or an API failure only writes a line to logs/launcher.log; a newer tag lights up the usual
+// Update Available badge, Install Update card and "Version X is available." notice.
+void task_check_auto(void) {
+    static int started;
+    if (started) return;
+    started = 1;
+    char url[1024];
+    repo_url(url, sizeof url, "releases/latest%s", "");
+    char *arg = SDL_strdup(url);
+    if (!arg) return;
+    SDL_Thread *t = SDL_CreateThread(auto_check_thread, "update-check", arg);
+    if (!t) {
+        launcher_log("update check: could not start the background check");
+        SDL_free(arg);
+        return;
+    }
+    SDL_DetachThread(t);
 }
 
 static int do_check(void) {
@@ -1035,6 +1091,55 @@ static int do_check(void) {
     if (g_status.update_available) snprintf(g_status.notice, sizeof g_status.notice, "Version %s is out.", ver);
     else snprintf(g_status.notice, sizeof g_status.notice, "Up to date (%s).", g_version);
     SDL_UnlockMutex(g_status.mu);
+    return 0;
+}
+
+// A user who has not installed the game yet can still move to a newer launcher before installing: the release zip's
+// top-level launcher files and versions/<ver> are already unpacked, so a journal swaps the launcher in place and the
+// new version starts ready to install with its own toolchain. The game, profile and launcher.toml are untouched.
+static int install_launcher_only(const char *ver, const char *stage) {
+    step(4, 4, "Updating the launcher");
+    kill_point("step:launcher");
+    remove_tree(P(".stage"));
+    mkdirs(P(".stage"));
+    int n = 0;
+    char **list = SDL_GlobDirectory(stage, "*", 0, &n);
+    if (!list) return fail("cannot list %s: %s", stage, SDL_GetError());
+    Buf j = {0};
+    buf_printf(&j, "# Written by the launcher: the moves that update the launcher to %s before its first install.\n", ver);
+    int moved = 0;
+    for (int i = 0; i < n; i++) {
+        char from[PATH_CAP];
+        path_join(from, sizeof from, stage, list[i]);
+        if (file_exists(from)) {
+            char staged[PATH_CAP], to[PATH_CAP];
+            snprintf(staged, sizeof staged, ".stage/%s", list[i]);
+            snprintf(to, sizeof to, "%s", list[i]);
+            if (copy_file(from, P("%s", staged))) {
+                SDL_free(list);
+                buf_free(&j);
+                return fail("cannot copy %s (out of disk space?)", from);
+            }
+            if ((!strcmp(list[i], LAUNCHER_EXE) || !strcmp(list[i], XLATE_EXE)) &&
+                plat_make_executable(P("%s", staged))) {
+                SDL_free(list);
+                buf_free(&j);
+                return fail("cannot make %s executable", staged);
+            }
+            buf_printf(&j, "move\t%s\t%s\n", staged, to);
+            moved++;
+        }
+    }
+    SDL_free(list);
+    if (!moved) {
+        buf_free(&j);
+        return fail("%s holds no launcher files", stage);
+    }
+    buf_printf(&j, "current\t%s\nprevious\t%s\n", ver, g_version);
+    int rc = write_file_atomic(P("update.journal"), j.s, j.n);
+    buf_free(&j);
+    if (rc) return fail("cannot write update.journal");
+    if (apply_journal() < 0) return -1;
     return 0;
 }
 
@@ -1051,10 +1156,6 @@ static int do_update(void) {
         snprintf(g_status.notice, sizeof g_status.notice, "Up to date (%s).", g_version);
         SDL_UnlockMutex(g_status.mu);
         return 0;
-    }
-    if (!tasks_installed()) {
-        json_free(rel);
-        return fail("install the game first; the update rebuilds an installed game");
     }
     // release.json names each asset's SHA-256; nothing downloaded is used before it matches.
     const char *manifest_url = asset_url(rel, "release.json");
@@ -1108,6 +1209,17 @@ static int do_update(void) {
     if (plat_rename(staged_ver, P("versions/%s", ver))) {
         // Different drives or a folder rename refused: copy instead.
         if (copy_tree(staged_ver, P("versions/%s", ver))) return fail("cannot put versions/%s in place", ver);
+    }
+    if (!tasks_installed()) {
+        if (install_launcher_only(ver, stage)) return -1;
+        remove_tree(stage);
+        SDL_RemovePath(zip);
+        SDL_LockMutex(g_status.mu);
+        snprintf(g_status.notice, sizeof g_status.notice, "Launcher updated to %s. Press Install to set up the game.", ver);
+        g_status.restart = 1;
+        g_status.update_available = 0;
+        SDL_UnlockMutex(g_status.mu);
+        return 0;
     }
     char prev[64];
     str_copy(prev, sizeof prev, g_version);

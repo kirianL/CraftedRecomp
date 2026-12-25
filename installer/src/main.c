@@ -1356,6 +1356,7 @@ int main(int argc, char **argv) {
     SDL_ShowWindow(g_win);
     g_preview_t0 = SDL_GetTicks();
     if (first != TASK_NONE) task_start(first);
+    if (first == TASK_NONE && !g_preview && !g_shot) task_check_auto();
     TaskKind was_running = TASK_NONE;
     float stick[2] = {0, 0};
     while (!g_quit) {

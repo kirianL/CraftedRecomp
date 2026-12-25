@@ -30,6 +30,9 @@ renderer.
      `ViewSizeAndInvSize` float `472`).
 5. **Launcher and release (`installer/`):** C11 + SDL3 GUI (`CraftedRecomp.exe`) that fetches the pinned MSYS2
    CLANG64 toolchain asset from `kirianL/CraftedRecomp` GitHub Releases, extracts the player's dump, generates C,
-   compiles `game/yoshi_game.exe`, manages `profile/settings.ini` and verifies SHA-256 checksums.
+   compiles `game/yoshi_game.exe`, manages `profile/settings.ini` and verifies SHA-256 checksums. It checks
+   `releases/latest` quietly in the background at startup (offline or API errors only go to `logs/launcher.log`),
+   shows Update Available / Install Update when a newer SemVer tag exists, updates an installed game in place via
+   `update.journal`, and before the first install swaps the launcher and `versions/<new>` in place and relaunches.
 6. **Optional Blood tools (`blood/`):** Companion tools in Blood `0.0.22` (`save-editor`, `cli`, `verify`,
    `launcher`, `c-abi`) that do not affect C builds or runtime execution.
