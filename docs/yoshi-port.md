@@ -977,3 +977,9 @@ no `--shot`) with temporary `F1-*` instrumentation; the instrumentation was remo
   (`7,170,235 B` / `6.8 MiB`, SHA-256 `47ba52c7298b8d350fc5580f3257f5c1da416bf70099068cca016f7275a3ce6b`),
   `release.json`, `SHA256SUMS`, and the unchanged pinned toolchain zip attached under the `v0.1.2` tag. Previous
   `v0.1.0` and `v0.1.1` releases remain intact.
+- Launcher release `v0.1.3`: fixes the missing application icon in `CraftedRecomp.exe` (v0.1.2 built without
+  `llvm-windres` in the pinned player toolchain); `build_launcher.py` now uses `llvm-windres` or the Windows SDK
+  `rc.exe` and fails if no resource compiler is found. `CraftedRecomp.exe` (`1,048,576 B`, 0 warnings) embeds
+  `installer/assets/app.ico` in `.rsrc`. Artifacts: `CraftedRecomp-0.1.3-windows-x64.zip` (`7,257,539 B` / `6.9 MiB`,
+  SHA-256 `7e497e33cfdcf1c19f50665fc8408896a68aa8910308b019a230413f2e29a8cf`), `release.json`, `SHA256SUMS`, and the
+  unchanged pinned toolchain zip under `v0.1.3`. `v0.1.2` and earlier releases remain intact.

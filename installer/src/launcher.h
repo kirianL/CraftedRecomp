@@ -8,7 +8,7 @@
 #include "../../runtime/game_profile.h"
 
 #ifndef CRAFTED_VERSION
-#define CRAFTED_VERSION "0.1.2"
+#define CRAFTED_VERSION "0.1.3"
 #endif
 #ifndef CRAFTED_REPO
 #define CRAFTED_REPO "kirianL/CraftedRecomp"

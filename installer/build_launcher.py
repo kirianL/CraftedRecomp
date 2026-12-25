@@ -57,6 +57,34 @@ def build_linux(a, out: Path) -> None:
     print(f"built {exe} (version {a.version}, updates from {a.repo})")
 
 
+def resource_compiler() -> tuple[str | None, Path | None]:
+    """Toolchain llvm-windres first, then the Windows SDK rc.exe (the pinned player toolchain ships no windres)."""
+    for name in ("llvm-windres.exe", "llvm-windres"):
+        p = CLANG64 / "bin" / name
+        if p.is_file():
+            return "windres", p
+    w = shutil.which("llvm-windres")
+    if w:
+        return "windres", Path(w)
+    sdk = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Windows Kits" / "10" / "bin"
+    choices: list[tuple[tuple[int, ...], Path]] = []
+    if sdk.is_dir():
+        for d in sdk.iterdir():
+            exe = d / "x64" / "rc.exe"
+            if exe.is_file():
+                try:
+                    key = tuple(int(x) for x in d.name.split("."))
+                except ValueError:
+                    key = (0,)
+                choices.append((key, exe))
+    if choices:
+        return "rc", max(choices, key=lambda x: x[0])[1]
+    w = shutil.which("rc.exe")
+    if w:
+        return "rc", Path(w)
+    return None, None
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", type=Path, default=ROOT / "build" / "launcher" / "bin")
@@ -73,13 +101,18 @@ def main() -> None:
     exe = out / launcher_name(win=True)
     extra: list[str] = []
     res: Path | None = None
-    windres = CLANG64 / "bin" / "llvm-windres.exe"
     rc = SRC / "app.rc"
-    if windres.is_file() and rc.is_file():
+    if rc.is_file():
+        kind, rc_tool = resource_compiler()
+        if not rc_tool:
+            sys.exit("cannot embed the launcher icon: llvm-windres or Windows SDK rc.exe not found")
         res = out / "app.res"
-        rc_cmd = [str(windres), "-I", str(SRC), str(rc), "-O", "coff", "-o", str(res)]
+        if kind == "windres":
+            rc_cmd = [str(rc_tool), "-I", str(SRC), str(rc), "-O", "coff", "-o", str(res)]
+        else:
+            rc_cmd = [str(rc_tool), "/nologo", "/fo", str(res), rc.name]
         print(" ".join(rc_cmd), flush=True)
-        if subprocess.run(rc_cmd).returncode:
+        if subprocess.run(rc_cmd, cwd=str(SRC)).returncode:
             sys.exit("the launcher resource file did not compile")
         extra.append(str(res))
     cmd = [cc, "-std=gnu11", "-O2", "-g0", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-missing-field-initializers",
