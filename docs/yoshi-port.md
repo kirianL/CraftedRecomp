@@ -964,7 +964,10 @@ no `--shot`) with temporary `F1-*` instrumentation; the instrumentation was remo
   `game_profile_test.py`, `game_profile_c_test.py`, `hostenv_test.py`, `nvn_tex_test.py`, `xlate_smoke.py`) exit 0
   (the Linux-only `linux_toolchain_smoke.py` requires a Linux toolchain and `settings_test.py` cannot spawn ninja from a
   repo path with spaces); Blood `blood.exe test` `25/25 passed`, `0 failed`, `0 skipped`, `0 refused`.
-- Release assets (`github-release\`): regenerated only `CraftedRecomp-0.1.0-windows-x64.zip`
-  (`7,258,369 B` / `6.9 MiB`, SHA-256 `5164bf9a1814689b91cfed062c14c3bc53e7649cfeeaeef45d84fe55ba364c50`), `release.json`
-  and `SHA256SUMS`; toolchain zip left intact (`190,528,271 B`, SHA-256
-  `58cc23bcfe8590c9f485e796698d9ba6e58e924a582158fc83869090d04b07a`).
+- Release assets: `v0.1.0` already published is left untouched and immutable (`CraftedRecomp-0.1.0-windows-x64.zip`
+  `7,258,324 B`, SHA-256 `27b0d39132924e983472d64a2bb75fbd981190acae088652245d30c920437c1f`; `docs/releases/0.1.0.md`
+  restored to those published checksums). Patch release `v0.1.1` adds the PGO fix, rebuilt launcher `0.1.1` and
+  updated docs: `CraftedRecomp-0.1.1-windows-x64.zip` (`7,258,369 B` / `6.9 MiB`, SHA-256
+  `4afc3f15ad0190ce37272c3fd9eea7c2fdb6b1a480bc4f0c8de796df75bc7cf5`), `release.json` and `SHA256SUMS`; the unchanged
+  toolchain zip (`190,528,271 B`, SHA-256 `58cc23bcfe8590c9f6485e796698d9ba6e58e924a582158fc83869090d04b07a`) is
+  attached to `v0.1.1` as well because the launcher resolves `releases/tags/v<version>`.

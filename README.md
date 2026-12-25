@@ -5,7 +5,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Windows%20x64-0078D4" alt="Platform: Windows x64">
   <img src="https://img.shields.io/badge/renderer-Vulkan%201.3%2B-AC162C" alt="Backend: Vulkan 1.3+">
-  <img src="https://img.shields.io/badge/status-Playable%20Alpha%20v0.1.0-E69F00" alt="Status: Playable Alpha v0.1.0">
+  <img src="https://img.shields.io/badge/status-Playable%20Alpha%20v0.1.1-E69F00" alt="Status: Playable Alpha v0.1.1">
   <img src="https://img.shields.io/badge/license-MIT-3DA639" alt="License: MIT">
 </p>
 
@@ -109,7 +109,7 @@ Tested CraftedRecomp on another PC? Open a Pull Request or Issue with your full 
 
 ## Quick Start (Windows Release)
 
-1. Download `CraftedRecomp-0.1.0-windows-x64.zip` from
+1. Download `CraftedRecomp-0.1.1-windows-x64.zip` from
    [Releases](https://github.com/kirianL/CraftedRecomp/releases) and extract it to a short path (for example
    `C:\CraftedRecomp`).
 2. Launch `CraftedRecomp.exe`.
