@@ -17,7 +17,7 @@ You do not need Python or a compiler installed when a matching toolchain archive
 
 ## Install
 
-1. Download `CraftedRecomp-0.1.1-windows-x64.zip` and unzip it into an empty folder (for example
+1. Download `CraftedRecomp-0.1.2-windows-x64.zip` and unzip it into an empty folder (for example
    `C:\CraftedRecomp`).
 2. Run `CraftedRecomp.exe`.
 3. Open **Game files** in the sidebar, press **Choose** next to *Base game*, *Update 1.0.1* and *Keys* and select your
@@ -25,6 +25,10 @@ You do not need Python or a compiler installed when a matching toolchain archive
 4. Press **Install**. The launcher fetches its build tools, unpacks your game data, converts the game code to C and
    compiles it. The first install takes 20 to 30 minutes on a 10-core machine, longer on smaller ones.
 5. Press **Play**.
+
+On startup the launcher quietly checks GitHub Releases for a newer version. Offline or API errors are only written to
+`logs/launcher.log`; when a newer release exists the window shows **Update Available** / **Install Update** and applies
+it in place (or updates the launcher and version bundle before the first install and relaunches).
 
 The window works with mouse, keyboard (arrows, Enter, Escape, Q and E for tabs) or a gamepad (d-pad or left stick,
 A, B, shoulder buttons for tabs).

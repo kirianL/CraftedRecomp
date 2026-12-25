@@ -41,7 +41,7 @@ Assemble the real MSYS2 CLANG64 toolchain directory with `installer/toolchain.py
   --out ..\github-release
 ```
 
-This produces `CraftedRecomp-0.1.1-windows-x64.zip`, `CraftedRecomp-toolchain-<id16>-windows-x64.zip`,
+This produces `CraftedRecomp-0.1.2-windows-x64.zip`, `CraftedRecomp-toolchain-<id16>-windows-x64.zip`,
 `release.json` and `SHA256SUMS`.
 
 ## Running tests

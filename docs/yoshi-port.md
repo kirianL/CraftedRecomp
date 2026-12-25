@@ -971,3 +971,9 @@ no `--shot`) with temporary `F1-*` instrumentation; the instrumentation was remo
   `4afc3f15ad0190ce37272c3fd9eea7c2fdb6b1a480bc4f0c8de796df75bc7cf5`), `release.json` and `SHA256SUMS`; the unchanged
   toolchain zip (`190,528,271 B`, SHA-256 `58cc23bcfe8590c9f6485e796698d9ba6e58e924a582158fc83869090d04b07a`) is
   attached to `v0.1.1` as well because the launcher resolves `releases/tags/v<version>`.
+- Launcher release `v0.1.2`: adds the quiet background update check at startup (errors offline/API only go to
+  `logs/launcher.log`), `Update Available` / `Install Update` state, and in-place launcher updates before the first
+  install as well as full in-place updates for installed games (`d889197`). Artifacts: `CraftedRecomp-0.1.2-windows-x64.zip`
+  (`7,170,235 B` / `6.8 MiB`, SHA-256 `47ba52c7298b8d350fc5580f3257f5c1da416bf70099068cca016f7275a3ce6b`),
+  `release.json`, `SHA256SUMS`, and the unchanged pinned toolchain zip attached under the `v0.1.2` tag. Previous
+  `v0.1.0` and `v0.1.1` releases remain intact.

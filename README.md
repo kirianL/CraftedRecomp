@@ -5,7 +5,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Windows%20x64-0078D4" alt="Platform: Windows x64">
   <img src="https://img.shields.io/badge/renderer-Vulkan%201.3%2B-AC162C" alt="Backend: Vulkan 1.3+">
-  <img src="https://img.shields.io/badge/status-Playable%20Alpha%20v0.1.1-E69F00" alt="Status: Playable Alpha v0.1.1">
+  <img src="https://img.shields.io/badge/status-Playable%20Alpha%20v0.1.2-E69F00" alt="Status: Playable Alpha v0.1.2">
   <img src="https://img.shields.io/badge/license-MIT-3DA639" alt="License: MIT">
 </p>
 
@@ -109,7 +109,7 @@ Tested CraftedRecomp on another PC? Open a Pull Request or Issue with your full 
 
 ## Quick Start (Windows Release)
 
-1. Download `CraftedRecomp-0.1.1-windows-x64.zip` from
+1. Download `CraftedRecomp-0.1.2-windows-x64.zip` from
    [Releases](https://github.com/kirianL/CraftedRecomp/releases) and extract it to a short path (for example
    `C:\CraftedRecomp`).
 2. Launch `CraftedRecomp.exe`.
@@ -117,6 +117,10 @@ Tested CraftedRecomp on another PC? Open a Pull Request or Issue with your full 
 4. Click **Install**. The launcher fetches the pinned `CraftedRecomp-toolchain-<id>-windows-x64.zip` archive from
    GitHub Releases, verifies its SHA-256, extracts your dump, lifts code to C, and builds `game/yoshi_game.exe`.
 5. Click **Play**.
+
+The launcher checks GitHub Releases quietly when it opens: when a newer SemVer tag exists it shows **Update Available**
+/ **Install Update** (updates an installed game in place, or swaps the launcher and version bundle before the first
+install), and offline/API errors only go to `logs/launcher.log`.
 
 See [`installer/README.md`](installer/README.md) for launcher details.
 
