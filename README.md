@@ -5,7 +5,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Windows%20x64-0078D4" alt="Platform: Windows x64">
   <img src="https://img.shields.io/badge/renderer-Vulkan%201.3%2B-AC162C" alt="Backend: Vulkan 1.3+">
-  <img src="https://img.shields.io/badge/status-Playable%20Alpha%20v0.2.0-E69F00" alt="Status: Playable Alpha v0.2.0">
+  <img src="https://img.shields.io/badge/status-Playable%20Alpha%20v0.2.1-E69F00" alt="Status: Playable Alpha v0.2.1">
   <img src="https://img.shields.io/badge/license-MIT-3DA639" alt="License: MIT">
 </p>
 
@@ -134,7 +134,7 @@ Tested CraftedRecomp on another PC? Open a Pull Request or Issue with your full 
 
 ## Quick Start (Windows Release)
 
-1. Download `CraftedRecomp-0.2.0-windows-x64.zip` from
+1. Download `CraftedRecomp-0.2.1-windows-x64.zip` from
    [Releases](https://github.com/kirianL/CraftedRecomp/releases) and extract it to a short path (for example
    `C:\CraftedRecomp`).
 2. Launch `CraftedRecomp.exe`.
@@ -238,7 +238,8 @@ build\01006000040C2800-v65536\yoshi_game.exe --selftest --exefs ..\game_files\ex
 build\01006000040C2800-v65536\yoshi_game.exe --probe-loader --exefs ..\game_files\exefs --romfs ..\game_files\romfs
 ```
 
-Release `0.2.0` local QA: `--selftest` and `--probe-loader` passed `0 failures`; the 600-frame
+Release `0.2.1` is a launcher and documentation patch with no runtime or game-code changes versus `0.2.0`; the
+runtime QA below remains current. Release `0.2.0` local QA: `--selftest` and `--probe-loader` passed `0 failures`; the 600-frame
 `CRAFTED_VK_VALIDATION=1` run reported `0` runtime validation errors (the local toolchain does not ship
 `VK_LAYER_KHRONOS_validation`, so explicit layer checks were unavailable, as in 4C); `CRAFTED_DESWIZZLE=check`
 compared `17,408` regions with `0 differ`; `CRAFTED_BIND_INC=check` reported `0 mismatches`; the 1920x1080 frame-2100

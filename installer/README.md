@@ -19,7 +19,7 @@ You do not need Python or a compiler installed when a matching toolchain archive
 
 ## Install
 
-1. Download `CraftedRecomp-0.2.0-windows-x64.zip` and unzip it into an empty folder (for example
+1. Download `CraftedRecomp-0.2.1-windows-x64.zip` and unzip it into an empty folder (for example
    `C:\CraftedRecomp`).
 2. Run `CraftedRecomp.exe`.
 3. Open **Game files** in the sidebar, press **Choose** next to *Base game*, *Update 1.0.1* and *Keys* and select your
