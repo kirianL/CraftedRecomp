@@ -37,7 +37,7 @@ Honest subsystem status based on verified runs (not inflated where full-campaign
 | Subsystem | Progress | Verified Status & Open Items |
 | :--- | :---: | :--- |
 | **Boot, Loader & Dynamic Linker** | **95%** | 4-arg `nn::init::Start` (SDK 4.4.1), 128 KiB stack, `STB_WEAK` preemption, `TLR+0x1F0` TLS, `nn::account` / `ssl` / `friends` overrides. `0` unresolved strong imports; `--selftest` and `--probe-loader` pass with `0` failures. |
-| **3D Rendering & Shaders (Vulkan)** | **90%** | NVN 4.4.1 sparse 64 KiB tile layouts (`343/343` exact match), per-mip `gpu_mips` ownership, combined-handle `TextureBuffer` skinning, 100% GPU deswizzle (`CRAFTED_DESWIZZLE=check`: `17,408` regions, `0 differ`), `CRAFTED_BIND_INC=check`: `0 mismatches`, `0` shader failures or skipped draws. Open: optional `SetDepthBounds` (`VK_EXT_depth_bounds_test`). |
+| **3D Rendering & Shaders (Vulkan)** | **90%** | NVN 4.4.1 sparse 64 KiB tile layouts (`343/343` exact match), per-mip `gpu_mips` ownership, combined-handle `TextureBuffer` skinning, 100% GPU deswizzle (`CRAFTED_DESWIZZLE=check`: `17,408` regions, `0 differ`), `CRAFTED_BIND_INC=check`: `0 mismatches`, `0` shader failures or skipped draws. Dynamic `SetDepthBounds` is applied through Vulkan 1.3 dynamic state when the `depthBounds` feature is present (`depthBounds 1`; `SetDepthBounds [0.02, 1] applied dynamically` on the tested GTX 1650). |
 | **Audio** | **95%** | `audout` / `audren` continuous 48 kHz WASAPI playback with `0` underruns and `0` stalls verified. |
 | **Save Data** | **95%** | Persistent `Slot00` (`9,860 B`) save/reload in `profile/` with automatic backups. |
 | **PC Enhancements** | **90%** | Native 3D scaling (`1080p` / `1440p` / `4K`), AMD FSR 1 & FSR 3.1, optional NVIDIA DLSS, true 1.0x variable `DeltaTime` pacing at 60 / 120 / `display` / `unlimited`, F1 host overlay, all 14 NACP `0x7bff` languages, standalone SDL3 launcher. Open: 16:9 only (21:9 ultrawide pending); in-game UMG PC Settings hook pending. |
@@ -64,7 +64,7 @@ Deterministic 2,404-frame *Rail-Yard Run* runs (FSR 1, sharpness 80, warm cache,
 frame counts above 25, 50 and 100 ms; replay and GPU figures are milliseconds per frame. `1080p 60 FIFO` uses the
 same gameplay exit summary as the Phase 4 gate (the full 2,408-present run still includes startup stalls).
 
-| Benchmark (2,404 f, no `--shot`) | v0.1.3 (Fase 0) | 4C (`2a785e5`) | v0.2.0 |
+| Benchmark (2,404 f, no `--shot`) | v0.1.3 (Phase 0) | 4C (`2a785e5`) | v0.2.0 |
 | :--- | :--- | :--- | :--- |
 | `1080p 60 FIFO` | `60.0 fps`, 1% low `42.1`, `0/0/0`; f1800 `60.0` (GPU `6.92`), f2400 `60.1` (GPU `7.52`) | `60.0 fps`, 1% low `44.9`, `1/0/0`; f1800 `60.2` (replay `4.73`, GPU `5.36`), f2400 `60.0` (`4.68` / `5.19`) | `60.0 fps`, 1% low `49.4`, `0/0/0`; f1800 `60.3` (`3.66` / `4.95`), f2400 `60.0` (`3.96` / `5.37`) |
 | `1080p unlimited` | `64.3-64.8 fps` (two runs), 1% low `13.4-13.6`, `90-94/38-40/19`; f1800 `120.4-120.7` (GPU `7.02-7.03`), f2400 `111.7-112.1` (GPU `7.37-7.47`) | `71.3 fps`, 1% low `15.1`, `76/31/16`; f1800 `149.9` (replay `2.90`, GPU `5.36`), f2400 `122.1` (`5.13` / `6.25`) | `74.7-77.4 fps` (three runs, median `75.0`), 1% low `15.3-16.5`, `68-75/28-33/15-16`; f1800 `147.5-152.9` in the two clean runs (one run hit a hitch in the frame-1800 window at `105.0`), f2400 `129.2-134.7` (replay `4.22-4.38`, GPU `5.88-6.24`) |
@@ -77,13 +77,17 @@ ThinLTO (`--lto thin`, 4 ThinLTO jobs) while leaving generated code native, and 
 `x86-64`, or detects host macros with clang for `native`; the default GPU rendering path also uses
 `CRAFTED_PUSH_STAGE=vs` and `CRAFTED_REPLAY_ASYNC=0`.
 
-### Resolution & Upscaler Scaling (Stage 1: *Rail-Yard Run*, 16:9)
+### Resolution & Upscaler Scaling (Stage 1: *Rail-Yard Run*, 16:9, pre-0.1.0 measurements)
+
+These historical measurements come from the pre-0.1.0 Phase 6C/7 port builds and the Phase A optimization pass
+(`5c173e5`, including the `118.6-124.1 fps` unlimited row); they are not v0.2.0/v0.2.1 results. Current v0.2.0
+benchmark results are in the comparison table above and in [`docs/yoshi-port.md`](docs/yoshi-port.md).
 
 | Output | Upscaler | FPS Cap | 3D View -> Output | Mean FPS | GPU / Frame Time | VRAM Used |
 | :--- | :--- | :--- | :--- | :---: | :---: | :---: |
 | `1920x1080` | FSR 1 | `60` | `1913x1080 -> 1920x1080` | `60.0 fps` | GPU `6.05-7.15 ms` | ~`1.5 GiB` |
 | `1920x1080` | FSR 1 | `120` | `1913x1080 -> 1920x1080` | `~110 fps` | GPU `7.36-7.46 ms` | ~`1.5 GiB` |
-| `1920x1080` | FSR 1 | `unlimited` (steady-state) | `1913x1080 -> 1920x1080` | `118.6-124.1 fps` | Replay `4.45-4.91 ms`, GPU `6.44-6.66 ms` | `1,489 / 3,515 MiB` |
+| `1920x1080` | FSR 1 | `unlimited` (steady-state, Phase A) | `1913x1080 -> 1920x1080` | `118.6-124.1 fps` | Replay `4.45-4.91 ms`, GPU `6.44-6.66 ms` | `1,489 / 3,515 MiB` |
 | `2560x1440` | FSR 1 | `60` | `2550x1440 -> 2560x1440` | `59.8 fps` | `16.73 ms` avg | ~`1.8 GiB` |
 | `2560x1440` | FSR 3.1 | `60` | `2550x1440 -> 2560x1440` | `51.6 fps` | `19.40 ms` avg (GPU-bound) | `2,167 / 3,515 MiB` |
 | `3840x2160` | FSR 1 | `60` | `3825x2160 -> 3840x2160` | `31.5 fps` | `31.70 ms` avg (GPU-bound) | `2,812 / 3,300 MiB` |
@@ -217,7 +221,6 @@ CraftedRecomp/
 
 - Full-campaign 120 fps completion testing beyond World 1 / Stage 1 is still pending.
 - Output aspect ratio is 16:9 only (21:9 ultrawide patches are not implemented yet).
-- `nvnCommandBufferSetDepthBounds` is logged once and skipped (no visual artifact observed).
 
 ## Verification
 

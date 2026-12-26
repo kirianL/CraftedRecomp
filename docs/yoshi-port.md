@@ -601,11 +601,9 @@ are off)`.
 
 ### 4. `SetDepthBounds`
 
-Yoshi calls `nvnCommandBufferSetDepthBounds` once with `[0.02, 1]`; the runtime logs it and does not apply the test.
-It stays as-is: supporting it requires `VK_EXT_depth_bounds_test` and its feature in `vk_device.c`,
-`VK_DYNAMIC_STATE_DEPTH_BOUNDS`, a new field in `VkPipeState` and in the pipeline key (`vk_pipeline.c`), and a new
-operation in the command stream (`nvn_obj.h`, `nvn_api_cmd.c`, `vk_exec.c`), and no visual artifact is observed in the
-captures.
+Yoshi calls `nvnCommandBufferSetDepthBounds` once with `[0.02, 1]`; in Phase 6C the runtime logged it and did not
+apply the test. It was implemented later in Phase 2B (`572e120`); see Release 0.2.0 below for the dynamic state and
+validation results.
 
 ### 5. Phase 6C verification
 
@@ -710,7 +708,6 @@ Generated in `%TEMP%\yoshi_7\release_out` with a mock toolchain (without dirtyin
 
 - `recomp/patches.py` for possible per-frame timers in long levels >60 fps and for 21:9 aspect ratio.
 - Yoshi's own Blueprint UI offsets if integrating `PC Settings` into the game menu in the future.
-- `SetDepthBounds` (`VK_EXT_depth_bounds_test`) optional (no visible artifacts currently).
 
 ## Optimization pass results in `runtime/` (2026-12-24)
 
@@ -997,7 +994,7 @@ because of startup shader/pipeline and loading stalls; e.g. v0.1.3 full-run `sho
 
 | Stage (commit) | `1080p 60 FIFO` | `1080p unlimited` | `1440p unlimited` |
 | :--- | :--- | :--- | :--- |
-| Fase 0 (`27303e9`, v0.1.3) | `60.0 fps`, 1% low `42.1`, `0/0/0`; f1800 `60.0` (GPU `6.92`), f2400 `60.1` (GPU `7.52`) | `64.3-64.8 fps` (two runs), 1% low `13.4-13.6`, `90-94/38-40/19`; f1800 `120.4-120.7` (GPU `7.02-7.03`), f2400 `111.7-112.1` (GPU `7.37-7.47`) | `50.0 fps`, 1% low `12.4`, `182/43/18`; f1800 `74.7` (GPU `11.88`), f2400 `68.0` (GPU `13.20`) |
+| Phase 0 (`27303e9`, v0.1.3) | `60.0 fps`, 1% low `42.1`, `0/0/0`; f1800 `60.0` (GPU `6.92`), f2400 `60.1` (GPU `7.52`) | `64.3-64.8 fps` (two runs), 1% low `13.4-13.6`, `90-94/38-40/19`; f1800 `120.4-120.7` (GPU `7.02-7.03`), f2400 `111.7-112.1` (GPU `7.37-7.47`) | `50.0 fps`, 1% low `12.4`, `182/43/18`; f1800 `74.7` (GPU `11.88`), f2400 `68.0` (GPU `13.20`) |
 | 1C (`a06a5a4`) | `bound: pace`; exit `58.0-58.9 fps`, 1% low `26.7-28.2` (full-run `shown` 1% low `16.1`) | `59.2 fps`, 1% low `12.5`, `117/48/16`; f1800 `127.0` (GPU `6.51`), f2400 `90.1` (GPU `7.54`) | `43.2 fps`, 1% low `8.9`, `291/69/29`; f1800 `68.5` (GPU `12.84`), f2400 `70.1` (GPU `12.57`) |
 | 2E (`f12d253`) | not separately run | `65.1 fps`, 1% low `11.9`, `96/46/19`; f1800 `144.2` (GPU `5.59`), f2400 `108.2` (GPU `6.52`) | `52.2 fps`, 1% low `12.7`, `165/51/17`; f1800 `82.7` (GPU `10.36`), f2400 `75.7` (GPU `11.61`) |
 | 3C (`e66a84d`) | `60.0 fps`, 1% low `51.9`, `0/0/0`; f1800 `60.5` (replay `4.05`, GPU `5.29`), f2400 `60.0` (`4.34` / `6.08`) | `70.4 fps`, 1% low `13.7`, `78/34/18`; f1800 `149.0` (replay `2.78`, GPU `5.46`), f2400 `127.3` (`4.88` / `6.25`) | `50.1 fps`, 1% low `10.6`, `163/59/22`; f1800 `80.7` (replay `5.55`, GPU `10.48`), f2400 `73.8` (`5.28` / `12.11`) |
@@ -1034,6 +1031,14 @@ because of startup shader/pipeline and loading stalls; e.g. v0.1.3 full-run `sho
   identity (including the reduced-precision tag); when it changes, obsolete top-level `.spv`, `.res.json`, `.use`,
   `shader-cache.pack` and `pipeline-cache.bin` are removed before `pack_open()`/`use_preload_start()`, while
   `shader-cache/in/*.in` and `pipeline-keys.bin` are preserved.
+- **`SetDepthBounds` is implemented, not a pending notice:** commit `572e120` records
+  `nvnCommandBufferSetDepthBounds` as `OP_DEPTH_BOUNDS`; `runtime/vk_exec.c` clamps the range and handles NaN and
+  `lo > hi`; `runtime/vk_device.c` gates on the core Vulkan 1.3 `depthBounds` feature (`depthBounds 1` on the GTX
+  1650); `runtime/vk_pipeline.c` adds `VK_DYNAMIC_STATE_DEPTH_BOUNDS_TEST_ENABLE` and
+  `VK_DYNAMIC_STATE_DEPTH_BOUNDS`; `runtime/vk_exec_draw.c` emits `vkCmdSetDepthBoundsTestEnable` /
+  `vkCmdSetDepthBounds`. The v0.2.0 logs show `SetDepthBounds [0.02, 1] applied dynamically` (and further ranges);
+  on a device without the `depthBounds` feature the calls stay gated off. The earlier Phase 6B/6C notes above record
+  the placeholder that existed before Phase 2B.
 
 ### 0.2.0 generation, gate and QA results
 
