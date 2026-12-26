@@ -3,10 +3,10 @@
 // - Native cap: 60 fps in gameplay (NVN present interval 1; some screens such as the 3D title set interval 2 for
 //   30 Hz). Nintendo's new frame rate control (bUseNewFrameRateCtrl, byte +0x768 bit 0x1, ideal FPS 60 at +0x76c)
 //   forces FApp::DeltaTime = 1/60 every frame regardless of real frame time.
-// - Above 60 fps (or "display" / "unlimited"), the runtime switches UEngine to bUseFixedFrameRate = 1 at the
-//   requested limit (capped at 240), turns bUseNewFrameRateCtrl off, and copies FApp::DeltaTime into
-//   FApp::FixedDeltaTime so sequence players advance in real time instead of accelerating.
-// - At or below 60 fps the engine fields are left at their native values.
+// - Any other limit (below or above 60, "display" or "unlimited"): the runtime clears bUseFixedFrameRate,
+//   bSmoothFrameRate and bUseNewFrameRateCtrl, opens SmoothedFrameRateRange.UpperBound.Type (+0x760) to 2 and copies
+//   FApp::DeltaTime into FApp::FixedDeltaTime (clamped to 0.05 s) so variable DeltaTime runs at 1.0x speed.
+// - At the native 60 Hz limit the engine fields are restored to their original values.
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,6 +24,8 @@
 #define ENGINE_FIXED_RATE 0x754u     // float FixedFrameRate, 60
 #define ENGINE_NEW_FRC 0x768u        // Nintendo frame rate control, bit 0x1
 #define ENGINE_NEW_FRC_BIT 0x1u
+#define ENGINE_SMOOTH_BIT 0x20u
+#define ENGINE_SMOOTH_UPPER_TYPE 0x760u   // uint8_t SmoothedFrameRateRange.UpperBound.Type (2 = Open/Unbounded)
 #define ENGINE_NATIVE_HZ 60.0f
 #define ENGINE_EXPECT_FIXED 0
 #define APP_FIXED_DT_SLOT 0x6036bb8u // globals holding pointers to FApp fields
@@ -40,6 +42,10 @@ static uint64_t app_fixed_dt_addr, app_dt_addr, app_bench_addr, app_step_addr;
 static int app_state;
 static double app_fixed_dt;
 static int app_unlocked;
+static uint8_t orig_smooth_bit, orig_upper_type, orig_newfrc_bit;
+static int unlocked;
+
+static int frame_rate_needs_unlock(double hz) { return hz != 0.0; }
 
 static void app_fixed_dt_follow(int fixed) {
     volatile double *fdt = (volatile double *)(uintptr_t)app_fixed_dt_addr;
@@ -61,13 +67,13 @@ static void app_fixed_dt_follow(int fixed) {
         app_fixed_dt = v;
         app_unlocked = 1;
         app_state = 1;
-        rt_log("frame rate: FApp::FixedDeltaTime was %g; it follows the frame time above %d fps", v, GAME_NATIVE_HZ);
+        rt_log("frame rate: FApp::FixedDeltaTime was %g; it follows frame time (clamped to 0.05 s) for 1.0x speed", v);
     }
     if (*(const volatile uint8_t *)(uintptr_t)app_bench_addr ||
         *(const volatile uint8_t *)(uintptr_t)app_step_addr)
         return;
     double dt = *(const volatile double *)(uintptr_t)app_dt_addr;
-    if (dt > 0) *fdt = dt;
+    if (dt > 0.0) *fdt = dt > 0.05 ? 0.05 : dt;
 }
 
 void frame_rate_install(void) {
@@ -100,17 +106,19 @@ int game_native_hz(void) { return GAME_NATIVE_HZ; }
 
 int frame_display_limit(void) {
     double d = gfx_window_refresh_hz();
-    int hz = d >= LIMIT_MIN_HZ ? (int)(d + 0.5) : 60;
-    return hz <= GAME_NATIVE_HZ ? GAME_NATIVE_HZ : hz > LIMIT_MAX_HZ ? LIMIT_MAX_HZ : hz;
+    int hz = d >= LIMIT_MIN_HZ ? (int)(d + 0.5) : GAME_NATIVE_HZ;
+    return hz < LIMIT_MIN_HZ ? GAME_NATIVE_HZ : hz > LIMIT_MAX_HZ ? LIMIT_MAX_HZ : hz;
 }
 
 double frame_limit_hz(void) {
     const char *v = cfg_value("CRAFTED_FPS_LIMIT");
-    int hz;
+    double hz;
     if (!strcmp(v, "unlimited")) return INFINITY;
     hz = !strcmp(v, "display") ? frame_display_limit() : atoi(v);
-    if (hz <= GAME_NATIVE_HZ) return 0;
-    return hz > LIMIT_MAX_HZ ? LIMIT_MAX_HZ : hz;
+    if (hz <= 0 || hz == GAME_NATIVE_HZ) return 0.0;
+    if (hz < LIMIT_MIN_HZ) hz = LIMIT_MIN_HZ;
+    if (hz > LIMIT_MAX_HZ) hz = LIMIT_MAX_HZ;
+    return hz;
 }
 
 void frame_rate_present(void) {
@@ -128,25 +136,35 @@ void frame_rate_present(void) {
             engine_state = -1;
             return;
         }
+        orig_smooth_bit = (uint8_t)(*flags & ENGINE_SMOOTH_BIT);
+        orig_upper_type = *(volatile uint8_t *)(uintptr_t)(e + ENGINE_SMOOTH_UPPER_TYPE);
+        orig_newfrc_bit = (uint8_t)(*(volatile uint8_t *)(uintptr_t)(e + ENGINE_NEW_FRC) & ENGINE_NEW_FRC_BIT);
         engine_state = 1;
     }
     double hz = frame_limit_hz();
     volatile uint8_t *newfrc = (volatile uint8_t *)(uintptr_t)(e + ENGINE_NEW_FRC);
-    float rate;
-    memcpy(&rate, (const void *)(uintptr_t)(e + ENGINE_FIXED_RATE), 4);
-    if (hz == 0) {
-        if (*flags & ENGINE_FIXED_BIT) *flags = (uint8_t)(*flags & ~ENGINE_FIXED_BIT);
-        if (!(*newfrc & ENGINE_NEW_FRC_BIT)) *newfrc = (uint8_t)(*newfrc | ENGINE_NEW_FRC_BIT);
-        if (rate != ENGINE_NATIVE_HZ) memcpy((void *)(uintptr_t)(e + ENGINE_FIXED_RATE), &(float){ENGINE_NATIVE_HZ}, 4);
+    if (!frame_rate_needs_unlock(hz)) {
+        if (unlocked) {
+            *flags = (uint8_t)((*flags & ~(ENGINE_FIXED_BIT | ENGINE_SMOOTH_BIT)) | orig_smooth_bit);
+            *newfrc = (uint8_t)((*newfrc & ~ENGINE_NEW_FRC_BIT) | orig_newfrc_bit);
+            *(volatile uint8_t *)(uintptr_t)(e + ENGINE_SMOOTH_UPPER_TYPE) = orig_upper_type;
+            memcpy((void *)(uintptr_t)(e + ENGINE_FIXED_RATE), &(float){ENGINE_NATIVE_HZ}, 4);
+            unlocked = 0;
+            rt_log("frame rate: engine frame rate fields restored to native at present %llu",
+                   (unsigned long long)rt_presents());
+        }
         app_fixed_dt_follow(1);
         return;
     }
-    float want = isinf(hz) ? (float)LIMIT_MAX_HZ : (float)hz;
-    if (!(*flags & ENGINE_FIXED_BIT) || (*newfrc & ENGINE_NEW_FRC_BIT) || rate != want) {
-        memcpy((void *)(uintptr_t)(e + ENGINE_FIXED_RATE), &want, 4);
-        *flags = (uint8_t)(*flags | ENGINE_FIXED_BIT);
+    volatile uint8_t *upper_type = (volatile uint8_t *)(uintptr_t)(e + ENGINE_SMOOTH_UPPER_TYPE);
+    if ((*flags & (ENGINE_FIXED_BIT | ENGINE_SMOOTH_BIT)) || (*newfrc & ENGINE_NEW_FRC_BIT) || *upper_type != 2) {
+        *flags = (uint8_t)(*flags & ~(ENGINE_FIXED_BIT | ENGINE_SMOOTH_BIT));
         *newfrc = (uint8_t)(*newfrc & ~ENGINE_NEW_FRC_BIT);
-        rt_log("frame rate: fixed rate at %g fps at present %llu", want, (unsigned long long)rt_presents());
+        *upper_type = 2;
+        if (!unlocked)
+            rt_log("frame rate: variable delta time 1.0x enabled (limit %s, upper bound open) at present %llu",
+                   cfg_value("CRAFTED_FPS_LIMIT"), (unsigned long long)rt_presents());
+        unlocked = 1;
     }
     app_fixed_dt_follow(0);
 }

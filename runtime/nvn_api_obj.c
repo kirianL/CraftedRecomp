@@ -8,6 +8,7 @@
 // Objects are stored in place in the NVN object memory the game provides (nvn_obj.h); every argument is read from the
 // AAPCS64 registers (host.h arg_x / arg_s / arg_p) and every result returned with ret_x. Command-buffer procs are in
 // nvn_api_cmd.c, the TOTK extension procs in nvn_ext.c.
+#include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -651,6 +652,7 @@ NVN_API(nvnWindowSetCrop) {
 #define VSYNC_HZ 60ull
 static uint64_t present_period(const win_t *o) {
     double hz = frame_limit_hz();
+    if (isinf(hz)) return 0;
     if (hz > 0) return (uint64_t)(1e9 / hz);
     return (o->interval > 0 ? (uint64_t)o->interval : 1ull) * 1000000000ull / VSYNC_HZ;
 }
@@ -667,13 +669,16 @@ static uint64_t pace(uint64_t *target, uint64_t now, uint64_t period) {
 }
 
 static void sleep_until(uint64_t deadline) {
-    for (;;) {
-        uint64_t now = kern_now_ns();
-        if (now >= deadline) return;
-        uint64_t d = deadline - now;
-        if (d >= 2000000) plat_sleep_ms((uint32_t)(d / 1000000 - 1));
-        else plat_yield();
+    uint64_t now = kern_now_ns();
+    if (now >= deadline) return;
+    uint64_t p0 = perf_begin();
+    if (deadline > now + 500000) plat_wait_ns(deadline - now - 350000);
+    uint32_t it = 0;
+    while (1) {
+        if ((it++ & 15u) == 0 && kern_now_ns() >= deadline) break;
+        plat_pause();
     }
+    perf_end(PERF_PACE, p0);
 }
 
 // NVNwindowAcquireTextureResult nvnWindowAcquireTexture(NVNwindow *w, NVNsync *s, int *index): blocks here, not in the
