@@ -245,19 +245,34 @@ typedef struct {
     struct { p_bind_buf ssbo[16], ubo[16]; uint32_t dim[3], binst; } c0_in[4];   // what vk_c0_fill read for c0[k]
     VkPipelineLayout ds_layout;          // graphics layout the sets below were last pushed or bound with
     VkDescriptorSet ds_bound[2];         // allocated set bound per set number (0: none or pushed since)
-    VkDescriptorSet ds_last[2];          // last allocated and written set per set number, contents in DS
-    VkDescriptorSetLayout ds_last_layout[2];
+    VkDescriptorSetLayout ds_set_layout[2];   // set layout ds_bound[s] was bound under
     int ds_pushed[2];                    // set number holds the push of DS.psig under ds_layout
     int res_valid;                       // the graphics sets bound hold what the inputs in RS give (bind_resources)
     int bi_valid;                        // CRAFTED_BIND_INC: VkExecDraw.BL holds this command buffer's last prepared draw
 } CbState;
 
-// Contents of CbState.ds_last: the set's packed descriptors (VkDescSlot), which with its layout determine every write. A draw
-// whose allocated set would hold the same reuses the set instead of allocating and writing one (a per-draw
-// cost). psig: the same for the last push per set number; a push equal to it under the same layout is not recorded
-// again (the descriptors stay bound across pipeline binds of that layout).
+// Packed descriptors (VkDescSlot) of the last push per set number: a push equal to it under the same layout is not
+// recorded again (the descriptors stay bound across pipeline binds of that layout).
 #define DS_SIG_BYTES (MAX_DESC * sizeof(VkDescSlot))
-typedef struct { uint32_t n[2], pn[2]; uint8_t sig[2][DS_SIG_BYTES], psig[2][DS_SIG_BYTES]; } DescSigs;
+typedef struct { uint32_t pn[2]; uint8_t psig[2][DS_SIG_BYTES]; } DescSigs;
+
+// Allocated graphics descriptor sets kept per set number, most recently used first: a draw whose set matches an
+// entry's layout, packed descriptor bytes and descriptors (VkDescSlot) binds that set again instead of allocating and
+// writing one (a per-draw cost). Lives in VkExecDraw, outside CbState so its memset does not clear it; invalidated when
+// the command buffer or submission that owns the sets changes (ds_cache_clear).
+#define DS_CACHE_N 8
+typedef struct {
+    VkDescriptorSetLayout layout;
+    VkDescriptorSet set;
+    uint32_t n;                          // packed descriptor bytes
+    uint8_t valid;
+} DsCacheEnt;
+typedef struct {
+    DsCacheEnt ent[2][DS_CACHE_N];
+    uint8_t order[2][DS_CACHE_N];        // entry indices, most recently used first
+    int last[2];                         // entry last used per set number (-1: none)
+    uint8_t sig[2][DS_CACHE_N][DS_SIG_BYTES];   // packed descriptors of each entry
+} DsCache;
 
 // CRAFTED_BIND_STATS counters (bind_stats).
 typedef struct {
@@ -473,6 +488,7 @@ typedef struct VkExecDraw {
     uint64_t cur_fence;
     CbState B;
     DescSigs DS;
+    DsCache DSC;
     BindStats BS;
     RsState RS;
     BiLast BL;
@@ -503,10 +519,42 @@ typedef struct VkExecDraw {
     RsRange rs_tmp[MAX_DESC];               // rs_list's
 } VkExecDraw;
 
+// Invalidates the reusable set cache: its sets belong to the command buffer and submission that allocated them.
+static void ds_cache_clear(VkExecDraw *D) {
+    for (int s = 0; s < 2; s++) {
+        for (int i = 0; i < DS_CACHE_N; i++) D->DSC.ent[s][i].valid = 0, D->DSC.order[s][i] = (uint8_t)i;
+        D->DSC.last[s] = -1;
+    }
+}
+
+// Moves cache entry idx to the most recently used position of set s: only the index order moves, not the signatures.
+static void ds_cache_touch(VkExecDraw *D, int s, int idx) {
+    uint8_t *o = D->DSC.order[s];
+    int k = DS_CACHE_N - 1;
+    while (k > 0 && o[k] != (uint8_t)idx) k--;
+    for (; k > 0; k--) o[k] = o[k - 1];
+    o[0] = (uint8_t)idx;
+    D->DSC.last[s] = idx;
+}
+
+// Stores a newly written set in set s's cache: a free entry, else the least recently used, made most recently used.
+static void ds_cache_put(VkExecDraw *D, int s, VkDescriptorSetLayout layout, VkDescriptorSet set, uint32_t n,
+                         const VkDescSlot *ds) {
+    DsCache *c = &D->DSC;
+    int idx = -1;
+    for (int i = 0; i < DS_CACHE_N && idx < 0; i++)
+        if (!c->ent[s][i].valid) idx = i;
+    if (idx < 0) idx = c->order[s][DS_CACHE_N - 1];
+    c->ent[s][idx] = (DsCacheEnt){layout, set, n, 1};
+    MX_CPY(c->sig[s][idx], ds, n);
+    ds_cache_touch(D, s, idx);
+}
+
 static VkExecDraw *draw_new(VkExec *ex) {
     VkExecDraw *D = calloc(1, sizeof *D);
     if (!D) rt_fatal("vk: out of memory (replay context)");
     D->bind_gen = 1;
+    ds_cache_clear(D);
     return ex->draw = D;
 }
 
@@ -542,6 +590,7 @@ void vk_exec_draw_new_cb(VkExec *ex) {
     vk_exec_dirty_all(ex);
     if (!ex->draw) return;
     memset(&ex->draw->B, 0, sizeof ex->draw->B);
+    ds_cache_clear(ex->draw);
     ex->draw->bind_gen++;
 }
 
@@ -555,6 +604,7 @@ static CbRes *cb_res(VkExec *ex) {
     pj_add(PJ_CBRES, VK_NULL_HANDLE, D->cur->serial, ex->fence);
     D->cur_fence = ex->fence;
     memset(&D->B, 0, sizeof D->B);
+    ds_cache_clear(D);
     vk_completion_add(ex->fence, cb_done, D->cur);
     return D->cur;
 }
@@ -1252,14 +1302,14 @@ static void count_use(VkExecDraw *D, int cls, int use, uint64_t n) {
 // aligned, a copy in transient memory when the backing is host memory with an unaligned offset. 0 when neither works.
 // written: the shader stores into it (a mirror's range goes back to guest memory at the end of the submission).
 static int bind_range(VkExec *ex, uint64_t addr, uint64_t size, uint64_t align, uint64_t max, int use, int written,
-                      VkDescriptorBufferInfo *out) {
+                      int try_ub, VkDescriptorBufferInfo *out) {
     VkExecDraw *D = ex->draw;
     VkMemSpan sp;
     if (!addr || !vk_mem_resolve(addr, 1, &sp)) return 0;
     uint64_t n = size && size < sp.avail ? size : sp.avail;
     if (n > max) n = max;
     if (!n) return 0;
-    if (!written && (use == VK_MUSE_UBO || use == VK_MUSE_SSBO) && ub_bind(ex, addr, n, align, out)) {
+    if (try_ub && !written && (use == VK_MUSE_UBO || use == VK_MUSE_SSBO) && ub_bind(ex, addr, n, align, out)) {
         count_use(ex->draw, VK_MCLS_SCRATCH, use, n);
         return 1;
     }
@@ -1376,7 +1426,7 @@ static VkDescriptorBufferInfo ubo_info(VkExec *ex, int st, int slot) {
         uint32_t len, c1;
         if (find_stage(ex->draw, ex->prog, st, &ctl, &code, &len)) {
             memcpy(&c1, ctl + 0x700, 4);
-            if (c1 < len && bind_range(ex, (uint64_t)(uintptr_t)code + c1, len - c1, align, max, VK_MUSE_UBO, 0, &bi))
+            if (c1 < len && bind_range(ex, (uint64_t)(uintptr_t)code + c1, len - c1, align, max, VK_MUSE_UBO, 0, 1, &bi))
                 return bi;
         }
     } else if (slot >= 3 && slot - 3 < 18) {
@@ -1390,7 +1440,7 @@ static VkDescriptorBufferInfo ubo_info(VkExec *ex, int st, int slot) {
             count_use(ex->draw, VK_MCLS_SCRATCH, VK_MUSE_UBO, bi.range);
             return bi;
         }
-        if (bind_range(ex, b->addr, b->size, align, max, VK_MUSE_UBO, 0, &bi)) return bi;
+        if (bind_range(ex, b->addr, b->size, align, max, VK_MUSE_UBO, 0, !b->size, &bi)) return bi;
     }
     return zero_info(max);
 }
@@ -1499,7 +1549,7 @@ static VkDescriptorBufferInfo ssbo_info(VkExec *ex, int st, const GfxShaderRes *
     if (b) {
         uint64_t lead = sbuf_lead(b->addr);
         if (bind_range(ex, b->addr - lead, b->size ? b->size + lead : 0, align, max, ubo ? VK_MUSE_UBO : VK_MUSE_SSBO,
-                       written, &bi)) {
+                       written, 1, &bi)) {
             if (written && bi.buffer != VK_NULL_HANDLE) note_written(ex, b->addr - lead, bi.range);
             return bi;
         }
@@ -1736,12 +1786,11 @@ static void tex_lock(int *locked) {
 }
 
 static void tex_info_lookup(VkExec *ex, const GfxShaderRes *r, uint64_t h, int storage, int separate,
-                            VkDescriptorImageInfo *out, int *locked, float *scale) {
+                            VkDescriptorImageInfo *out, int *locked, float *scale, uint32_t gen, uint32_t ep, uint32_t sg) {
     VkExecDraw *D = ex->draw;
     int td_on = td_mode();
     VkImage image;
     if (!h || storage || !td_on || slot_moves(ex, h)) return tex_lock(locked), tex_info_full(ex, r, h, storage, separate, out, &image, scale);
-    uint32_t gen = vk_texture_slots_gen(), ep = vk_texture_epoch(), sg = vk_sampler_gen();   // before any lookup
     typeof(D->TD[0]) *m = &D->TD[(h * 0x9E3779B97F4A7C15ull ^ (uint64_t)r->type << 7 ^ (uint64_t)separate) >> 51];
     if (m->valid && m->h == h && m->type == r->type && m->separate == separate && m->sgen == sg &&
         slot_still(&m->gen, m->tok, h, gen)) {
@@ -2091,9 +2140,9 @@ static VkBufferView texel_view(VkExec *ex, int st, const GfxShaderRes *r, uint32
 // The image descriptor of slot h; in a dispatch, a compare-sampled colour image the driver cannot compare is swapped
 // for its depth twin.
 static void tex_info(VkExec *ex, const GfxShaderRes *r, uint64_t h, int storage, int separate, VkDescriptorImageInfo *out,
-                     int *locked, float *scale) {
+                     int *locked, float *scale, uint32_t gen, uint32_t ep, uint32_t sg) {
     VkExecDraw *D = ex->draw;
-    tex_info_lookup(ex, r, h, storage, separate, out, locked, scale);
+    tex_info_lookup(ex, r, h, storage, separate, out, locked, scale, gen, ep, sg);
     if (!D->twin_dispatch || storage || separate || !h || !(r->type & 0x400)) return;
     VkImageViewType vt = res_view_type(r->type);
     if (vt != VK_IMAGE_VIEW_TYPE_2D && vt != VK_IMAGE_VIEW_TYPE_2D_ARRAY) return;
@@ -2557,9 +2606,10 @@ static void write_set(const VkPipeInfo *info, uint32_t s, VkDescriptorSet set, c
 }
 
 // Writes the pipeline's sets from the bound state: set 0, and set 1 with independent layouts. Each is pushed into the
-// command buffer, or allocated, written and bound; a graphics set whose contents equal the last one allocated for that
-// set number in this command buffer is reused, and bound again only when another layout or a push came between. A
-// graphics push equal to the last one at its set number, with no other layout or bind between, is not recorded.
+// command buffer, or allocated, written and bound; a graphics set whose layout, size and descriptors match an entry
+// kept for that set number (DsCache, 8 entries LRU) is reused, and bound again only when the bound set differs (a
+// push, another set layout or another cached set came between). A graphics push equal to the last one at its set
+// number, with no other layout or bind between, is not recorded.
 // The descriptors go into one packed array d, a VkDescSlot per descriptor in binding order, which a set's update
 // template reads directly (VkPipeInfo.tpl); write structs are filled only when a set has no template.
 static int bind_inc_mode(void);
@@ -2616,7 +2666,8 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
     if (skip) {
         same = bind_sig(ex, info);
         if (same && was_valid && skip == 1) {
-            for (int i = 0; i < D->RS.ncnt; i++) vk_mem_count(D->RS.cnt[i].cls, D->RS.cnt[i].use, D->RS.cnt[i].bytes);
+            if (vk_mem_census_on)
+                for (int i = 0; i < D->RS.ncnt; i++) vk_mem_count(D->RS.cnt[i].cls, D->RS.cnt[i].use, D->RS.cnt[i].bytes);
             D->BS.bind_skip++;
             ex->recorded++;
             return;
@@ -2650,7 +2701,8 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
     // inc: the generations a build in this draw moved (BI_TEX, BI_BUF); per group, a binding was built since it was
     // last read. A kept binding also depends on the generations its build reads: a lookup or resolve of a binding built
     // again in this draw may move them (an entry made, a mirror created), and the bindings after it are then built too.
-    int midmv = 0, built = 0;
+    int midmv = 0, built = 0, locked = 0;
+    uint32_t td_gen = vk_texture_slots_gen(), td_ep = vk_texture_epoch(), td_sg = vk_sampler_gen();
     const VkExecDirty *dt = &ex->dirt;
     for (uint32_t i = 0; i < info->n_bindings; i++) {
         const VkPipeBinding *b = &info->bindings[i];
@@ -2672,10 +2724,11 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
             }
             keepb = !(dep & midmv);
         }
-        if (!keepb) built = BI_TEX | BI_BUF;
+        if (!keepb && inc) built |= bt[i].dep;
         if (bim == 1 && keepb) {   // kept: what it counted is counted again, and its texture scale is propagated
-            for (uint32_t k = 0; k < cnt; k++)
-                if (meta[nd + k].n) vk_mem_count(meta[nd + k].cls, meta[nd + k].use, meta[nd + k].bytes);
+            if (vk_mem_census_on)
+                for (uint32_t k = 0; k < cnt; k++)
+                    if (meta[nd + k].n) vk_mem_count(meta[nd + k].cls, meta[nd + k].use, meta[nd + k].bytes);
             if (b->scale_slot && (b->kind == GFX_RES_TEX || b->kind == GFX_RES_IMG)) {
                 int g = st == NVN_STAGE_VS, si = b->scale_slot - 1;
                 float s = meta[nd].scale > 0 ? meta[nd].scale : 1.0f;
@@ -2709,7 +2762,6 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
                 }
             } else {
                 kind = 1;
-                int locked = 0;   // tex_info takes the texture lock for the lookups that need it
                 for (uint32_t k = 0; k < cnt; k++) {
                     int slot = r->slot + (int)k;
                     uint64_t h = 0;
@@ -2718,7 +2770,7 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
                     if (!img && r->samp_kind != GFX_SAMP_HANDLE) h = sep_handle(ex, st, r);
                     BI_CUR(k);
                     float s = 1;
-                    tex_info(ex, r, h, img, r->separate, &o[k].image, &locked, &s);
+                    tex_info(ex, r, h, img, r->separate, &o[k].image, &locked, &s, td_gen, td_ep, td_sg);
                     o[k].w[2] = (uint32_t)o[k].image.imageLayout;   // zero the tail padding
                     if (b->scale_slot && !k) {
                         int g = st == NVN_STAGE_VS, si = b->scale_slot - 1;
@@ -2730,7 +2782,6 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
                         sc[g][si] = !g && gfx && ex->in_pass && s != 1 && s == ex->pass_scale ? -s : s;
                     }
                 }
-                if (locked) vk_texture_unlock();
             }
         } else {
             rt_fatal("vk: binding %u has an unknown kind %d", (unsigned)b->binding, (int)b->kind);
@@ -2769,6 +2820,7 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
         }
         nd += cnt;
     }
+    if (locked) vk_texture_unlock();
     if (nsup) {
         float in[SUP_IN];
         support_in(ex, in);
@@ -2803,11 +2855,16 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
     // layout lacks (false VUID-vkCmdDrawIndexed-None-08114, then an access violation inside the layer). A bind at set 1
     // disturbs set 0 by its canonical id, which drops the layer's push set: the push after it gets a new one.
     int set1_first = 0;
-    if (gfx && info->layout != D->B.ds_layout) {   // another layout: sets bound before may be disturbed
+    if (gfx && info->layout != D->B.ds_layout) {   // another layout: keep a set bound under the same set layout
         D->B.ds_layout = info->layout;
-        D->B.ds_bound[0] = D->B.ds_bound[1] = VK_NULL_HANDLE;
-        D->B.ds_pushed[0] = D->B.ds_pushed[1] = 0;
+        for (int s = 0; s < 2; s++) {
+            VkDescriptorSetLayout sl = s ? info->set_layout1 : info->set_layout;
+            if (D->B.ds_set_layout[s] != sl) D->B.ds_bound[s] = VK_NULL_HANDLE;
+            D->B.ds_set_layout[s] = sl;
+            D->B.ds_pushed[s] = 0;
+        }
         set1_first = n_sets == 2 && vk_ctx()->validation;
+        if (set1_first) D->B.ds_bound[1] = VK_NULL_HANDLE;
     }
     for (uint32_t k = 0; k < n_sets; k++) {
         uint32_t s = set1_first ? 1 - k : k, i0 = lo[s], i1 = hi[s];
@@ -2846,18 +2903,32 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
             vkCmdBindDescriptorSets(ex->cb, info->bind_point, info->layout, s, 1, &set, 0, NULL);
         } else {
             VkDescriptorSetLayout sl = s ? info->set_layout1 : info->set_layout;
-            VkDescriptorSet set = D->B.ds_last[s];
-            int kept = inc && bim == 1 && !changed[s] && set && D->B.ds_last_layout[s] == sl && D->DS.n[s] == dbytes;
-            if (!kept && (!set || D->B.ds_last_layout[s] != sl || D->DS.n[s] != dbytes || MX_NE(D->DS.sig[s], ds, dbytes))) {
-                set = bim == 1 && !ex->chunked ? alloc_set_batched(ex, sl) : alloc_set(ex, sl);
+            DsCache *cache = &D->DSC;
+            int idx = cache->last[s];
+            DsCacheEnt *ce = idx >= 0 ? &cache->ent[s][idx] : NULL;
+            int kept = inc && bim == 1 && !changed[s] && ce && ce->valid && ce->set && ce->layout == sl && ce->n == dbytes;
+            if (!kept) {
+                ce = NULL;
+                for (int i = 0; i < DS_CACHE_N; i++) {
+                    DsCacheEnt *e = &cache->ent[s][i];
+                    if (e->valid && e->set && e->layout == sl && e->n == dbytes && MX_NE(cache->sig[s][i], ds, dbytes) == 0) {
+                        ce = e, idx = i;
+                        break;
+                    }
+                }
+            }
+            if (kept || ce) {
+                ds_cache_touch(D, s, idx);
+                D->BS.set_reuse++;
+            } else {
+                VkDescriptorSet set = bim == 1 && !ex->chunked ? alloc_set_batched(ex, sl) : alloc_set(ex, sl);
                 write_set(info, s, set, ds, w, i0, i1);
-                D->B.ds_last[s] = set, D->B.ds_last_layout[s] = sl, D->DS.n[s] = dbytes;
-                MX_CPY(D->DS.sig[s], ds, dbytes);
+                ds_cache_put(D, s, sl, set, dbytes, ds);
+                idx = cache->last[s];
                 D->BS.set_new++;
                 D->RS.cmds++;
-            } else {
-                D->BS.set_reuse++;
             }
+            VkDescriptorSet set = cache->ent[s][idx].set;
             if (D->B.ds_bound[s] != set) {
                 vkCmdBindDescriptorSets(ex->cb, info->bind_point, info->layout, s, 1, &set, 0, NULL);
                 D->B.ds_bound[s] = set, D->B.ds_pushed[s] = 0;

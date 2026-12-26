@@ -25,11 +25,12 @@
 #include "host.h"
 #include "nvn_api.h"
 #include "vk.h"
+#include "vk_exec.h"
 #include "platform/platform.h"
 
 #define ALIGN 256u
 #define MAX_RANGE (64u << 10)
-#define ARENA_MIN (4u << 20)
+#define ARENA_MIN (1u << 20)
 #define CALL_DEPTH 16
 
 typedef struct Arena {
@@ -152,6 +153,20 @@ static void sort_col(void) {
     static int ctmp;
     int n = U.ncol;
     if (n < 2) return;
+    // Below 512 ranges the radix buckets (three passes of 8 KiB of counters) cost more than the sort itself.
+    if (n < 512) {
+        if (n <= 32) {
+            for (int i = 1; i < n; i++) {
+                Rng v = U.col[i];
+                int j = i;
+                for (; j > 0 && U.col[j - 1].lo > v.lo; j--) U.col[j] = U.col[j - 1];
+                U.col[j] = v;
+            }
+        } else {
+            qsort(U.col, (size_t)n, sizeof *U.col, by_lo);
+        }
+        return;
+    }
     uint64_t lo = UINT64_MAX, hi = 0;
     for (int i = 0; i < n; i++) {
         if (U.col[i].lo < lo) lo = U.col[i].lo;
@@ -294,7 +309,8 @@ int vk_usnap_find(uint64_t addr, uint64_t n, uint64_t at, uint64_t align, VkDesc
     uint64_t off = r->off + (addr - r->lo);
     if (off % align) return 0;
     *out = (VkDescriptorBufferInfo){U.arena->buf, off, n};
-    __atomic_fetch_add(&U.hits, 1, __ATOMIC_RELAXED);
+    if (vk_exec_replay_workers() == 0) U.hits++;
+    else __atomic_fetch_add(&U.hits, 1, __ATOMIC_RELAXED);
     return 1;
 }
 

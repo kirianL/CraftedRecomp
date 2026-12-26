@@ -48,6 +48,7 @@ static const struct { const char *name, *def; } cfg_defaults[] = {
     {"CRAFTED_REPLAY_ASYNC", "0"}, {"CRAFTED_REPLAY_STATE_CHECK", "0"}, {"CRAFTED_REPLAY_CHUNKS", "0"},
     {"CRAFTED_REPLAY_CHUNK_DRAWS", "128"}, {"CRAFTED_REPLAY_SKEW_US", "0"}, {"CRAFTED_REPLAY_WORKERS", "0"},
     {"CRAFTED_SPLIT_DRAWS", "64"}, {"CRAFTED_SPLIT_US", "1000"}, {"CRAFTED_ADDR_REPORT", "0"},
+    {"CRAFTED_PUSH_STAGE", "vs"}, {"CRAFTED_UBO_SNAPSHOT", "1"},
     {"CRAFTED_BARRIER_MERGE", "0"}, {"CRAFTED_FIX_C0", "1"}, {"CRAFTED_PUSH_SKIP", "1"}, {"CRAFTED_VB_USED", "1"},
     {"CRAFTED_BIND_INC", "1"}, {"CRAFTED_BIND_SKIP", "1"}, {"CRAFTED_SHADER_MEMO", "1"},
     // Pipelines (vk_pipeline.c)
