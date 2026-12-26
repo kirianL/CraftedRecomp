@@ -40,7 +40,7 @@ static const struct { const char *name, *def; } cfg_defaults[] = {
     {"CRAFTED_VK_VALIDATION", "0"}, {"CRAFTED_VK_SUBGROUP_PIN", "1"}, {"CRAFTED_MEMORY", "auto"},
     {"CRAFTED_VMA_BLOCK_MIB", "64"}, {"CRAFTED_TEX_BLOCK_MIB", "64"}, {"CRAFTED_FIX_ZERO", "1"},
     {"CRAFTED_WB_EXACT", "1"}, {"CRAFTED_WB_MERGE", "1"},
-    {"CRAFTED_WB_FENCE_LIMIT", "65536"}, {"CRAFTED_MEMX", "1"},
+    {"CRAFTED_WB_FENCE_LIMIT", "65536"}, {"CRAFTED_MEMX", "1"}, {"CRAFTED_FREEZE_IDLE", "200"},
     // Textures (vk_texture.c, vk_astc.c)
     {"CRAFTED_ASTC", "auto"}, {"CRAFTED_TEX_ALIAS", "1"}, {"CRAFTED_TEX_MEMO", "1"}, {"CRAFTED_ANISO", "game"},
     {"CRAFTED_SHADOW_SCALE", "1"},
