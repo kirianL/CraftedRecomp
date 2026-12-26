@@ -254,6 +254,7 @@ uint64_t vk_upload_flush(int wait);
 void vk_defer_image(VkImage img, VmaAllocation alloc);   // alloc NULL: vkDestroyImage only
 void vk_defer_view(VkImageView view);
 void vk_exec_image_gone(VkImage image);   // destroy_tex, texture lock held: the replay's views of image go with it
+void vk_exec_buffer_gone(VkBuffer buf);   // vk_exec_draw.c: the replay's records of a destroyed buffer go with it
 void vk_defer_buffer(VkBuffer buf, VmaAllocation alloc);
 // free(p) once the GPU is past the submission being recorded, like the deferrals above: host records that a recording
 // may still read through a pointer taken before another thread dropped them (vk_texture.c destroy_tex).
@@ -509,6 +510,7 @@ void vk_backend_shutdown(void);            // presents, vk_sync_shutdown, vk_mem
 // Ryujinx's support buffer (a uniform buffer every stage shares); the vertex stage keeps its own bindings, the fragment
 // stage's follow them (its SPIR-V is renumbered). Set 0 is a push-descriptor set unless the pipeline needs more than
 // maxPushDescriptors (32 here) descriptors; VkPipeInfo.bindings says what goes where. No push constants.
+#define VK_PIPE_KEY_MAX 96                     // longest key vk_pipeline_state_key writes (GKEY_KEY_BYTES, vk_pipeline.c)
 // Everything a graphics pipeline depends on, as the op stream carries it. Fields covered by dynamic state are read by
 // vk_pipeline_set_dynamic only and left out of the pipeline key.
 typedef struct VkPipeState {
@@ -589,6 +591,11 @@ int vk_pipeline_async_on(void);   // 1 after vk_pipeline_async_enable: graphics 
 // No-op without vk_pipeline_async_enable, with CRAFTED_PIPE_PREBUILD=0 or with CRAFTED_GPU=null.
 void vk_pipeline_prewarm(void);
 VkPipeline vk_pipeline_compute(const GfxShader *cs, const VkPipeInfo **info);
+// The compact pipeline-state key of s: the bytes vk_pipeline_graphics keys its table by when dynamic vertex input and
+// blend equations are device state (the static prefix of the full graphics key, GKEY_KEY_BYTES in vk_pipeline.c).
+// Writes the key into out (at most VK_PIPE_KEY_MAX bytes); returns its byte count, or 0 for s NULL, a device not yet
+// initialized, or when either of those states is part of the key.
+int vk_pipeline_state_key(const VkPipeState *s, uint8_t out[VK_PIPE_KEY_MAX]);
 // Records every dynamic state that VkPipeState determines, after binding a graphics pipeline: cull mode, front face,
 // topology, depth and stencil tests and ops, depth bias enable, rasterizer discard, vertex input, and, where the GPU
 // has them dynamic, depth clamp, polygon mode, blend enables, equations, write masks and alpha to coverage. The replay
@@ -601,8 +608,10 @@ uint32_t vk_pipeline_set_dynamic(VkCommandBuffer cb, const VkPipeState *s);
 // was one of vk_pipeline_graphics*'s, which all declare the same dynamic states, and nothing else set them, so cb still
 // holds what that call recorded (Vulkan keeps dynamic state across such binds for the life of the command buffer);
 // then only the commands whose values differ are recorded. valid 0 (a new command buffer, or one whose state another
-// recorder changed) records everything. *cmds: the commands recorded (valid 0: 1). Returns as vk_pipeline_set_dynamic.
-uint32_t vk_pipeline_set_dynamic_delta(VkCommandBuffer cb, const VkPipeState *s, int valid, uint32_t *cmds);
+// recorder changed) records everything. *cmds: the commands recorded (valid 0: 1). vol_bias (may be NULL): receives
+// vk_pipeline_volume_bias(s), computed once here (0 when the device is not initialized), so the caller need not call it
+// again. Returns as vk_pipeline_set_dynamic.
+uint32_t vk_pipeline_set_dynamic_delta(VkCommandBuffer cb, const VkPipeState *s, int valid, uint32_t *cmds, int *vol_bias);
 int vk_pipeline_vertex_input_dynamic(void);    // 1: vertex input is VK_EXT_vertex_input_dynamic_state
 // Translator answers from the bound state: attr_type from the vertex attribute formats (vs), frag_out_type from the
 // colour target formats (fs). Other fields are left as they are; either pointer may be NULL.

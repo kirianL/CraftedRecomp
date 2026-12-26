@@ -140,6 +140,8 @@ static void state_reset(VkExec *ex) {
     ex->barrier_at = -1;
     ex->oq_open = -1;
     ex->bmerge = (uint8_t)vk_exec_barrier_merge_on();
+    ex->prog_gen = 1;
+    ex->prog_res = 0;
     vk_exec_dirty_all(ex);
 }
 
@@ -1059,13 +1061,21 @@ static int state_op(VkExec *ex, uint32_t op, const void *a) {
     }
     case OP_STENCIL: {
         const p_stencil *s = a;
+        uint32_t d = 0;
         for (int f = 0; f < 2; f++) {
             if (!(s->face & (1 << f))) continue;
-            if (s->which == 0) ex->st_vmask[f] = (uint32_t)s->value_mask;
-            else if (s->which == 1) ex->st_wmask[f] = (uint32_t)s->mask;
-            else ex->st_ref[f] = (uint32_t)s->ref;
+            if (s->which == 0) {
+                uint32_t v = (uint32_t)s->value_mask;
+                if (ex->st_vmask[f] != v) ex->st_vmask[f] = v, d |= VK_EXEC_DIRTY_STENCIL_CMP;
+            } else if (s->which == 1) {
+                uint32_t v = (uint32_t)s->mask;
+                if (ex->st_wmask[f] != v) ex->st_wmask[f] = v, d |= VK_EXEC_DIRTY_STENCIL_WRITE;
+            } else {
+                uint32_t v = (uint32_t)s->ref;
+                if (ex->st_ref[f] != v) ex->st_ref[f] = v, d |= VK_EXEC_DIRTY_STENCIL_REF;
+            }
         }
-        ex->dirty |= VK_EXEC_DIRTY_STENCIL;
+        if (d) ex->dirty |= d;
         break;
     }
     case OP_POLY_OFFSET:

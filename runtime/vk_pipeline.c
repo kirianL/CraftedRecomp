@@ -43,6 +43,7 @@
 // MacNativeGames games/totk/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m pso_key_fill / pso_desc / msl_varyings and its vfmt
 // table @ b75be8cf (MIT, Copyright (c) 2026 jhaizhou); the binding conventions are those of Ryujinx's shader translator
 // (MIT, tools/vendor/ryujinx).
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1307,19 +1308,24 @@ static Pipe *pipe_add(const void *key, size_t size, uint64_t h, VkPipeline pipel
 // ---- graphics pipelines
 
 typedef struct {                       // normalized: zero where the state is dynamic or unused
+    // Static prefix (GKEY_KEY_BYTES): everything the pipeline depends on that is not dynamic state. A key holds only
+    // these bytes when vertex input and blend equations are dynamic state (gkey_size), so they stay first and packed.
     const GfxShader *vs, *fs, *gs;
     uint32_t color[8], depth, stencil; // VkFormat
     uint8_t n_color, samples, topo_class, minus_w;
     uint8_t clamp, poly_mode, a2c, logic_op;   // logic_op: VkLogicOp + 1 when enabled
     uint8_t blend_en, dsb, fbl, pad;  // dsb: an enabled target blends with a SRC1 factor; fbl: VkPipeState.feedback
     uint32_t wmask;
+    uint8_t indep;                     // P.indep when built: the probe draws through both layouts
+    uint8_t pad2[3];
     uint8_t blend[8][6];               // src, dst, op, src alpha, dst alpha, alpha op (VkBlendFactor / VkBlendOp)
     uint32_t attr_fmt[32], attr_off[32];
     uint8_t attr_bind[32];
     uint8_t rate[17];                  // per binding: 0 unused, 1 vertex, 2 instance
-    uint8_t indep;                     // P.indep when built: the probe draws through both layouts
-    uint8_t pad2[2];
 } GKey;
+_Static_assert(offsetof(GKey, blend) == 84, "the static prefix of GKey is 84 bytes (GKEY_KEY_BYTES)");
+#define GKEY_KEY_BYTES offsetof(GKey, blend)
+_Static_assert(GKEY_KEY_BYTES <= VK_PIPE_KEY_MAX, "GKEY_KEY_BYTES fits vk_pipeline_state_key's out buffer");
 
 static int blendable(VkFormat f) {
     return f != VK_FORMAT_UNDEFINED && (format_features(f, 1) & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT);
@@ -1363,8 +1369,10 @@ static uint32_t target_wmask(const VkPipeState *s, int i) {
 
 uint32_t vk_pipeline_target_wmask(const VkPipeState *s, int i) { return target_wmask(s, i); }
 
-static void gkey_fill(const VkPipeState *s, GKey *k) {
-    memset(k, 0, sizeof *k);
+// The static prefix of a graphics pipeline key: every field before GKEY_KEY_BYTES, the part that identifies the pipeline
+// when dynamic state takes the rest. k's static prefix must be zero (the callers memset it); fields past the prefix
+// are left untouched.
+static void gkey_static_fields(const VkPipeState *s, GKey *k) {
     k->vs = s->vs, k->fs = s->fs, k->gs = s->gs;
     k->indep = (uint8_t)P.indep;
     k->n_color = (uint8_t)target_count(s);
@@ -1386,6 +1394,14 @@ static void gkey_fill(const VkPipeState *s, GKey *k) {
         int on = (s->color.blend_en >> i & 1) && blendable(k->color[i]);
         if (!P.dyn_blend_en && on) k->blend_en |= (uint8_t)(1u << i);
         if (!P.dyn_wmask) k->wmask |= target_wmask(s, i) << (4 * i);
+    }
+}
+
+static void gkey_fill(const VkPipeState *s, GKey *k) {
+    memset(k, 0, sizeof *k);
+    gkey_static_fields(s, k);
+    for (int i = 0; i < k->n_color; i++) {
+        int on = (s->color.blend_en >> i & 1) && blendable(k->color[i]);
         if (!P.dyn_blend_eq && on) {
             const blend_st *b = &s->blend[i];
             uint8_t *o = k->blend[i];
@@ -1403,6 +1419,21 @@ static void gkey_fill(const VkPipeState *s, GKey *k) {
         for (uint32_t i = 0; i < v.n_bind; i++)
             k->rate[v.b[i].binding] = v.b[i].inputRate == VK_VERTEX_INPUT_RATE_INSTANCE ? 2 : 1;
     }
+}
+
+// Bytes of a graphics key that identify its pipeline: only the static prefix when vertex input and blend equations are
+// dynamic state (they are replayed per draw), the whole GKey otherwise.
+static size_t gkey_size(void) { return P.dyn_vi && P.dyn_blend_eq ? GKEY_KEY_BYTES : sizeof(GKey); }
+
+// The compact pipeline-state key of s (vk.h): the static prefix above, when it is the whole key gkey_size hashes.
+// 0 for s NULL, a device not initialized, or when blend equations or vertex input are part of the key.
+int vk_pipeline_state_key(const VkPipeState *s, uint8_t out[VK_PIPE_KEY_MAX]) {
+    if (!s || !ensure_init() || !P.dyn_vi || !P.dyn_blend_eq) return 0;
+    GKey k;
+    memset(&k, 0, GKEY_KEY_BYTES);
+    gkey_static_fields(s, &k);
+    memcpy(out, &k, GKEY_KEY_BYTES);
+    return (int)GKEY_KEY_BYTES;
 }
 
 // Independent layouts: the outputs the vertex shader lacks from its union with s->fs's inputs added (vs_outs), types in
@@ -2289,7 +2320,7 @@ static void promote(Pipe *p) {
 
 // Enters a missing pipeline: built here (mode 0), or queued for a draw (1) or for the prebuild (2). Failures are
 // entered too. *queued: 1 when a job owns it. Caller holds P.lock.
-static Pipe *pipe_miss(const VkPipeState *s, const GKey *k, uint64_t h, int mode, int *queued) {
+static Pipe *pipe_miss(const VkPipeState *s, const GKey *k, size_t ksize, uint64_t h, int mode, int *queued) {
     *queued = 0;
     const char *why = NULL;
     Bindings B = {0};
@@ -2327,7 +2358,7 @@ static Pipe *pipe_miss(const VkPipeState *s, const GKey *k, uint64_t h, int mode
         P.stats.graphics++;
         if (mode != 2) keys_note(s);
     }
-    Pipe *p = pipe_add(k, sizeof *k, h, pipe, l, l ? &B : NULL, VK_PIPELINE_BIND_POINT_GRAPHICS, gfx_shader_inputs(s->vs, NULL));
+    Pipe *p = pipe_add(k, ksize, h, pipe, l, l ? &B : NULL, VK_PIPELINE_BIND_POINT_GRAPHICS, gfx_shader_inputs(s->vs, NULL));
     if (p && s->gs) p->fast_tried = 1;   // no graphics pipeline library path for a geometry stage: the full build only
     if (!j || !p) {
         free(j);
@@ -2427,14 +2458,26 @@ static VkPipeline graphics(const VkPipeState *s, const VkPipeInfo **info, int as
     if (!s->vs || !ensure_init()) return VK_NULL_HANDLE;
     GKey k;
     gkey_fill(s, &k);
-    uint64_t h = key_hash(&k, sizeof k);
+    size_t ks = gkey_size();
+    uint64_t h = key_hash(&k, ks);
+    // A hit whose pipeline is not building is answered under a shared lock: the table is not changed and p->info stays
+    // as it is. A miss, or a pipeline a worker is still building, takes the lock exclusively for the rest.
+    plat_mutex_lock_shared(&P.lock);
+    Pipe *p = pipe_find(&k, ks, h);
+    if (p && !p->building) {
+        __atomic_fetch_add(&P.stats.hits, 1, __ATOMIC_RELAXED);
+        plat_mutex_unlock_shared(&P.lock);
+        if (info) *info = &p->info;
+        return p->info.pipeline;
+    }
+    plat_mutex_unlock_shared(&P.lock);
     plat_mutex_lock(&P.lock);
-    Pipe *p = pipe_find(&k, sizeof k, h);
+    p = pipe_find(&k, ks, h);
     int queued;
     if (p) {
-        if (!p->building) P.stats.hits++;
+        if (!p->building) __atomic_fetch_add(&P.stats.hits, 1, __ATOMIC_RELAXED);
     } else {
-        p = pipe_miss(s, &k, h, async, &queued);
+        p = pipe_miss(s, &k, ks, h, async, &queued);
     }
     // A draw that would wait (wait_ms) gets its missing shader libraries built at once, the vertex and fragment ones in
     // parallel on idle workers (lib_wait; about 0.12 ms per library from the driver's disk cache, 5-180 ms cold), and
@@ -2611,10 +2654,11 @@ void vk_pipeline_prewarm(void) {
         s.vs = vs, s.fs = fs;
         GKey k;
         gkey_fill(&s, &k);
-        uint64_t h = key_hash(&k, sizeof k);
+        size_t ks = gkey_size();
+        uint64_t h = key_hash(&k, ks);
         int q = 0;
-        if (pipe_find(&k, sizeof k, h)) known++;
-        else pipe_miss(&s, &k, h, 2, &q), queued += (uint32_t)q;
+        if (pipe_find(&k, ks, h)) known++;
+        else pipe_miss(&s, &k, ks, h, 2, &q), queued += (uint32_t)q;
     }
     K.loading = 0;
     plat_mutex_unlock(&P.lock);
@@ -2688,7 +2732,7 @@ VkPipeline vk_pipeline_compute(const GfxShader *cs, const VkPipeInfo **info) {
     plat_mutex_lock(&P.lock);
     Pipe *p = pipe_find(&k, sizeof k, h);
     if (p) {
-        P.stats.hits++;
+        __atomic_fetch_add(&P.stats.hits, 1, __ATOMIC_RELAXED);
     } else {
         const char *why = NULL;
         Bindings B = {0};
@@ -2716,7 +2760,9 @@ VkPipeline vk_pipeline_compute(const GfxShader *cs, const VkPipeInfo **info) {
 
 // ---- dynamic state
 
-uint32_t vk_pipeline_set_dynamic(VkCommandBuffer cb, const VkPipeState *s) {
+// Records the dynamic state of s; bias is vk_pipeline_volume_bias(s), computed once by the caller. Returns the vertex
+// bindings (bit per binding) the state's vertex input reads.
+static uint32_t set_dynamic_inner(VkCommandBuffer cb, const VkPipeState *s, int bias) {
     if (!ensure_init()) return VK_PIPE_ALL_BINDINGS;
     const poly_st *pl = &s->poly;
     const ds_st *d = &s->ds;
@@ -2737,7 +2783,7 @@ uint32_t vk_pipeline_set_dynamic(VkCommandBuffer cb, const VkPipeState *s) {
                       compare_op(d->sf_b));
     // NVN_POLYGON_OFFSET_ENABLE_* bit of the polygon mode in use: point 1, line 2, fill 4
     unsigned mode = pl->mode <= NVN_POLYGON_MODE_FILL ? pl->mode : NVN_POLYGON_MODE_FILL;
-    vkCmdSetDepthBiasEnable(cb, (pl->offset_en >> mode & 1) || vk_pipeline_volume_bias(s));
+    vkCmdSetDepthBiasEnable(cb, (pl->offset_en >> mode & 1) || bias);
     vkCmdSetRasterizerDiscardEnable(cb, s->raster_discard != 0);
     vkCmdSetPrimitiveRestartEnable(cb, s->prim_restart != 0);
     // The vertex bindings the draw reads: those of its vertex input, set here or made into the pipeline from the same
@@ -2769,6 +2815,12 @@ uint32_t vk_pipeline_set_dynamic(VkCommandBuffer cb, const VkPipeState *s) {
     if (P.dyn_blend_eq) rec_blend_equation(P.set_blend_eq, cb, 0, (uint32_t)n, eq);
     if (P.dyn_wmask) rec_write_mask(P.set_wmask, cb, 0, (uint32_t)n, wm);
     return streams;
+}
+
+uint32_t vk_pipeline_set_dynamic(VkCommandBuffer cb, const VkPipeState *s) {
+    if (!ensure_init()) return VK_PIPE_ALL_BINDINGS;
+    int bias = vk_pipeline_volume_bias(s);
+    return set_dynamic_inner(cb, s, bias);
 }
 
 // TotK marks the pixels inside its water volumes (seen at puddles) in a quarter-size mask: it draws a volume's front
@@ -2815,7 +2867,7 @@ typedef struct {
     VkColorComponentFlags wm[8];
 } DynVals;
 
-static void dyn_vals(const VkPipeState *s, DynVals *o) {
+static void dyn_vals(const VkPipeState *s, DynVals *o, int bias) {
     const poly_st *pl = &s->poly;
     const ds_st *d = &s->ds;
     memset(o, 0, sizeof *o);
@@ -2828,7 +2880,7 @@ static void dyn_vals(const VkPipeState *s, DynVals *o) {
     o->sop[1][0] = stencil_op(d->fail_b), o->sop[1][1] = stencil_op(d->zpass_b), o->sop[1][2] = stencil_op(d->zfail_b);
     o->scmp[0] = compare_op(d->sf_f), o->scmp[1] = compare_op(d->sf_b);
     unsigned mode = pl->mode <= NVN_POLYGON_MODE_FILL ? pl->mode : NVN_POLYGON_MODE_FILL;
-    o->bias = (pl->offset_en >> mode & 1) || vk_pipeline_volume_bias(s);
+    o->bias = (pl->offset_en >> mode & 1) || bias;
     o->discard = s->raster_discard != 0, o->restart = s->prim_restart != 0;
     o->clamp = s->depth_clamp != 0, o->a2c = s->ms.a2c != 0;
     o->poly = polygon_mode(pl->mode);
@@ -2842,31 +2894,49 @@ static void dyn_vals(const VkPipeState *s, DynVals *o) {
     }
 }
 
-// What the replay's command buffer holds, as vk_pipeline_set_dynamic_delta last recorded it: the values, the inputs of
-// the vertex input and the vertex bindings it reads. Invariant while the caller passes valid 1: cb holds DC.v for every
-// dynamic state of P.dyn, colour attachments [0, DC.v.n) included. Per thread: the threads of a chunked replay
-// (vk_exec.c) each record their own command buffers, and a new one starts with valid 0.
+// What the replay's command buffer holds, as vk_pipeline_set_dynamic_delta last recorded it: the values, the vertex
+// shader's inputs (has_vs, the locations it reads in vin_mask, their types in vin) and the attribute and stream states
+// the vertex input is made from, and the vertex bindings it reads. Invariant while the caller passes valid 1: cb holds
+// DC.v for every dynamic state of P.dyn, colour attachments [0, DC.v.n) included. Per thread: the threads of a chunked
+// replay (vk_exec.c) each record their own command buffers, and a new one starts with valid 0.
 static _Thread_local struct {
     DynVals v;
-    const GfxShader *vs;
+    uint8_t has_vs;
+    uint32_t vin_mask;
+    GfxShaderIo vin[32];
     uint32_t vattr[16];
     vs_st vstream[16];
     uint32_t streams;
 } DC;
 
-uint32_t vk_pipeline_set_dynamic_delta(VkCommandBuffer cb, const VkPipeState *s, int valid, uint32_t *cmds) {
+// The vertex shader inputs of s: *has_vs 1 when s has a vertex shader (0 otherwise); io, zeroed first, gets the
+// reflection type of each location (zero where unused). Returns the locations the vertex shader reads (0 without one).
+static uint32_t vs_input_io(const VkPipeState *s, uint8_t *has_vs, GfxShaderIo io[32]) {
+    memset(io, 0, 32 * sizeof *io);
+    *has_vs = (uint8_t)(s->vs != NULL);
+    return s->vs ? gfx_shader_inputs(s->vs, io) : 0;
+}
+
+uint32_t vk_pipeline_set_dynamic_delta(VkCommandBuffer cb, const VkPipeState *s, int valid, uint32_t *cmds, int *vol_bias) {
     *cmds = 0;
+    if (vol_bias) *vol_bias = 0;
     if (!ensure_init()) return VK_PIPE_ALL_BINDINGS;
+    int bias = vk_pipeline_volume_bias(s);
+    GfxShaderIo io[32];
+    uint8_t has_vs;
+    uint32_t vin_mask = vs_input_io(s, &has_vs, io);
     if (!valid) {   // a new command buffer, or one whose dynamic state someone else set: everything, as before
-        uint32_t streams = vk_pipeline_set_dynamic(cb, s);
-        dyn_vals(s, &DC.v);
-        DC.vs = s->vs, DC.streams = streams;
+        uint32_t streams = set_dynamic_inner(cb, s, bias);
+        dyn_vals(s, &DC.v, bias);
+        DC.has_vs = has_vs, DC.vin_mask = vin_mask, DC.streams = streams;
+        memcpy(DC.vin, io, sizeof DC.vin);
         memcpy(DC.vattr, s->vattr, sizeof DC.vattr), memcpy(DC.vstream, s->vstream, sizeof DC.vstream);
+        if (vol_bias) *vol_bias = bias;
         *cmds = 1;
         return streams;
     }
     DynVals v;
-    dyn_vals(s, &v);
+    dyn_vals(s, &v, bias);
     const DynVals *o = &DC.v;
     uint32_t k = 0;
     if (v.cull != o->cull) vkCmdSetCullMode(cb, v.cull), k++;
@@ -2885,8 +2955,10 @@ uint32_t vk_pipeline_set_dynamic_delta(VkCommandBuffer cb, const VkPipeState *s,
     if (v.discard != o->discard) vkCmdSetRasterizerDiscardEnable(cb, v.discard), k++;
     if (v.restart != o->restart) vkCmdSetPrimitiveRestartEnable(cb, v.restart), k++;
     // The vertex input is made from the vertex shader's inputs and the attribute and stream states alone
-    // (vertex_input): a draw that keeps all three keeps it, and the bindings it reads.
-    if (s->vs != DC.vs || MX_NE(s->vattr, DC.vattr, sizeof DC.vattr) || MX_NE(s->vstream, DC.vstream, sizeof DC.vstream)) {
+    // (vertex_input): a draw that keeps all of them keeps it, and the bindings it reads. The shader pointer itself is
+    // not compared: shaders with the same input reflection make the same vertex input.
+    if (has_vs != DC.has_vs || vin_mask != DC.vin_mask || memcmp(io, DC.vin, sizeof DC.vin) != 0 ||
+        MX_NE(s->vattr, DC.vattr, sizeof DC.vattr) || MX_NE(s->vstream, DC.vstream, sizeof DC.vstream)) {
         uint32_t streams = VK_PIPE_ALL_BINDINGS;
         if (s->vs) {
             VtxInput vi;
@@ -2895,7 +2967,8 @@ uint32_t vk_pipeline_set_dynamic_delta(VkCommandBuffer cb, const VkPipeState *s,
             streams = 0;
             for (uint32_t i = 0; i < vi.n_bind; i++) streams |= 1u << vi.b[i].binding;
         }
-        DC.vs = s->vs, DC.streams = streams;
+        DC.has_vs = has_vs, DC.vin_mask = vin_mask, DC.streams = streams;
+        memcpy(DC.vin, io, sizeof DC.vin);
         MX_CPY(DC.vattr, s->vattr, sizeof DC.vattr), MX_CPY(DC.vstream, s->vstream, sizeof DC.vstream);
     }
     if (P.dyn_clamp && v.clamp != o->clamp) rec_bool(P.set_clamp, cb, v.clamp), k++;
@@ -2909,6 +2982,7 @@ uint32_t vk_pipeline_set_dynamic_delta(VkCommandBuffer cb, const VkPipeState *s,
     if (n && P.dyn_blend_eq && (all || MX_NE(v.eq, o->eq, n * sizeof *v.eq))) rec_blend_equation(P.set_blend_eq, cb, 0, n, v.eq), k++;
     if (n && P.dyn_wmask && (all || MX_NE(v.wm, o->wm, n * sizeof *v.wm))) rec_write_mask(P.set_wmask, cb, 0, n, v.wm), k++;
     MX_CPY(&DC.v, &v, sizeof v);   // the invariant now covers [0, v.n) only
+    if (vol_bias) *vol_bias = bias;
     *cmds = k;
     return DC.streams;
 }
@@ -2917,7 +2991,12 @@ uint32_t vk_pipeline_set_dynamic_delta(VkCommandBuffer cb, const VkPipeState *s,
 
 void vk_pipeline_stats(VkPipeStats *s) {
     plat_mutex_lock_shared(&P.lock);
-    *s = P.stats;
+    // hits is incremented atomically under shared locks; every other field only changes under the exclusive lock.
+    VkPipeStats st = {.graphics = P.stats.graphics, .compute = P.stats.compute, .failures = P.stats.failures,
+                      .hits = __atomic_load_n(&P.stats.hits, __ATOMIC_RELAXED), .layouts = P.stats.layouts,
+                      .push_layouts = P.stats.push_layouts, .async_built = P.stats.async_built,
+                      .pending_skips = P.stats.pending_skips};
+    *s = st;
     plat_mutex_unlock_shared(&P.lock);
 }
 

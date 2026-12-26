@@ -50,6 +50,8 @@
 #define NVN_STAGE_CS 5
 #define ONESHOT_WAIT_MS 30000u   // prepare_draw: how long a one-shot draw waits for its pipeline before it is skipped
 
+static const prog_t *resolve_prog(VkExec *ex);
+
 enum { W_PROGRAM, W_SHADER, W_PIPELINE, W_NO_VS, W_INDEX, W_UB, W_BIND, W_SSBO_ALIGN, W_SSBO_SLOT, W_RESTART, W_INDIRECT,
        W_TEXEL, W_COUNT };
 
@@ -91,12 +93,7 @@ typedef struct {
     int nwritten, cwritten;
     uint64_t fence;                      // the value cb_done waits for
     uint64_t serial;                     // unique per CbRes, for the descriptor pool journal
-    struct TexelView *tviews;            // texel buffer views of buffer textures (texel_view), destroyed by cb_done
-    int ntviews, ctviews;
 } CbRes;
-// A texel buffer view the submission's descriptors use. The pool buffer it reads may be destroyed after the
-// submission, so a view lives as long as its submission, never in a table across submissions.
-typedef struct TexelView { VkBuffer buffer; VkDeviceSize offset, range; VkFormat format; VkBufferView view; } TexelView;
 static uint64_t cbres_serial;            // atomic
 
 // Descriptor pools and full-size transient chunks go back to these lists when their command buffer completes, instead
@@ -231,6 +228,10 @@ typedef struct {
     NVNbufferRange vin[16];              // the ranges they were resolved from, under vk_mem_gen vgen
     uint64_t vgen;
     int vb_valid;
+    VkBuffer ib_buf;                     // index buffer last bound in this command buffer (bind_index_buffer)
+    VkDeviceSize ib_off;
+    VkIndexType ib_type;
+    int ib_valid;
     uint8_t support[SUPPORT_BYTES];      // last support buffer and where it lives
     float sup_in[SUP_IN];                // the support_fill arguments it was filled from
     float sup_sc[2][SUP_SCALES];         // and the texture scales (support_scales), per scale group
@@ -428,7 +429,7 @@ typedef struct { int valid; VkPipeState s; const VkPipeInfo *info; uint64_t gen;
 // The pipelines found before, by state: vk_pipeline_graphics_async takes the pipeline cache's lock, which the contexts
 // of a chunked replay would take on every draw whose state differs from the draw before. Direct-mapped.
 #define PC_N 1024
-typedef struct { const VkPipeInfo *info; VkPipeState s; } PipeCache;
+typedef struct { const VkPipeInfo *info; uint8_t klen; uint8_t key[VK_PIPE_KEY_MAX]; } PipeCache;
 
 // CRAFTED_BIND_INC (section before prepare_draw): the last prepared graphics draw of the command buffer, as far as the
 // next draw's decisions compare it (valid with CbState.bi_valid), and the census of those decisions.
@@ -581,8 +582,7 @@ static void cb_done(void *arg) {   // completion thread
         plat_mutex_unlock(&spare_lock);
         if (!kept) vmaDestroyBuffer(c->vma, r->chunks[i].buf, r->chunks[i].alloc);
     }
-    for (int i = 0; i < r->ntviews; i++) vkDestroyBufferView(c->device, r->tviews[i].view, NULL);
-    free(r->written), free(r->pools), free(r->chunks), free(r->tviews), free(r);
+    free(r->written), free(r->pools), free(r->chunks), free(r);
 }
 
 // Also after the bound state was replaced (a chunk's start): bind_sig compares the bound slots again.
@@ -815,6 +815,7 @@ static void dummies_make(void) {
 }
 
 static void twins_release(VkCtx *c);
+static void texel_views_destroy_all(void);
 
 static void rs_forget(VkExec *ex) {   // the pipeline infos the lists are keyed by go with the device
     if (!ex->draw) return;
@@ -845,6 +846,7 @@ void vk_exec_draw_shutdown(void) {
     for (int i = 0; i < nspare_chunk; i++) vmaDestroyBuffer(c->vma, spare_chunk[i].buf, spare_chunk[i].alloc);
     nspare_pool = nspare_chunk = 0;
     vk_usnap_shutdown();
+    texel_views_destroy_all();
     vkDestroyBufferView(c->device, Z.zview, NULL);
     vmaDestroyBuffer(c->vma, Z.zbuf, Z.zalloc);
     memset(&Z, 0, sizeof Z);
@@ -1136,6 +1138,7 @@ static int wt_way(const typeof(WT[0][0]) *set, uint64_t k) {
 }
 
 static void wt_learn(uint64_t serial, int st, const GfxShader *s) {
+    if (vk_exec_replay_workers() <= 0) return;
     uint64_t k = wt_key(serial, st);
     typeof(WT[0][0]) *set = wt_set(k);
     if (!serial || wt_way(set, k) >= 0) return;
@@ -1565,8 +1568,8 @@ static VkDescriptorBufferInfo ssbo_info(VkExec *ex, int st, const GfxShaderRes *
 static int texel_desc(const VkExec *ex, int st, const GfxShaderRes *r, uint32_t k, int storage, tex_t *t);
 static uint64_t texel_bytes(const tex_t *t);
 
-int vk_exec_draw_writes(const VkExec *s, int dispatch, uint64_t (*out)[2], int max) {
-    if (!s->prog) return 0;
+int vk_exec_draw_writes(VkExec *s, int dispatch, uint64_t (*out)[2], int max) {
+    if (!resolve_prog(s)) return 0;
     static const int gfx[] = {NVN_STAGE_VS, NVN_STAGE_FS}, cs[] = {NVN_STAGE_CS};
     const int *st = dispatch ? cs : gfx, nst = dispatch ? 1 : 2;
     const GfxShader *sh[2];
@@ -2063,14 +2066,22 @@ static uint64_t texel_bytes(const tex_t *t) {
 }
 
 // A buffer texture (NVN_TEXTURE_TARGET_BUFFER) as a texel buffer view over the span of guest memory its storage names,
-// made once per submission: sampled (a UNIFORM_TEXEL_BUFFER binding; the game's UE4 vertex shaders read per-instance
-// and skinning data so) or, storage, an image binding (a STORAGE_TEXEL_BUFFER binding). A storage binding the shader
-// stores into (Ryujinx TextureUsageFlags.ImageStore) is noted as a GPU write of its range, as bind_range notes a
-// written storage buffer. UE4's capsule shadows need it: the tiled compute pass stores the capsule count of each
+// kept across submissions in texel_views (keyed by buffer, offset, range and format): sampled (a UNIFORM_TEXEL_BUFFER
+// binding; the game's UE4 vertex shaders read per-instance and skinning data so) or, storage, an image binding (a
+// STORAGE_TEXEL_BUFFER binding). A storage binding the shader stores into (Ryujinx TextureUsageFlags.ImageStore) is
+// noted as a GPU write of its range, as bind_range notes a written storage buffer. UE4's capsule shadows need it: the
+// tiled compute pass stores the capsule count of each
 // screen tile through one, and the upsample draw's vertex shader reads the counts back and collapses every tile that
 // has none. Bound to the zero view, no tile had a count and no creature cast its shadow. Z.zview (zeros) when the slot
 // holds no buffer texture or the storage cannot be viewed: a format without texel buffer support of that kind,
 // storage that is not one backed span, or an offset the device's minTexelBufferOffsetAlignment does not allow.
+// vk_exec_buffer_gone destroys the views over a pool buffer before the pool destroys it; vk_exec_draw_shutdown destroys
+// the rest.
+typedef struct { uint64_t buffer, offset, range; uint32_t format, pad; } TexelViewKey;
+_Static_assert(sizeof(TexelViewKey) == 32, "TexelViewKey is hashed as bytes: no padding");
+static nvn_hmap texel_views = {.klen = sizeof(TexelViewKey)};   // TexelViewKey -> VkBufferView, under texel_lock
+static PlatMutex texel_lock = PLAT_MUTEX_INIT;
+
 static VkBufferView texel_view(VkExec *ex, int st, const GfxShaderRes *r, uint32_t k, int storage) {
     tex_t t;
     if (!texel_desc(ex, st, r, k, storage, &t)) return Z.zview;
@@ -2115,11 +2126,12 @@ static VkBufferView texel_view(VkExec *ex, int st, const GfxShaderRes *r, uint32
     }
     count_use(ex->draw, sp.cls, VK_MUSE_SSBO, bytes);
     VK_MEM_BOUND(sp);
-    CbRes *cr = cb_res(ex);
-    for (int i = cr->ntviews - 1; i >= 0; i--) {
-        const TexelView *v = &cr->tviews[i];
-        if (v->buffer == sp.buffer && v->offset == sp.offset && v->range == bytes && v->format == f.vk) return v->view;
-    }
+    TexelViewKey key = {.buffer = (uint64_t)(uintptr_t)sp.buffer, .offset = (uint64_t)sp.offset, .range = bytes,
+                        .format = (uint32_t)f.vk, .pad = 0};
+    plat_mutex_lock_shared(&texel_lock);
+    void *cached = nvn_hm_get(&texel_views, &key);
+    plat_mutex_unlock_shared(&texel_lock);
+    if (cached) return (VkBufferView)(uintptr_t)cached;
     VkBufferViewCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO, .buffer = sp.buffer,
                                  .format = f.vk, .offset = sp.offset, .range = bytes};
     VkBufferView view;
@@ -2128,13 +2140,51 @@ static VkBufferView texel_view(VkExec *ex, int st, const GfxShaderRes *r, uint32
                   (int)f.vk, (unsigned long long)bytes);
         return Z.zview;
     }
-    if (cr->ntviews == cr->ctviews) {
-        cr->ctviews = cr->ctviews ? cr->ctviews * 2 : 16;
-        cr->tviews = realloc(cr->tviews, sizeof *cr->tviews * (size_t)cr->ctviews);
-        if (!cr->tviews) rt_fatal("vk: out of memory");
-    }
-    cr->tviews[cr->ntviews++] = (TexelView){sp.buffer, sp.offset, bytes, f.vk, view};
+    plat_mutex_lock(&texel_lock);
+    void *old = nvn_hm_put(&texel_views, &key, (void *)(uintptr_t)view);
+    plat_mutex_unlock(&texel_lock);
+    if (old) vkDestroyBufferView(c->device, (VkBufferView)(uintptr_t)old, NULL);
     return view;
+}
+
+// A pool buffer is being destroyed: drop and destroy every texel buffer view over it.
+void vk_exec_buffer_gone(VkBuffer buf) {
+    if (!buf) return;
+    plat_mutex_lock(&texel_lock);
+    if (texel_views.cap == 0) {
+        plat_mutex_unlock(&texel_lock);
+        return;
+    }
+    VkDevice dev = vk_ctx()->device;
+    uint64_t b = (uint64_t)(uintptr_t)buf;
+    for (uint32_t i = 0; i < texel_views.cap;) {
+        if (texel_views.vals[i]) {
+            const TexelViewKey *k = (const TexelViewKey *)(texel_views.keys + (size_t)i * texel_views.klen);
+            if (k->buffer == b) {
+                TexelViewKey copy = *k;
+                vkDestroyBufferView(dev, (VkBufferView)(uintptr_t)texel_views.vals[i], NULL);
+                nvn_hm_del(&texel_views, &copy);
+                continue;   // nvn_hm_del shifted later entries into slot i
+            }
+        }
+        i++;
+    }
+    plat_mutex_unlock(&texel_lock);
+}
+
+// Shutdown (device idle): destroy every cached texel buffer view and empty the table.
+static void texel_views_destroy_all(void) {
+    plat_mutex_lock(&texel_lock);
+    if (texel_views.cap) {
+        VkDevice dev = vk_ctx()->device;
+        for (uint32_t i = 0; i < texel_views.cap; i++)
+            if (texel_views.vals[i]) vkDestroyBufferView(dev, (VkBufferView)(uintptr_t)texel_views.vals[i], NULL);
+        free(texel_views.keys);
+        free(texel_views.vals);
+        memset(&texel_views, 0, sizeof texel_views);
+        texel_views.klen = sizeof(TexelViewKey);
+    }
+    plat_mutex_unlock(&texel_lock);
 }
 
 // The image descriptor of slot h; in a dispatch, a compare-sampled colour image the driver cannot compare is swapped
@@ -2970,7 +3020,8 @@ static void bind_pipeline(VkExec *ex, VkPipelineBindPoint bp, VkPipeline p) {
     vkCmdBindPipeline(ex->cb, bp, p);
     ex->recorded++;
     D->B.pipe[k] = p;
-    if (!k) D->B.st_valid = 0;
+    // A graphics pipeline bind leaves st_valid set: every graphics pipeline declares the same dynamic state list
+    // (P.dyn), so the state recorded in the command buffer stays valid across the bind. Compute is unaffected.
 }
 
 static VkViewport draw_viewport(VkExec *ex) {
@@ -3009,13 +3060,21 @@ static void record_fixed(VkExec *ex) {
         vkCmdSetBlendConstants(cb, ex->blend_color);
         ex->recorded++;
     }
-    if (ex->dirty & VK_EXEC_DIRTY_STENCIL) {
+    if (ex->dirty & (VK_EXEC_DIRTY_STENCIL_CMP | VK_EXEC_DIRTY_STENCIL_WRITE | VK_EXEC_DIRTY_STENCIL_REF)) {
         for (int f = 0; f < 2; f++) {
             VkStencilFaceFlags face = f ? VK_STENCIL_FACE_BACK_BIT : VK_STENCIL_FACE_FRONT_BIT;
-            vkCmdSetStencilCompareMask(cb, face, ex->st_vmask[f]);
-            vkCmdSetStencilWriteMask(cb, face, ex->st_wmask[f]);
-            vkCmdSetStencilReference(cb, face, ex->st_ref[f]);
-            ex->recorded += 3;
+            if (ex->dirty & VK_EXEC_DIRTY_STENCIL_CMP) {
+                vkCmdSetStencilCompareMask(cb, face, ex->st_vmask[f]);
+                ex->recorded++;
+            }
+            if (ex->dirty & VK_EXEC_DIRTY_STENCIL_WRITE) {
+                vkCmdSetStencilWriteMask(cb, face, ex->st_wmask[f]);
+                ex->recorded++;
+            }
+            if (ex->dirty & VK_EXEC_DIRTY_STENCIL_REF) {
+                vkCmdSetStencilReference(cb, face, ex->st_ref[f]);
+                ex->recorded++;
+            }
         }
     }
     if ((ex->dirty & VK_EXEC_DIRTY_DEPTH_BOUNDS) && vk_ctx()->has_depth_bounds) {
@@ -3710,7 +3769,7 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     }
     VkRect2D sc = vk_exec_scissor(ex);
     if (!sc.extent.width || !sc.extent.height) return 0;
-    if (!ex->prog) return warn_once(W_PROGRAM, "a draw without a bound program is skipped"), 0;
+    if (!resolve_prog(ex)) return warn_once(W_PROGRAM, "a draw without a bound program is skipped"), 0;
     int has_vs, has_fs, vs_wait = 0, fs_wait = 0, memo = shader_memo_on();
     const GfxShader *vs, *fs;
     // Before shader_for, whose lookups may bump it. In a chunk per pass too, as in bind_sig.
@@ -3832,17 +3891,23 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     VkPipeline p;
     const char *why = NULL;
     uint64_t w0 = 0;
-    PipeCache *pc = NULL;
     int pg_take = pg_hit && pg == 1;   // the memo's pipeline without building or comparing the state
-    if (!pg_take && pipe_memo_on() && !(D->PM.valid && MX_EQ(&D->PM.s, &s, sizeof s)))
-        pc = &D->PC[nvn_hm_hash(&s, sizeof s) & (PC_N - 1)];
+    int pm_same = pipe_memo_on() && D->PM.valid && MX_EQ(&D->PM.s, &s, sizeof s);
+    uint8_t pkey[VK_PIPE_KEY_MAX];
+    int pkl = (!pg_take && pipe_memo_on() && !pm_same) ? vk_pipeline_state_key(&s, pkey) : 0;
+    PipeCache *pc = NULL;
+    int pc_hit = 0;
+    if (pkl > 0) {
+        pc = &D->PC[nvn_hm_hash(pkey, (uint32_t)pkl) & (PC_N - 1)];
+        pc_hit = pc->info && pc->klen == pkl && MX_EQ(pc->key, pkey, (size_t)pkl);
+    }
     if (pg_take) {
         info = D->PM.info, pending = 0;
         p = __atomic_load_n(&info->pipeline, __ATOMIC_ACQUIRE);
-    } else if (pipe_memo_on() && (!pc || (pc->info && MX_EQ(&pc->s, &s, sizeof s)))) {
-        info = pc ? pc->info : D->PM.info, pending = 0;
+    } else if (pipe_memo_on() && (pm_same || pc_hit)) {
+        info = pc_hit ? pc->info : D->PM.info, pending = 0;
         p = __atomic_load_n(&info->pipeline, __ATOMIC_ACQUIRE);
-        if (pc) D->PM.valid = 1, MX_CPY(&D->PM.s, &s, sizeof s), D->PM.info = info, D->B.st_pm = 0;
+        if (pc_hit) D->PM.valid = 1, MX_CPY(&D->PM.s, &s, sizeof s), D->PM.info = info, D->B.st_pm = 0;
         D->PM.gen = pgen;   // s equals PM.s: built from pipe as it is now
     } else {
         w0 = t0 ? t0 : wait_ms ? kern_now_ns() : 0;   // the clock is read only for draws that may wait
@@ -3860,7 +3925,11 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
         }
         D->PM.valid = !pending && p && info, D->B.st_pm = 0;
         if (D->PM.valid) MX_CPY(&D->PM.s, &s, sizeof s), D->PM.info = info, D->PM.gen = pgen;
-        if (D->PM.valid && pc) MX_CPY(&pc->s, &s, sizeof s), pc->info = info;
+        if (D->PM.valid && pc) {
+            pc->info = info;
+            pc->klen = (uint8_t)pkl;
+            memcpy(pc->key, pkey, (size_t)pkl);
+        }
     }
     uint64_t waited = w0 ? kern_now_ns() - w0 : 0;
     static int wait_logs;
@@ -3881,24 +3950,26 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
         bi_mismatch(ex, BIM_DYN, "the recorded dynamic state differs from the pipeline memo's");
     if (!st_same) {
         // CRAFTED_DYN_DELTA: only the dynamic states whose values changed since the last call in this command buffer. A
-        // pipeline bind clears st_valid but not dyn_valid: every pipeline here declares the same dynamic states, which
-        // the bind leaves as they were (the viewport, scissor and stencil values of record_fixed rely on that too).
-        // dyn_valid is per context and cleared with D->B for every new command buffer (vk_exec_draw_new_cb).
+        // graphics pipeline bind keeps st_valid and dyn_valid: every graphics pipeline declares the same dynamic states
+        // (P.dyn), which the bind leaves as they were (the viewport, scissor and stencil values of record_fixed rely on
+        // that too). dyn_valid is per context and cleared with D->B for every new command buffer
+        // (vk_exec_draw_new_cb).
         if (DD.mode < 0) DD.mode = rt_knob("DYN_DELTA", "1");
         uint32_t cmds = 1;
+        int vb = 0;
         if (RT_KNOB_ON(DD.mode)) {
-            D->B.vmask = vk_pipeline_set_dynamic_delta(ex->cb, sp, D->B.dyn_valid, &cmds);
+            D->B.vmask = vk_pipeline_set_dynamic_delta(ex->cb, sp, D->B.dyn_valid, &cmds, &vb);
             D->B.dyn_valid = 1;
         } else {
             D->B.vmask = vk_pipeline_set_dynamic(ex->cb, sp);
+            vb = vk_pipeline_volume_bias(sp);
             D->B.dyn_valid = 0;   // the delta's record is stale from here on
         }
         __atomic_fetch_add(&DD.calls, 1, __ATOMIC_RELAXED), __atomic_fetch_add(&DD.cmds, cmds, __ATOMIC_RELAXED);
         if (!cmds) __atomic_fetch_add(&DD.empty, 1, __ATOMIC_RELAXED);
         ex->recorded += cmds != 0;
         // The volume bias follows the state alone, so it is decided here, once per state change, and a draw with the
-        // state recorded last keeps it. A new command buffer or a pipeline bind clears st_valid and comes here.
-        int vb = vk_pipeline_volume_bias(sp);
+        // state recorded last keeps it. A new command buffer clears st_valid and comes here.
         if (vb != ex->volume_bias) ex->dirty |= VK_EXEC_DIRTY_DEPTH_BIAS, ex->volume_bias = (int8_t)vb;
         MX_CPY(&D->B.st, sp, sizeof *sp), D->B.st_valid = 1;
     }
@@ -3919,12 +3990,20 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     return 1;
 }
 
+// Binds an index buffer unless this command buffer already has the same buffer, offset and type bound.
+static void bind_index_buffer(VkExec *ex, VkBuffer b, VkDeviceSize off, VkIndexType type) {
+    VkExecDraw *D = ex->draw;
+    if (D->B.ib_valid && D->B.ib_buf == b && D->B.ib_off == off && D->B.ib_type == type) return;
+    vkCmdBindIndexBuffer(ex->cb, b, off, type);
+    ex->recorded++;
+    D->B.ib_buf = b, D->B.ib_off = off, D->B.ib_type = type, D->B.ib_valid = 1;
+}
+
 static void bind_index(VkExec *ex, const void *data, uint64_t bytes, VkIndexType type) {
     VkBuffer b;
     VkDeviceSize o;
     MX_CPY(scratch(ex, bytes, &b, &o), data, bytes);
-    vkCmdBindIndexBuffer(ex->cb, b, o, type);
-    ex->recorded++;
+    bind_index_buffer(ex, b, o, type);
 }
 
 static void op_draw(VkExec *ex, const p_draw *d) {
@@ -3960,9 +4039,9 @@ static void op_draw(VkExec *ex, const p_draw *d) {
 
 // Primitive restart of an indexed draw. NVN restarts strips wherever an index equals the SetPrimitiveRestart value;
 // Vulkan restarts only at the all-ones value of the bound index type, and only strips and fans without
-// primitiveTopologyListRestart. Byte indices are widened to 16 bits, so their restart value becomes 0xffff
-// (op_draw_idx). Without restart the 0xffff entries of TOTK's terrain and cliff strips fetch vertex 65535 + base and
-// the triangles around them drop out.
+// primitiveTopologyListRestart. Byte indices whose device has no native uint8 index type are widened to 16 bits, so
+// their restart value becomes 0xffff (op_draw_idx); with native uint8 the restart value is 0xff. Without restart the
+// 0xffff entries of TOTK's terrain and cliff strips fetch vertex 65535 + base and the triangles around them drop out.
 static int restart_for(const VkExec *ex, int prim, int itype) {
     if (!ex->prim_restart.enable) return 0;
     switch (vk_pipeline_topology(prim)) {
@@ -3988,7 +4067,7 @@ static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
     uint64_t bytes = (uint64_t)d->count * isize[d->itype];
     VkMemSpan sp;
     if (!vk_mem_resolve(d->ibuf, bytes, &sp)) return warn_once(W_INDEX, "index buffer %#llx is not backed: draws with it are skipped", (unsigned long long)d->ibuf);
-    if (d->itype == NVN_INDEX_TYPE_UNSIGNED_BYTE) {   // no uint8 index type here: widen (host-readable backing only)
+    if (d->itype == NVN_INDEX_TYPE_UNSIGNED_BYTE && !vk_ctx()->has_index_uint8) {   // no native uint8 index type: widen (host-readable backing only)
         if (sp.alloc) return warn_once(W_INDEX, "byte indices in device-local memory: draw skipped");
         vk_mem_count(sp.cls, VK_MUSE_CPU_READ, bytes);
         vk_mem_count(VK_MCLS_SCRATCH, VK_MUSE_IB, 2 * bytes);
@@ -4004,8 +4083,10 @@ static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
         return warn_once(W_INDEX, "index buffer %#llx is not aligned to its index size: draw skipped", (unsigned long long)d->ibuf);
     } else {
         VK_MEM_USE(sp);
-        vkCmdBindIndexBuffer(ex->cb, sp.buffer, sp.offset, d->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
-        ex->recorded++;
+        VkIndexType vt = d->itype == NVN_INDEX_TYPE_UNSIGNED_BYTE   ? VK_INDEX_TYPE_UINT8_KHR
+                         : d->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? VK_INDEX_TYPE_UINT16
+                                                                     : VK_INDEX_TYPE_UINT32;
+        bind_index_buffer(ex, sp.buffer, sp.offset, vt);
         vk_mem_count(sp.cls, VK_MUSE_IB, bytes);
         VK_MEM_BOUND(sp);
     }
@@ -4031,9 +4112,9 @@ static void op_draw_idx_ind(VkExec *ex, const p_draw_idx_ind *d) {
     ex->fr.draws++;
     VK_MEM_USE(ip);
     VK_MEM_USE(ib);
-    vkCmdBindIndexBuffer(ex->cb, ib.buffer, ib.offset, d->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
+    bind_index_buffer(ex, ib.buffer, ib.offset, d->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
     vkCmdDrawIndexedIndirect(ex->cb, ip.buffer, ip.offset, 1, sizeof(VkDrawIndexedIndirectCommand));
-    ex->recorded += 2;
+    ex->recorded++;
     vk_mem_count(ip.cls, VK_MUSE_IND, sizeof(VkDrawIndexedIndirectCommand));
     VK_MEM_BOUND(ip);
     VK_MEM_BOUND(ib);
@@ -4044,7 +4125,7 @@ static void op_draw_idx_ind(VkExec *ex, const p_draw_idx_ind *d) {
 static void op_dispatch(VkExec *ex, const p_dispatch *d) {
     VkExecDraw *D = ex->draw;
     if (d->x <= 0 || d->y <= 0 || d->z <= 0) return;
-    if (!ex->prog) return warn_once(W_PROGRAM, "a dispatch without a bound program is skipped");
+    if (!resolve_prog(ex)) return warn_once(W_PROGRAM, "a dispatch without a bound program is skipped");
     cb_res(ex);
     dummies_init();
     int present;
@@ -4067,7 +4148,7 @@ static void op_dispatch(VkExec *ex, const p_dispatch *d) {
 // so they are copied there on the GPU, into a c0 range no other dispatch uses, before the dispatch.
 static void op_dispatch_ind(VkExec *ex, const p_dispatch_ind *d) {
     VkExecDraw *D = ex->draw;
-    if (!ex->prog) return warn_once(W_PROGRAM, "a dispatch without a bound program is skipped");
+    if (!resolve_prog(ex)) return warn_once(W_PROGRAM, "a dispatch without a bound program is skipped");
     VkMemSpan ip;
     if (!vk_mem_resolve(d->ind, sizeof(VkDispatchIndirectCommand), &ip) || ip.offset % 4)
         return warn_once(W_INDIRECT, "indirect dispatch arguments at %#llx are not backed or not aligned: skipped", (unsigned long long)d->ind);
@@ -4449,13 +4530,22 @@ static const prog_t *combo_get(const prog_t *const part[6], const uint64_t seria
     return &c->prog;
 }
 
-static void bind_program(VkExec *ex, const prog_t *p, int stages) {
+static int bind_program(VkExec *ex, const prog_t *p, int stages) {
+    int changed = 0;
     for (int s = 0; s < 6; s++) {
         if (!(stages >> s & 1)) continue;
         int has = p && prog_stage_index(p, s) >= 0;
-        ex->stage_prog[s] = has ? p : NULL;
-        ex->stage_serial[s] = has ? p->serial : 0;
+        const prog_t *np = has ? p : NULL;
+        uint64_t ns = has ? p->serial : 0;
+        if (ex->stage_prog[s] != np || ex->stage_serial[s] != ns) changed = 1;
+        ex->stage_prog[s] = np;
+        ex->stage_serial[s] = ns;
     }
+    return changed;
+}
+
+static const prog_t *resolve_prog(VkExec *ex) {
+    if (ex->prog_res == ex->prog_gen && ex->prog_res) return ex->prog;
     const prog_t *one = NULL;
     int distinct = 0;
     for (int s = 0; s < 6; s++)
@@ -4463,6 +4553,8 @@ static void bind_program(VkExec *ex, const prog_t *p, int stages) {
     int same = distinct <= 1;   // one program serves every bound stage, with the serial it was bound with
     for (int s = 0; s < 6 && same; s++) same = !ex->stage_prog[s] || ex->stage_serial[s] == one->serial;
     ex->prog = same ? one : combo_get(ex->stage_prog, ex->stage_serial);
+    ex->prog_res = ex->prog_gen;
+    return ex->prog;
 }
 
 // The bind ops: writes into ex alone, so the state scan (vk_exec.c) applies them too. 1 when the op wrote ex->prog,
@@ -4473,9 +4565,10 @@ int vk_exec_bind(VkExec *ex, uint32_t op, const void *payload) {
     switch (op) {
     case OP_BIND_PROGRAM: {
         const p_bind_program *b = payload;
-        const prog_t *was = ex->prog;
-        bind_program(ex, b->prog, b->stages);
-        if (ex->prog != was || ex->prog_stages != b->stages) ex->dirt.prog = 1;
+        int32_t old_stages = ex->prog_stages;
+        int changed = bind_program(ex, b->prog, b->stages);
+        if (changed) ex->prog_gen++;
+        if (changed || old_stages != b->stages) ex->dirt.prog = 1;
         ex->prog_stages = b->stages;
         gen = 1;
         break;
@@ -4540,9 +4633,11 @@ int vk_exec_bind(VkExec *ex, uint32_t op, const void *payload) {
     case OP_BIND_TEX: {
         const p_bind_handles *b = payload;
         uint32_t chg = bind_handles(b->stage >= 0 && b->stage < 6 ? ex->tex[b->stage] : NULL, 128, b);
-        if (chg) dirty_slots(ex->dirt.tex[b->stage], b->first, chg);
-        ex->tex_serial++;
-        if (b->stage == NVN_STAGE_FS) ex->ftex_serial++;
+        if (chg) {
+            dirty_slots(ex->dirt.tex[b->stage], b->first, chg);
+            ex->tex_serial++;
+            if (b->stage == NVN_STAGE_FS) ex->ftex_serial++;
+        }
         gen = 1;
         break;
     }

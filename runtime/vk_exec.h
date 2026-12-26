@@ -32,9 +32,11 @@ enum {
     VK_EXEC_DIRTY_SCISSOR = 1 << 1,
     VK_EXEC_DIRTY_DEPTH_BIAS = 1 << 2,   // polygon offset
     VK_EXEC_DIRTY_BLEND_CONST = 1 << 3,
-    VK_EXEC_DIRTY_STENCIL = 1 << 4,      // compare and write masks, references
-    VK_EXEC_DIRTY_DEPTH_BOUNDS = 1 << 5,  // depth bounds test enable and range
-    VK_EXEC_DIRTY_ALL = (1 << 6) - 1,
+    VK_EXEC_DIRTY_STENCIL_CMP = 1 << 4,   // compare masks
+    VK_EXEC_DIRTY_STENCIL_WRITE = 1 << 5, // write masks
+    VK_EXEC_DIRTY_STENCIL_REF = 1 << 6,   // references
+    VK_EXEC_DIRTY_DEPTH_BOUNDS = 1 << 7,  // depth bounds test enable and range
+    VK_EXEC_DIRTY_ALL = (1 << 8) - 1,
 };
 
 // One render target of OP_SET_RT, resolved to its vk_texture.c image for the current command buffer.
@@ -128,6 +130,8 @@ typedef struct VkExec {
     // stage that has one, or a program made of their stages (the game's UE4 binds one program per stage).
     const prog_t *prog;
     int32_t prog_stages;                 // the mask of the last bind
+    uint32_t prog_gen, prog_res;         // binds bump prog_gen when a stage program changes; prog_res: prog_gen
+                                         // ex->prog was resolved at
     const prog_t *stage_prog[6];
     uint64_t stage_serial[6];
     NVNbufferRange vbuf[16];             // OP_BIND_VBUF
@@ -238,7 +242,7 @@ int vk_exec_replay_workers(void);
 // vk_exec_draw.c, for the state scan of a chunked replay: the storage ranges the shaders of a draw (dispatch 0) or a
 // dispatch at state s write, as {address, size} into out; their count, or -1 when there are more than max or a stage's
 // shader is not known yet (no context has translated it). Reads uniform blocks through s->upd like a chunk.
-int vk_exec_draw_writes(const VkExec *s, int dispatch, uint64_t (*out)[2], int max);
+int vk_exec_draw_writes(VkExec *s, int dispatch, uint64_t (*out)[2], int max);
 VkBuffer vk_exec_inline_buffer(VkDeviceSize size);
 // vk_exec.c: the stand-in a 3D BC render target is drawn through goes with its image (vk_exec_image_gone).
 void vk_exec_bc_gone(VkImage image);
