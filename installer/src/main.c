@@ -199,7 +199,7 @@ static void ask_dlss(void) {
           "Download", "Read the license", "Cancel", 0, 2);
 }
 
-// Safe display: a 1280x720 window at 30 FPS with the plainest graphics, for when the game shows nothing. Turning it
+// Safe display: a 1280x720 window at 60 FPS with the plainest graphics, for when the game shows nothing. Turning it
 // on keeps the values it replaces in profile/safe-display.ini; turning it off puts back each of those whose setting
 // still has its safe value, so a setting changed in the meantime keeps its new value. It is on while that file is
 // there. Other profile lines, bindings and comments stay (runtime/settings_ini.h ini_edit).
@@ -842,8 +842,8 @@ static void launcher_rows(SDL_FRect area, const Status *st, int locked, char *he
     struct { const char *title, *desc; int icon; SDL_Color tint; } rows[] = {
         {"NVIDIA DLSS (experimental)", dlss_state, ICON_DOWNLOAD, C_LEAF},
         {"Safe display", safe_display_on()
-                             ? "On: a 1280 x 720 window at 30 FPS with VSync and plain graphics. Off puts your own display settings back."
-                             : "A 1280 x 720 window at 30 FPS with VSync and plain graphics, for when the game shows nothing.",
+                             ? "On: a 1280 x 720 window at 60 FPS with VSync and plain graphics. Off puts your own display settings back."
+                             : "A 1280 x 720 window at 60 FPS with VSync and plain graphics, for when the game shows nothing.",
          ICON_CHECK, C_BLUE},
         {"Reset all settings", "Every PC setting back to its default, key bindings included. Your saves are kept.",
          ICON_REFRESH, C_RED},
@@ -873,7 +873,7 @@ static void launcher_rows(SDL_FRect area, const Status *st, int locked, char *he
             text_right(bx - 90, by + 21, 16, on ? C_LEAF : C_FAINT, on ? "On" : "Off");
             if (toggle((SDL_FRect){bx - 76, by + 3, 76, 36}, on, !locked)) {
                 if (!set_safe_display(!on)) toast(1, "Could not write profile/settings.ini.");
-                else if (!on) toast(0, "Safe display is on: a 720p window at 30 FPS the next time you play.");
+                else if (!on) toast(0, "Safe display is on: a 720p window at 60 FPS the next time you play.");
                 else toast(0, "Safe display is off: your own display settings are back.");
                 prefs_load();
             }

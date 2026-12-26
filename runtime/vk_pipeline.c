@@ -155,20 +155,32 @@ static uint64_t key_hash(const void *k, size_t n) { return nvn_hm_hash(k, (uint3
 
 // The cache file lives next to yoshi_game.exe, so every build dir (the main build and each private fork) has its own:
 // forks that shared build\v121's cache broke each other's runs (2026-10-22).
-static void cache_path_init(void) {
+static void cache_path_of(char *out, size_t cap) {
     const char *cfg_path = cfg_get("CRAFTED_PIPELINE_CACHE");
-    if (cfg_path && *cfg_path && strlen(cfg_path) < sizeof P.cache_path) {
-        strcpy(P.cache_path, cfg_path);
+    if (cfg_path && *cfg_path && strlen(cfg_path) < cap) {
+        snprintf(out, cap, "%s", cfg_path);
         return;
     }
-    P.cache_path[0] = 0;
+    out[0] = 0;
     char exe[PLAT_PATH_MAX * 2];
-    int n = plat_exe_path(exe, sizeof exe);
-    if (!n || n >= sizeof exe) return;
+    int len = plat_exe_path(exe, sizeof exe);
+    if (!len || len >= (int)sizeof exe) return;
     char *cut = plat_last_sep(exe);
     if (!cut) return;
     *cut = 0;
-    snprintf(P.cache_path, sizeof P.cache_path, "%s/pipeline-cache.bin", exe);
+    snprintf(out, cap, "%s/pipeline-cache.bin", exe);
+}
+
+static void cache_path_init(void) { cache_path_of(P.cache_path, sizeof P.cache_path); }
+
+// Deletes pipeline-cache.bin (gfx_shader.c calls this when the translator identity changed, before cache_load):
+// pipeline-keys.bin in the same directory is kept.
+void vk_pipeline_cache_drop(void) {
+    char path[PLAT_PATH_MAX * 2];
+    cache_path_of(path, sizeof path);
+    if (!path[0] || !plat_file_exists(path)) return;
+    plat_file_delete(path);
+    rt_log("vk_pipeline: removed obsolete %s", path);
 }
 
 // Cache data whose header names another device or driver is dropped before Vulkan sees it.

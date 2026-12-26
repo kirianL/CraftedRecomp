@@ -280,6 +280,71 @@ static void xlate_identity(void) {
 // The repository root is the nearest parent of yoshi_game.exe that holds build/xlate/CraftedRecomp_xlate.exe. The shader cache lives
 // next to yoshi_game.exe, so every build dir has its own (as the pipeline cache, vk_pipeline.c cache_path_init).
 static void use_preload_start(void);
+static void key_hex(const uint8_t key[32], char out[65]);
+
+// Effective translator identity of the cache on disk (cache_dir/.xlate-id): when it differs, derived artefacts from
+// the previous translator or reduced mode are dropped before pack_open/use_preload_start can read stale masks.
+// Stored inputs (in/*.in) and pipeline-keys.bin stay; the new translator translates the inputs again.
+extern void vk_pipeline_cache_drop(void);
+
+typedef struct { const char *suffix; int removed; } CacheSweep;
+
+static int cache_sweep_cb(const char *name, void *ctx) {
+    CacheSweep *st = ctx;
+    size_t nl = strlen(name), sl = strlen(st->suffix);
+    if (nl < sl) return 1;
+    for (size_t i = 0; i < sl; i++) {
+        unsigned char a = (unsigned char)name[nl - sl + i], b = (unsigned char)st->suffix[i];
+        if (a >= 'A' && a <= 'Z') a = (unsigned char)(a | 32);
+        if (a != b) return 1;
+    }
+    char p[PATH_CAP * 2 + 32];
+    int len = snprintf(p, sizeof p, "%s/%s", cache_dir, name);
+    if (len < 0 || len >= (int)sizeof p || !plat_file_exists(p)) return 1;
+    plat_file_delete(p);
+    st->removed++;
+    return 1;
+}
+
+static int cache_sweep_ext(const char *ext) {
+    CacheSweep st = {ext, 0};
+    plat_file_list(cache_dir, ext, cache_sweep_cb, &st);
+    return st.removed;
+}
+
+static int cache_marker_matches(const char *text) {
+    char want[65];
+    key_hex(xlate_id, want);
+    int n = 0;
+    for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
+        if (isspace(*p)) continue;
+        if (n >= 64 || tolower(*p) != (unsigned char)want[n]) return 0;
+        n++;
+    }
+    return n == 64;
+}
+
+static void cache_identity_check(void) {
+    char marker[PATH_CAP + 32];
+    snprintf(marker, sizeof marker, "%s/.xlate-id", cache_dir);
+    uint64_t size = 0;
+    char *text = (char *)read_file(marker, &size);
+    int same = text && cache_marker_matches(text);
+    free(text);
+    if (same) return;
+    int removed = cache_sweep_ext(".spv") + cache_sweep_ext(".res.json") + cache_sweep_ext(".use");
+    char pack[PATH_CAP + 32];
+    snprintf(pack, sizeof pack, "%s/shader-cache.pack", cache_dir);
+    if (plat_file_exists(pack)) plat_file_delete(pack);
+    vk_pipeline_cache_drop();
+    rt_log("gfx_shader: translator cache changed; removed %d obsolete shader cache files, shader-cache.pack and "
+           "pipeline-cache.bin (kept in/*.in and pipeline-keys.bin)", removed);
+    mkdir_p(cache_dir);
+    char line[65];
+    key_hex(xlate_id, line);
+    line[64] = '\n';
+    if (!plat_file_write_atomic_fast(marker, line, sizeof line)) rt_log("gfx_shader: cannot write %s", marker);
+}
 
 static void init_paths(void *param) {
     (void)param;
@@ -324,7 +389,10 @@ static void init_paths(void *param) {
         rt_sha256(buf, sizeof buf, xlate_id);
         rt_log("gfx_shader: reduced precision enabled (CRAFTED_SHADER_REDUCED=1): own shader cache keys");
     }
-    if (cache_dir[0]) pack_open();
+    if (cache_dir[0]) {
+        cache_identity_check();
+        pack_open();
+    }
     use_preload_start();
     return;
 }

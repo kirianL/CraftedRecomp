@@ -12,6 +12,12 @@ only when it, a header it includes or its flags change.
 --game selects the game profile (tools/game_profile.py: yoshi; default: the game in the generated
 layout.json, else yoshi). It becomes -DCRAFTED_GAME_<NAME>=1 for runtime/game_profile.h.
 
+--lto defaults to thin: runtime/ C and C++ files get -flto=thin and the link runs ThinLTO with 4 jobs; generated
+code is never built with LTO. --lto off disables it. Release builds omit debug info; --debug-info adds -g to
+runtime/ C and C++ files. --arch sets -march for generated and runtime code and defines RT_CPU_LEVEL for the
+runtime's CPU feature check: x86-64-v3 (default), x86-64-v2, x86-64, native (host features detected with clang) or
+any other clang -march value. A layout.json with fpnative: true adds -DRT_FPNATIVE=1 to the runtime C flags.
+
 build/<version>/modules.c carries the module layout, the linked function tables (runtime/dispatch.h), the expected
 SHA-256 of each ExeFS file (tools/data/exefs_hashes.json) and the default ExeFS and RomFS paths, which yoshi_game.exe
 uses unless its own command line names others.
@@ -76,11 +82,11 @@ BUNDLED_LICENSES = [] if WIN else [
 # Flags for generated code as TotK Recomp builds it (LAS Recomp's GENFLAGS plus -march for the FP/SIMD lowering).
 GEN_FLAGS = ['-O1', '-fno-strict-aliasing', '-Wno-return-type', '-Wno-unused-label', '-fvisibility=hidden',
              '-march=x86-64-v3']
-RT_FLAGS = ['-O2', '-g', '-Wall', '-Wno-unused-function', '-fno-strict-aliasing', '-march=x86-64-v3', '-std=gnu11']
+RT_FLAGS = ['-O2', '-Wall', '-Wno-unused-function', '-fno-strict-aliasing', '-march=x86-64-v3', '-std=gnu11']
 if WIN:
     RT_FLAGS.append('-D_WIN32_WINNT=0x0A00')   # Windows 10 APIs (CPU sets, stack limits); llvm-mingw defaults lower
 LINK_FLAGS = ['-fuse-ld=lld'] + (['-Wl,--stack,8388608'] if WIN else ['-pthread'])
-CXX_FLAGS = ['-O2', '-g', '-march=x86-64-v3', '-std=c++17', '-Wno-nullability-completeness']   # vk_vma.cpp, vk_fsr3.cpp, the FidelityFX SDK
+CXX_FLAGS = ['-O2', '-march=x86-64-v3', '-std=c++17', '-Wno-nullability-completeness']   # vk_vma.cpp, vk_fsr3.cpp, the FidelityFX SDK
 if WIN:
     RT_FLAGS += ['-idirafter', str(CLANG64 / 'include'), '-idirafter', str(CLANG64 / 'include' / 'vma')]
     CXX_FLAGS += ['-idirafter', str(CLANG64 / 'include'), '-idirafter', str(CLANG64 / 'include' / 'vma')]
@@ -152,10 +158,11 @@ def newest_generated():
 
 
 def read_layout(gen):
-    """(modules, game): [(name, base, size)] and the game profile recorded by recomp/gen.py (or None)."""
+    """(modules, game, fpnative): [(name, base, size)], the game profile recorded by recomp/gen.py (or None) and
+    whether layout.json says the generated code uses RT_FPNATIVE."""
     data = json.loads((gen / 'layout.json').read_text())
     mods = [(m['name'], int(m['base'], 16), int(m['size'], 16)) for m in data['modules']]
-    return mods, data.get('game')
+    return mods, data.get('game'), bool(data.get('fpnative', False))
 
 
 def stub_layout(out):
@@ -343,6 +350,19 @@ def free_ram():
     return os.sysconf('SC_AVPHYS_PAGES') * os.sysconf('SC_PAGE_SIZE')
 
 
+def host_cpu_level(cc, march):
+    """RT_CPU_LEVEL for -march=<march>: the features clang enables for that target, read from its predefined macros."""
+    r = subprocess.run([cc, f'-march={march}', '-dM', '-E', '-x', 'c', '-'], input='', capture_output=True, text=True)
+    if r.returncode:
+        sys.exit(f'{cc} -march={march} failed while detecting CPU features: {r.stderr.strip()}')
+    macros = {line.split()[1] for line in r.stdout.splitlines() if line.startswith('#define ')}
+    if {'__AVX2__', '__FMA__', '__BMI2__'} <= macros:
+        return 3
+    if {'__SSE4_2__', '__POPCNT__'} <= macros:
+        return 2
+    return 1
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('--gen', type=Path, help='generated C directory (default: the newest generated/<title>-v<version>)')
@@ -356,25 +376,44 @@ def main():
     ap.add_argument('--keep-going', action='store_true', help='build what does not depend on a failed step')
     ap.add_argument('--no-bundle', action='store_true',
                     help='Linux: do not copy SDL3, libvpx and Opus beside the binary (it then uses the system\'s)')
-    ap.add_argument('--arch', default='x86-64-v3', help='target -march value (default: x86-64-v3; e.g. x86-64-v2, native)')
-    ap.add_argument('--lto', choices=['off', 'thin'], default='off', help='link-time optimization (default: off)')
+    ap.add_argument('--arch', default='x86-64-v3',
+                    help='target -march value and RT_CPU_LEVEL (default: x86-64-v3 -> 3; x86-64-v2 -> 2; x86-64 -> 1; '
+                         'native or any other clang -march: features detected with clang)')
+    ap.add_argument('--debug-info', action='store_true',
+                    help='add -g to runtime/ C and C++ flags (release builds omit debug info)')
+    ap.add_argument('--lto', choices=['off', 'thin'], default='thin',
+                    help='runtime/ ThinLTO: thin adds -flto=thin to runtime/ only and links with 4 ThinLTO jobs; '
+                         'off disables it (default: thin)')
     ap.add_argument('--pgo-gen', nargs='?', const='', default=None, metavar='DIR',
                     help='build with -fprofile-instr-generate[=DIR] for PGO collection')
     ap.add_argument('--pgo-use', metavar='PROFDATA', help='build with -fprofile-instr-use=PROFDATA')
     ap.add_argument('--target',help='ninja target to build instead of the default (generated, runtime)')
     args = ap.parse_args()
 
-    # Apply requested architecture, ThinLTO and PGO flags cleanly
+    # Apply requested architecture, CPU level, ThinLTO, debug info and PGO flags cleanly
+    march = args.arch
+    if march == 'x86-64-v3':
+        cpu_level = 3
+    elif march == 'x86-64-v2':
+        cpu_level = 2
+    elif march == 'x86-64':
+        cpu_level = 1
+    else:
+        cpu_level = host_cpu_level(tool('clang'), march)
     for lst in (GEN_FLAGS, RT_FLAGS, CXX_FLAGS):
         for i, fl in enumerate(lst):
             if fl.startswith('-march='):
-                lst[i] = f'-march={args.arch}'
+                lst[i] = f'-march={march}'
                 break
+    RT_FLAGS[:] = [fl for fl in RT_FLAGS if not fl.startswith('-DRT_CPU_LEVEL=')]
+    RT_FLAGS.append(f'-DRT_CPU_LEVEL={cpu_level}')
     if args.lto == 'thin':
-        GEN_FLAGS.append('-flto=thin')
         RT_FLAGS.append('-flto=thin')
         CXX_FLAGS.append('-flto=thin')
-        LINK_FLAGS.extend(['-flto=thin', '-Wl,--thinlto-jobs=all'])
+        LINK_FLAGS.extend(['-flto=thin', '-Wl,--thinlto-jobs=4'])
+    if args.debug_info:
+        RT_FLAGS.append('-g')
+        CXX_FLAGS.append('-g')
     if args.pgo_gen is not None:
         pf = f'-fprofile-instr-generate={args.pgo_gen}' if args.pgo_gen else '-fprofile-instr-generate'
         GEN_FLAGS.append(pf)
@@ -392,7 +431,9 @@ def main():
 
     game = game_profile.GAME
     gen = args.gen.resolve() if args.gen else (None if args.runtime_only else newest_generated())
-    layout, gen_game = read_layout(gen) if gen is not None else ([], None)
+    layout, gen_game, fpnative = read_layout(gen) if gen is not None else ([], None, False)
+    if fpnative:
+        RT_FLAGS.append('-DRT_FPNATIVE=1')
     if gen_game and gen_game != game:
         sys.exit(f'{gen}/layout.json was generated for {gen_game}, expected {game}')
     if gen is None:

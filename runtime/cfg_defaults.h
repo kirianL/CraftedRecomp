@@ -28,7 +28,8 @@ static const struct { const char *name, *def; } cfg_defaults[] = {
     {"CRAFTED_AUDIO", "1"},             // audio_sdl.c: 0 plays no sound in a windowed run (no device opened)
     // Window and present (gfx_present.c, gfx_window_sdl.c)
     // CRAFTED_WINDOW_MODE has no default here: unset, gfx_cfg_window_mode falls back to the older CRAFTED_FULLSCREEN.
-    {"CRAFTED_FULLSCREEN", "0"}, {"CRAFTED_WINDOW_SIZE", "1920x1080"}, {"CRAFTED_VK_PRESENT", "mailbox"},
+    // 1280x720 fits above the taskbar on 1080p laptop screens; the player can pick a larger window or borderless.
+    {"CRAFTED_FULLSCREEN", "0"}, {"CRAFTED_WINDOW_SIZE", "1280x720"}, {"CRAFTED_VK_PRESENT", "mailbox"},
     {"CRAFTED_ASPECT", "fit"},
     {"CRAFTED_FPS_LIMIT", "60"},        // frame_rate.c: 60 is Yoshi's native gameplay rate
     {"CRAFTED_FPS_OVERLAY", "0"},       // fps_overlay.c: the frame rate in the window's top left corner

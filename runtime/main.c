@@ -452,7 +452,8 @@ static void check_setjmp(void) {
     printf("setjmp: longjmp back into a lifted frame: %s\n", failures > before ? "FAIL" : "ok");
 }
 
-// The instruction set build_game.py --cpu compiled for: v3 (AVX2/FMA/BMI2, the default) or v2 (SSE4.2/POPCNT).
+// The instruction set build_game.py --arch compiled the runtime for: v3 (AVX2/FMA/BMI2, the default), v2
+// (SSE4.2/POPCNT) or 1, baseline x86-64 (SSE2 only).
 #ifndef RT_CPU_LEVEL
 #define RT_CPU_LEVEL 3
 #endif
@@ -463,10 +464,14 @@ static void check_cpu(void) {
     int ok = __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") && __builtin_cpu_supports("bmi2");
     printf("cpu: x86-64-v3 (AVX2, FMA, BMI2) %s\n", ok ? "present" : "MISSING");
     CHECK(ok, "the lifted code is built for x86-64-v3");
-#else
+#elif RT_CPU_LEVEL >= 2
     int ok = __builtin_cpu_supports("sse4.2") && __builtin_cpu_supports("popcnt");
     printf("cpu: x86-64-v2 (SSE4.2, POPCNT) %s\n", ok ? "present" : "MISSING");
     CHECK(ok, "the lifted code is built for x86-64-v2");
+#else
+    int ok = __builtin_cpu_supports("sse2");
+    printf("cpu: x86-64 baseline (SSE2) %s\n", ok ? "present" : "MISSING");
+    CHECK(ok, "the lifted code is built for baseline x86-64");
 #endif
 }
 

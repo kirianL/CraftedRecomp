@@ -3,15 +3,19 @@
 
 Usage: gen.py [--exefs DIR] [--out DIR] [--modules main,subsdk0,sdk] [--game NAME] [--jobs N] [--limit N]
               [--chunk-fns N] [--chunk-bytes B] [--big-fn B] [--reg-locals K] [--no-callee-saved-trust]
-              [--v-locals K [--v-trust]] [--no-cache]
+              [--v-locals K [--v-trust | --no-v-trust]] [--fpnative | --no-fpnative] [--no-cache]
 
 --exefs defaults to the newest version tools/extract.py wrote under build/extract/, --out to
 generated/<title id>-v<version>/ for that version. --game selects the game profile (tools/game_profile.py:
 yoshi), which picks recomp/patches.py's patch table and the default
 modules (main,sdk). --modules overrides the modules to lift.
 
+--fpnative (default on) emits RT_FPNATIVE=1 in the chunks so standard IEEE-754 FP ops use native x86-64 instructions
+directly; --no-fpnative turns it off. --v-trust (default on) with --v-locals does not reload V8-V15 after a call
+(AAPCS64: the callee preserves their low 64 bits); --no-v-trust turns it off. Both options are part of the lift cache key.
+
 Output, under --out:
-  layout.h, layout.json        module bases (recomp/layout.py) and the game profile
+  layout.h, layout.json        module bases (recomp/layout.py), the game profile and fpnative flag
   <mod>/<mod>_NNNN.c           one `void f_<addr>(Cpu *c)` per guest function, about --chunk-bytes of C per file
   <mod>/<mod>_table.c          sorted <mod>_fn_addrs[] / <mod>_fn_ptrs[] / <mod>_fn_count for rt_dispatch
   <mod>/manifest.json          chunk list, function count, statistics and timings
@@ -854,14 +858,15 @@ def main():
     ap.add_argument('--v-locals', type=int, default=vlocals.LOCALS,
                     help='V registers per function kept in C locals that clang holds in XMM registers, the most used '
                          f'ones (recomp/vlocals.py; default {vlocals.LOCALS}, 0: all in the Cpu)')
-    ap.add_argument('--v-trust', action='store_true',
+    ap.add_argument('--v-trust', action=argparse.BooleanOptionalAction, default=True,
                     help='with --v-locals: do not reload V8-V15 after a call (AAPCS64: the callee preserves their low '
-                         '64 bits)')
+                         '64 bits); default on, --no-v-trust reloads them after every call')
     ap.add_argument('--no-cache', action='store_true',
                     help=f'lift every chunk, also those whose inputs match <mod>/{CACHE_FILE} (it is written anew); '
                          'so does the environment variable CRAFTED_LIFT_CACHE=0')
-    ap.add_argument('--fpnative', action='store_true',
-                    help='emit RT_FPNATIVE=1 so standard IEEE-754 FP ops use native x86-64 instructions directly')
+    ap.add_argument('--fpnative', action=argparse.BooleanOptionalAction, default=True,
+                    help='emit RT_FPNATIVE=1 so standard IEEE-754 FP ops use native x86-64 instructions directly; '
+                         'default on, --no-fpnative turns it off')
     ap.add_argument('--game', help='ignored (single target: yoshi)')
     args = ap.parse_args()
     hostenv.ensure()

@@ -864,6 +864,29 @@ static const char *const GAME_FILES[] = {GAME_EXE,           "libSDL3.so.0",    
 static const char *const LAUNCHER_FILES[] = {LAUNCHER_EXE, "libSDL3.so.0", "README.txt", NULL};
 #endif
 
+// The instruction set to build the game for, from what this CPU can run, not from how the launcher itself was
+// compiled: AVX2, FMA and BMI2 for the x86-64-v3 target, else SSE4.2 and POPCNT for x86-64-v2, else plain x86-64.
+// The compiler's CPU model asks CPUID at run time (the same builtins as runtime/main.c check_cpu), so an older CPU
+// is never handed a -march it would fault on.
+static const char *build_arch(void) {
+#if defined(__x86_64__) || defined(_M_X64)
+#if defined(__clang__) || defined(__GNUC__)
+    __builtin_cpu_init();
+    if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") && __builtin_cpu_supports("bmi2"))
+        return "x86-64-v3";
+    if (__builtin_cpu_supports("sse4.2") && __builtin_cpu_supports("popcnt"))
+        return "x86-64-v2";
+    return "x86-64";
+#else
+    // A compiler without the CPU model builtins (MSVC): the x86-64 baseline runs everywhere.
+    return "x86-64";
+#endif
+#else
+    // Not x86-64: let the compiler pick this machine's instruction set.
+    return "native";
+#endif
+}
+
 // Builds the game from versions/<ver>/ into work/, then commits it into game/ (and, with stage, a new launcher).
 static int build_and_install(const char *ver, int first, int total, const char *launcher_stage, const char *prev) {
     Game g;
@@ -918,16 +941,19 @@ static int build_and_install(const char *ver, int first, int total, const char *
     step(i++, total, "Generating C from the game code");
     kill_point("step:generate");
     t.n = 0;
-    if (run_py(tc, "The generator", "recomp/gen.py", (const char *[]){"--exefs", exefs, "--out", gen, NULL}, PK_GEN,
+    if (run_py(tc, "The generator", "recomp/gen.py",
+               (const char *[]){"--exefs", exefs, "--out", gen, "--fpnative", "--v-trust", NULL}, PK_GEN,
                g.romfs_bytes, &t, NULL))
         return -1;
 
     step(i++, total, "Compiling the game");
     kill_point("step:compile");
+    const char *arch = build_arch();
+    ui_log("build target architecture: %s (from this CPU's features)", arch);
     t.n = 0;
     if (run_py(tc, "The compile", "tools/build_game.py",
-               (const char *[]){"--gen", gen, "--out", out, "--exefs", exefs, "--romfs", romfs, NULL}, PK_NINJA,
-               g.romfs_bytes, &t, NULL))
+               (const char *[]){"--gen", gen, "--out", out, "--exefs", exefs, "--romfs", romfs, "--arch", arch, NULL},
+               PK_NINJA, g.romfs_bytes, &t, NULL))
         return -1;
 
     step(i++, total, "Shader translator");
