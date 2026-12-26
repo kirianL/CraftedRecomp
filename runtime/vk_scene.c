@@ -403,7 +403,7 @@ int vk_scene_upscale(VkCommandBuffer cb, uint64_t fence, VkImage src, VkImageVie
         plat_mutex_unlock(&lock);
         return 0;
     }
-    if (!ensure(c, sw, sh, ow, oh, fence)) {
+    if (!ensure(c, w, h, ow, oh, fence)) {
         plat_mutex_unlock(&lock);
         return 0;
     }

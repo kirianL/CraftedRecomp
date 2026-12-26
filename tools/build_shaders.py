@@ -1,12 +1,12 @@
-"""Compile the runtime's own GLSL shaders (runtime/shaders/*.comp, *.vert, *.frag) into C headers of SPIR-V words.
+r"""Compile the runtime's own GLSL shaders (runtime/shaders/*.comp, *.vert, *.frag) into C headers of SPIR-V words.
 
 Each runtime/shaders/<name>.comp (or .vert, .frag: one name per shader) becomes runtime/<name>_spv.h, which declares `static const uint32_t <name>_spv[]`
 and records the SHA-256 of the source it came from. The headers are committed, so building yoshi_game.exe needs no shader
 compiler; tools/build_game.py refuses to build when a header no longer matches its source. Run this after editing a
-shader. Needs glslc and spirv-val from MSYS2 CLANG64 (packages mingw-w64-clang-x86_64-shaderc, -spirv-tools).
+shader. Needs glslc and spirv-val (packages mingw-w64-clang-x86_64-shaderc, -spirv-tools), found on Windows in
+CRAFTED_TOOLCHAIN\bin, C:\CraftedToolchain\bin, C:\msys64\clang64\bin, then PATH; elsewhere from PATH.
 
-Copied from TotK Recomp tools/build_shaders.py @ afae80c (MIT, Copyright (c) 2026 Valiantsin Dzerakh); the tool paths
-point at CLANG64.
+Copied from TotK Recomp tools/build_shaders.py @ afae80c (MIT, Copyright (c) 2026 Valiantsin Dzerakh).
 
     python tools/build_shaders.py [--check]
 """
@@ -14,6 +14,7 @@ point at CLANG64.
 import argparse
 import hashlib
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -24,10 +25,22 @@ import hostenv
 hostenv.ensure()   # TEMP/TMP for tempfile and glslc (tools/hostenv.py)
 
 ROOT = Path(__file__).resolve().parent.parent
-BIN = Path(r'C:\msys64\clang64\bin')   # Windows; elsewhere glslc and spirv-val come from PATH
 WIN = os.name == 'nt'
 TARGET = 'vulkan1.1'
 STAGES = {'.comp': 'compute', '.vert': 'vertex', '.frag': 'fragment'}
+WINDOWS_TOOL_DIRS = [Path(r'C:\CraftedToolchain\bin'), Path(r'C:\msys64\clang64\bin')]
+
+
+def tool(name):
+    """glslc or spirv-val: on Windows CRAFTED_TOOLCHAIN\\bin, C:\\CraftedToolchain\\bin, CLANG64, then PATH."""
+    if WIN:
+        tc = os.environ.get('CRAFTED_TOOLCHAIN')
+        for d in ([Path(tc) / 'bin'] if tc else []) + WINDOWS_TOOL_DIRS:
+            exe = d / f'{name}.exe'
+            if exe.is_file():
+                return str(exe)
+        return shutil.which(name)
+    return name
 
 
 def source_hash(src):
@@ -68,9 +81,9 @@ def stale(runtime):
 def compile_one(src):
     with tempfile.TemporaryDirectory() as tmp:
         spv = Path(tmp) / 'out.spv'
-        subprocess.run([str(BIN / 'glslc.exe') if WIN else 'glslc', '-O', f'--target-env={TARGET}', f'-fshader-stage={STAGES[src.suffix]}',
+        subprocess.run([tool('glslc'), '-O', f'--target-env={TARGET}', f'-fshader-stage={STAGES[src.suffix]}',
                         '-o', str(spv), str(src)], check=True)
-        subprocess.run([str(BIN / 'spirv-val.exe') if WIN else 'spirv-val', f'--target-env', TARGET, str(spv)], check=True)
+        subprocess.run([tool('spirv-val'), '--target-env', TARGET, str(spv)], check=True)
         data = spv.read_bytes()
     words = [int.from_bytes(data[i:i + 4], 'little') for i in range(0, len(data), 4)]
     header_path(src).write_text(header_of(src, words), encoding='utf-8', newline='\n')

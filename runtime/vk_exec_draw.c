@@ -3435,14 +3435,35 @@ static int upscale_draw(VkExec *ex, const GfxShader *fs, int32_t count) {
     int fsr3 = vk_scene_on();
     // Not larger: the game's sample is a copy (FSR 3.1 still runs there: it anti-aliases at the same size)
     if (out[2] < rect[2] || out[3] < rect[3] || (!fsr3 && out[2] <= rect[2] && out[3] <= rect[3])) return 0;
+    // Within 1.5% of 1:1 EASU is left out; with sharpness 0 nothing runs and the game's own draw stays
+    int near_1to1 = !fsr3 && out[2] <= rect[2] * 1.015f && out[3] <= rect[3] * 1.015f;
+    if (near_1to1 && cfg_int("CRAFTED_FSR_SHARPNESS") <= 0) return 0;
     vk_exec_pass_end(ex);
-    if (fsr3 ? !vk_scene_upscale(ex->cb, ex->fence, src, view, src_format, sw, sh, rect, ex->color[0].image, out)
-             : !vk_fsr_upscale(ex->cb, ex->fence, src, view, sw, sh, rect, ex->color[0].image, out)) {
+    int ok;
+    if (fsr3) {
+        ok = vk_scene_upscale(ex->cb, ex->fence, src, view, src_format, sw, sh, rect, ex->color[0].image, out);
+    } else {
+        const VkTexImage *dimg = ex->color[0].img;
+        VkFormat dst_fmt = ex->color[0].format;
+        VkImageUsageFlags dst_usage = dimg ? dimg->usage : 0;
+        VkImageView dst_view = VK_NULL_HANDLE;
+        if (dimg && (dst_usage & VK_IMAGE_USAGE_STORAGE_BIT) && dst_fmt == VK_FORMAT_R8G8B8A8_UNORM &&
+            ex->color[0].layers == 1 && !ex->color[0].is3d && !ex->color[0].blocks)
+            dst_view = vk_exec_target_view(dimg, dst_fmt, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT,
+                                           ex->color[0].level, ex->color[0].base_layer, 1, 0);
+        ok = vk_fsr_upscale(ex->cb, ex->fence, src, view, sw, sh, rect, ex->color[0].image, dst_view, dst_fmt,
+                            dst_usage, out, near_1to1);
+    }
+    if (!ok) {
         ex->dirty |= VK_EXEC_DIRTY_VIEWPORT | VK_EXEC_DIRTY_SCISSOR;   // the game's draw goes on in a new pass
         vk_exec_pass_begin(ex);
         return 0;
     }
-    vk_exec_draw_new_cb(ex);   // its compute pipeline and push descriptors replaced the replay's
+    if (fsr3) {
+        vk_exec_draw_new_cb(ex);   // its compute pipeline and push descriptors replaced the replay's
+    } else if (ex->draw) {
+        ex->draw->B.pipe[1] = VK_NULL_HANDLE;   // only the compute pipeline binding changed
+    }
     ex->recorded += 8;
     return 1;
 }

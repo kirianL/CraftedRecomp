@@ -240,7 +240,7 @@ extern "C" int fsr3_dispatch(VkCommandBuffer cb, const Fsr3Frame *f) {
     dd.commandList = ffxGetCommandListVK(cb);
     dd.color = res(f->color, f->color_format, f->cw, f->ch, false, L"FSR3_Color");
     dd.depth = res(f->depth, f->depth_format, f->dw, f->dh, false, L"FSR3_Depth");
-    dd.motionVectors = res(f->mv, VK_FORMAT_R16G16_SFLOAT, f->cw, f->ch, false, L"FSR3_MotionVectors");
+    dd.motionVectors = res(f->mv, VK_FORMAT_R16G16_SFLOAT, f->w, f->h, false, L"FSR3_MotionVectors");
     dd.output = res(f->out, VK_FORMAT_R16G16B16A16_SFLOAT, f->ow, f->oh, true, L"FSR3_Output");
     dd.dilatedDepth = F.iface.fpGetResource(&F.iface, F.shared[0]);
     dd.dilatedMotionVectors = F.iface.fpGetResource(&F.iface, F.shared[1]);

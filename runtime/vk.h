@@ -35,6 +35,7 @@ typedef struct VkCtx {
         has_conditional_rendering, has_transform_feedback, has_provoking_vertex, has_device_fault, has_memory_budget,
         has_robustness2, has_buffer_device_address, has_fragment_shader_interlock,
         has_astc_ldr,                       // textureCompressionASTC_LDR (enabled when reported)
+        has_fp16,                           // shaderFloat16 and shaderInt16 (FSR 1 FP16 shaders)
         has_calibrated,                     // VK_KHR/EXT_calibrated_timestamps
         has_present_wait,                   // VK_KHR_present_id + present_wait, enabled for CRAFTED_TRACE=perf only
         has_fifo_latest_ready;              // VK_EXT_present_mode_fifo_latest_ready (Linux, gfx_present.c pick_present_mode)
@@ -312,7 +313,8 @@ void vk_deswz_release(void);            // vk_device.c, before the device goes
 // pass; 0 when it recorded nothing. fence: the submission being recorded. vk_fsr_release: before the device goes.
 int vk_fsr_on(void);
 int vk_fsr_upscale(VkCommandBuffer cb, uint64_t fence, VkImage src, VkImageView src_view, uint32_t sw, uint32_t sh,
-                   const float rect[4], VkImage dst, const int out[4]);
+                   const float rect[4], VkImage dst, VkImageView dst_view, VkFormat dst_format,
+                   VkImageUsageFlags dst_usage, const int out[4], int skip_easu);
 void vk_fsr_release(void);
 
 // vk_scene.c: a temporal upscaler in place of the game's upscale, AMD FSR 3.1 (CRAFTED_UPSCALER=fsr3) or NVIDIA DLSS

@@ -410,6 +410,7 @@ static int create_device(void) {
     g_vk.has_fifo_latest_ready = has_flr && c->flr.presentModeFifoLatestReady;
 #endif
     g_vk.has_astc_ldr = h->textureCompressionASTC_LDR;
+    g_vk.has_fp16 = c->f12.shaderFloat16 && h->shaderInt16;
     {
         const char *e = cfg_get("CRAFTED_FEEDBACK");
         int layout_ok = has_fbl && has_lr && c->fbl.attachmentFeedbackLoopLayout && c->lr.dynamicRenderingLocalRead;

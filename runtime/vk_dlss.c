@@ -338,7 +338,7 @@ int dlss_dispatch(VkCommandBuffer cb, const Fsr3Frame *f) {
     if (__atomic_load_n(&N.failed, __ATOMIC_RELAXED)) return 0;
     if (!N.up && !bring_up()) return 0;
     if (!f->color_view || !f->depth_view || !f->mv_view || !f->out_view) return fail("an input without a view", 0);
-    if (f->cw > f->ow || f->ch > f->oh) return fail("the picture is larger than the output", 0);
+    if (f->w > f->ow || f->h > f->oh) return fail("the picture is larger than the output", 0);
     int reset = f->reset;
     // Another output, or a scene outside the feature's range (the game's dynamic resolution moved it past the mode):
     // a new feature, and a new history
@@ -354,7 +354,7 @@ int dlss_dispatch(VkCommandBuffer cb, const Fsr3Frame *f) {
     }
     NgxResourceVK rc = res_image(f->color_view, f->color, f->color_format, f->cw, f->ch, VK_IMAGE_ASPECT_COLOR_BIT, 0);
     NgxResourceVK rz = res_image(f->depth_view, f->depth, f->depth_format, f->dw, f->dh, VK_IMAGE_ASPECT_DEPTH_BIT, 0);
-    NgxResourceVK rm = res_image(f->mv_view, f->mv, VK_FORMAT_R16G16_SFLOAT, f->cw, f->ch, VK_IMAGE_ASPECT_COLOR_BIT, 0);
+    NgxResourceVK rm = res_image(f->mv_view, f->mv, VK_FORMAT_R16G16_SFLOAT, f->w, f->h, VK_IMAGE_ASPECT_COLOR_BIT, 0);
     NgxResourceVK ro = res_image(f->out_view, f->out, VK_FORMAT_R16G16B16A16_SFLOAT, f->ow, f->oh,
                                  VK_IMAGE_ASPECT_COLOR_BIT, 1);
     NgxParam *p = N.params;
