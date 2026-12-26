@@ -58,6 +58,9 @@ typedef struct PoolRec {
     uint8_t untracked;                 // the last dirty scan found no write watch over it
     // VRAM mirror (POOL_IMPORT, "VRAM mirror" below). mstate and mbuf change on the replay thread only.
     uint8_t mstate;                    // MS_NONE until the first buffer use, then MS_ON or MS_REFUSED
+    uint8_t refuse_reason;             // MS_REFUSED: the MR_* that refused it
+    uint8_t refuse_counted;            // the refusal is already counted in m_refused_*
+    uint32_t refuse_sub;               // replay: msub of the refusal (MR_BUDGET retries after 120 submissions)
     VkBuffer mbuf;                     // MS_ON: device-local copy of [import_lo, import_hi), same offsets as buf
     VmaAllocation malloc_;
     uint32_t acc_sub;                  // replay: the last submission that synced the mirror (mirror_sync)
@@ -1653,15 +1656,20 @@ static void mbarrier(VkCommandBuffer cb, VkPipelineStageFlags2 ss, VkAccessFlags
 }
 
 static void refuse(PoolRec *r, int why, const char *what) {
-    r->mstate = MS_REFUSED;
-    uint64_t n = r->import_hi - r->import_lo;
-    if (plat_inc64(&m_refused_n[why]) <= 4) {
-        char f[160];
-        flag_names(r->flags, f, sizeof f);
-        rt_log("mem: pool %#llx+%#llx (%s) stays imported: %s", (unsigned long long)r->lo, (unsigned long long)r->size,
-               f, what);
+    r->refuse_reason = (uint8_t)why;
+    r->refuse_sub = msub;
+    if (!r->refuse_counted) {
+        r->refuse_counted = 1;
+        uint64_t n = r->import_hi - r->import_lo;
+        if (plat_inc64(&m_refused_n[why]) <= 4) {
+            char f[160];
+            flag_names(r->flags, f, sizeof f);
+            rt_log("mem: pool %#llx+%#llx (%s) stays imported: %s", (unsigned long long)r->lo, (unsigned long long)r->size,
+                   f, what);
+        }
+        plat_add64(&m_refused_bytes[why], (int64_t)n);
     }
-    plat_add64(&m_refused_bytes[why], (int64_t)n);
+    __atomic_store_n(&r->mstate, MS_REFUSED, __ATOMIC_RELEASE);
 }
 
 // Replay thread: the pool's mirror on its first buffer use.
@@ -1670,6 +1678,7 @@ static void mirror_create(PoolRec *r) {
     uint64_t n = r->import_hi - r->import_lo;
     __atomic_add_fetch(&mirror_gen, 1, __ATOMIC_RELEASE);
     if (r->kind != POOL_IMPORT || !r->buf || !n) {
+        r->refuse_reason = (uint8_t)MR_N;
         __atomic_store_n(&r->mstate, MS_REFUSED, __ATOMIC_RELEASE);
         return;
     }
@@ -1680,6 +1689,7 @@ static void mirror_create(PoolRec *r) {
                 (i + 1 == pool_index.n || pool_index.e[i + 1].lo >= pool_index.e[i].hi);
     plat_mutex_unlock_shared(&pool_lock);
     if (i < 0) {   // finalized meanwhile
+        r->refuse_reason = (uint8_t)MR_N;
         __atomic_store_n(&r->mstate, MS_REFUSED, __ATOMIC_RELEASE);
         return;
     }
@@ -1705,6 +1715,7 @@ static void mirror_create(PoolRec *r) {
                              .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE,
                                   .requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT};
+    if (c->has_memory_priority) ai.priority = 0.8f;
     VkResult res = vmaCreateBuffer(c->vma, &bi, &ai, &r->mbuf, &r->malloc_, NULL);
     if (res != VK_SUCCESS) {
         r->mbuf = VK_NULL_HANDLE, r->malloc_ = NULL;
@@ -1838,6 +1849,7 @@ static void mirror_sync(PoolRec *r) {
 static int mirror_settled(PoolRec *r, int *on) {
     int st = __atomic_load_n(&r->mstate, __ATOMIC_ACQUIRE);
     *on = st == MS_ON;
+    if (st == MS_REFUSED && r->refuse_reason == MR_BUDGET && (msub - r->refuse_sub) >= 120u) return 0;
     return st == MS_REFUSED || (st == MS_ON && __atomic_load_n(&r->acc_sub, __ATOMIC_ACQUIRE) == msub);
 }
 
@@ -1846,6 +1858,8 @@ void vk_mem_use(VkMemSpan *sp) {
     int on;
     if (!mirror_settled(r, &on)) {
         plat_mutex_lock(&mirror_lock);
+        if (r->mstate == MS_REFUSED && r->refuse_reason == MR_BUDGET && (msub - r->refuse_sub) >= 120u)
+            __atomic_store_n(&r->mstate, MS_NONE, __ATOMIC_RELEASE);
         if (r->mstate == MS_NONE) mirror_create(r);
         on = r->mstate == MS_ON;
         if (on && r->acc_sub != msub) mirror_sync(r);
@@ -1878,14 +1892,14 @@ void vk_mem_pick(VkMemSpan *sp) {
 // - each part's prologue, after the CPU -> mirror copies: the mirror's words of the ranges the part added are copied
 //   into their snapshots (snap_copies), the state before the part's GPU work. Words of an earlier part's writes that a
 //   later range overlaps are covered by the earlier range's own snapshot;
-// - vk_mem_mirror_end: shaders/wb_merge.comp writes each 32-bit word that differs between the mirror and the snapshot
+// - vk_mem_mirror_end: shaders/wb_merge.comp writes each 16-byte item that differs between the mirror and the snapshot
 //   into the pool's imported buffer (wb_merge_record), one dispatch per pool and group of ranges.
 // Words the GPU left unchanged keep the CPU's value; a word both changed takes the GPU's, as a plain copy would.
 // CRAFTED_WB_MERGE=0 restores the plain copies; so does a pipeline or allocation failure.
 #define SNAP_CHUNK (1u << 20)
-#define MERGE_SPAN (64ull << 20)   // the bytes of one pool a merge dispatch binds at most
-#define MERGE_WORDS (65535u * 64u) // the words one merge dispatch covers at most
-#define MERGE_MAX (4ull << 20)     // larger written ranges stay plain copies
+#define MERGE_SPAN (64ull << 20)    // the bytes of one pool a merge dispatch binds at most
+#define MERGE_UVEC4S (65535u * 64u) // the 16-byte items one merge dispatch covers at most
+#define MERGE_MAX (4ull << 20)      // larger written ranges stay plain copies
 typedef struct { PoolRec *r; uint64_t off, size, soff; int chunk; } SnapRange;
 typedef struct { VkBuffer buf; VmaAllocation alloc; uint64_t size, used; int host; } SnapChunk;
 typedef struct { int n; SnapChunk c[]; } SnapFree;   // a submission's chunks and range lists, pooled at its fence
@@ -1975,6 +1989,7 @@ static int chunk_new(uint64_t size, int host) {
         VmaAllocationCreateInfo ai = {.usage = host ? VMA_MEMORY_USAGE_AUTO_PREFER_HOST : VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE,
                                       .flags = host ? VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
                                                           VMA_ALLOCATION_CREATE_MAPPED_BIT : 0};
+        if (!host && vk_ctx()->has_memory_priority) ai.priority = 0.3f;
         if (vmaCreateBuffer(vk_ctx()->vma, &bi, &ai, &ch->buf, &ch->alloc, NULL) != VK_SUCCESS) return -1;
         ch->size = want, ch->host = host;
         mrep.snap_allocs++;
@@ -2058,12 +2073,13 @@ static int wb_merge_record(VkCommandBuffer cb) {
         uint64_t l0 = lo;
         for (; j < nsnl && s[j].r == s[i].r && s[j].chunk == s[i].chunk; j++) {
             uint64_t e = s[j].off + s[j].size > end ? s[j].off + s[j].size : end;
-            if (j > i && (e - base > MERGE_SPAN || total + s[j].size / 4 > MERGE_WORDS)) break;
+            if (j > i && (e - base > MERGE_SPAN || total + s[j].size / 16 > MERGE_UVEC4S)) break;
             end = e;
             uint32_t *q = lm + lo / 4;
-            q[0] = (uint32_t)((s[j].off - base) / 4), q[1] = (uint32_t)(s[j].soff / 4), q[2] = (uint32_t)(s[j].size / 4);
+            q[0] = (uint32_t)((s[j].off - base) / 16), q[1] = (uint32_t)(s[j].soff / 16),
+            q[2] = (uint32_t)(s[j].size / 16);
             q[3] = total;
-            total += (uint32_t)(s[j].size / 4);
+            total += (uint32_t)(s[j].size / 16);
             lo += 16;
             mrep.merge_bytes += s[j].size;
         }
@@ -2113,13 +2129,23 @@ static void gpu_writes(const PoolRec *r, uint64_t off, uint64_t size) {
 
 static void gpu_wrote(const VkMemSpan *sp, uint64_t size, int shader) {
     PoolRec *r = sp->pool;
-    if (r && size) gpu_writes(r, sp->offset, size);
-    if (!r || r->mstate != MS_ON || sp->buffer != r->mbuf || !size) return;
+    if (!r || (r->flags & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS)) return;
+    if (size) gpu_writes(r, sp->offset, size);
+    if (r->mstate != MS_ON || sp->buffer != r->mbuf || !size) return;
     plat_mutex_lock(&mirror_lock);
     // A binding to the end of its pool (no size) can span hundreds of MiB: those stay copies.
-    if (shader && !(sp->offset & 3) && !(size & 3) && size <= MERGE_MAX && merging() && snap_add(r, sp->offset, size)) {
-        plat_mutex_unlock(&mirror_lock);
-        return;
+    if (shader) {
+        uint64_t lim = r->import_hi - r->import_lo;
+        uint64_t lo16 = sp->offset & ~15ull;
+        uint64_t hi16 = (sp->offset + size + 15ull) & ~15ull;
+        if (hi16 > lim) hi16 = lim;
+        if (hi16 > lo16 && !(lo16 & 15) && !(hi16 & 15)) {
+            uint64_t size16 = hi16 - lo16;
+            if (size16 <= MERGE_MAX && merging() && snap_add(r, lo16, size16)) {
+                plat_mutex_unlock(&mirror_lock);
+                return;
+            }
+        }
     }
     range_add(&wbl, &nwbl, &cwbl, 0, r, sp->offset, size);
     plat_mutex_unlock(&mirror_lock);
@@ -2360,18 +2386,47 @@ static int verify_record(VkCommandBuffer cb, uint64_t fence) {
 int vk_mem_mirror_end(VkCommandBuffer cb, uint64_t fence) {
     if (!vk_mirror_on) return 0;
     int rec = 0;
-    if (nsnl) {
-        // the merge reads the mirror the submission's shaders wrote and writes the imported buffers
+    if (nsnl || nwbl) {
+        // one pre-barrier for the merge reads and the copies, then one combined post-barrier
         mbarrier(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
-                 VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
-        int m = wb_merge_record(cb);
-        if (!m) {   // no range list: copy them plainly
-            for (int i = 0; i < nsnl; i++) range_add(&wbl, &nwbl, &cwbl, 0, snl[i].r, snl[i].off, snl[i].size);
+                 (nsnl ? VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT : 0) | (nwbl ? VK_PIPELINE_STAGE_2_COPY_BIT : 0),
+                 (nsnl ? VK_ACCESS_2_SHADER_STORAGE_READ_BIT : 0) | (nwbl ? VK_ACCESS_2_TRANSFER_READ_BIT : 0));
+        rec++;
+        int had_merge = 0, had_copy = 0;
+        if (nsnl) {
+            int m = wb_merge_record(cb);
+            if (!m) {   // no range list: copy them plainly
+                for (int i = 0; i < nsnl; i++) range_add(&wbl, &nwbl, &cwbl, 0, snl[i].r, snl[i].off, snl[i].size);
+                mbarrier(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
+                         VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+                rec++;
+            } else {
+                had_merge = 1;
+                rec += m;
+            }
         }
-        rec += m + 1;
-        mbarrier(cb, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-                 VK_PIPELINE_STAGE_2_HOST_BIT | VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-                 VK_ACCESS_2_HOST_READ_BIT | VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
+        if (nwbl) {
+            if (had_merge) {
+                mbarrier(cb, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                         VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+                rec++;
+            }
+            for (int i = 0; i < nwbl; i++) wbl[i].r->wb_sub = msub;
+            mrep.wb_ranges += (uint64_t)nwbl;
+            int cr = copy_ranges(cb, wbl, nwbl, 0, &mrep.wb_bytes, &mrep.wb_copies);
+            rec += cr;
+            had_copy = cr > 0;
+            nwbl = 0;
+        }
+        if (had_merge || had_copy) {
+            mbarrier(cb, (had_merge ? VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT : 0) |
+                             (had_copy ? VK_PIPELINE_STAGE_2_COPY_BIT : 0),
+                     (had_merge ? VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT : 0) |
+                             (had_copy ? VK_ACCESS_2_TRANSFER_WRITE_BIT : 0),
+                     VK_PIPELINE_STAGE_2_HOST_BIT | VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                     VK_ACCESS_2_HOST_READ_BIT | VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
+            rec++;
+        }
     }
     if (nchunks) {   // the last part's prologue still records snapshot copies into them; back to the pool at the fence
         SnapFree *f = malloc(sizeof *f + sizeof(SnapChunk) * (size_t)nchunks);
@@ -2379,17 +2434,6 @@ int vk_mem_mirror_end(VkCommandBuffer cb, uint64_t fence) {
         f->n = nchunks;
         memcpy(f->c, chunks, sizeof(SnapChunk) * (size_t)nchunks);
         vk_completion_add(fence, snap_free, f);
-    }
-    if (nwbl) {
-        mbarrier(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT,
-                 VK_ACCESS_2_TRANSFER_READ_BIT);
-        for (int i = 0; i < nwbl; i++) wbl[i].r->wb_sub = msub;
-        mrep.wb_ranges += (uint64_t)nwbl;
-        rec += copy_ranges(cb, wbl, nwbl, 0, &mrep.wb_bytes, &mrep.wb_copies) + 2;
-        mbarrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                 VK_PIPELINE_STAGE_2_HOST_BIT | VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-                 VK_ACCESS_2_HOST_READ_BIT | VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
-        nwbl = 0;
     }
     if (mirror_verify) rec += verify_record(cb, fence);
     plat_mutex_lock(&mirror_stat_lock);
@@ -2735,6 +2779,7 @@ VkResult vk_scratch_buffer(VkDeviceSize size, VkBuffer *buf, VmaAllocation *allo
                              .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                                       VK_BUFFER_USAGE_TRANSFER_DST_BIT};
     VmaAllocationCreateInfo aci = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    if (c->has_memory_priority) aci.priority = 0.3f;
     if (!__atomic_load_n(&scr_pool_tried, __ATOMIC_ACQUIRE)) {
         plat_once(&cmd_once, cmd_init, NULL);
         plat_rmutex_lock(&cmd_lock);
@@ -2810,6 +2855,9 @@ static void tex_pool_init(VkCtx *c, const VkImageCreateInfo *ci) {
 VkResult vk_texture_image(const VkImageCreateInfo *ci, VkImage *img, VmaAllocation *alloc) {
     VkCtx *c = vk_ctx();
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    if (c->has_memory_priority)
+        ai.priority = (ci->usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT))
+                          ? 1.0f : 0.6f;
     if (!__atomic_load_n(&tex_pool_tried, __ATOMIC_ACQUIRE)) tex_pool_init(c, ci);
     if (tex_pool) {
         VkDeviceImageMemoryRequirements q = {.sType = VK_STRUCTURE_TYPE_DEVICE_IMAGE_MEMORY_REQUIREMENTS, .pCreateInfo = ci};

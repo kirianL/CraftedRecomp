@@ -207,6 +207,7 @@ static int ensure_images(VkCtx *c, uint32_t w, uint32_t h, int need, uint64_t fe
                                 .usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
                                          VK_IMAGE_USAGE_TRANSFER_SRC_BIT};
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+        if (c->has_memory_priority) ai.priority = 0.9f;
         if (vmaCreateImage(c->vma, &ci, &ai, &F.im.img[i], &F.im.alloc[i], NULL) != VK_SUCCESS) {
             F.im.img[i] = VK_NULL_HANDLE;
             images_free(c, &F.im);

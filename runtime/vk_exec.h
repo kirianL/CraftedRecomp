@@ -81,6 +81,11 @@ typedef struct VkExec {
     int recorded;                        // Vulkan commands recorded so far; every handler adds the ones it records
     int in_pass;                         // inside vkCmdBeginRendering
     uint32_t dirty;                      // VK_EXEC_DIRTY_*
+    // whole-target clears parked until the next barrier, pass begin, target change, split or submission end
+    uint8_t pend_clear_cmask;
+    VkClearColorValue pend_clear_c[8];
+    VkImageAspectFlags pend_clear_ds_asp;
+    VkClearDepthStencilValue pend_clear_ds;
 
     // ---- render targets (OP_SET_RT) and the current pass
     p_set_rt rt;                         // last OP_SET_RT payload (a change ends the open pass); rt.n 0, no depth: none

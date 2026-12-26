@@ -732,19 +732,21 @@ static void sweep_released(void) {
     while (nreleased > RELEASED_MAX && rel_head) destroy_tex(rel_head);
 }
 
-// CRAFTED_TEX_VRAM_PRESSURE (percent of the device-local budget, default 90; 0 = off): above it, each budget query drops up
-// to PRESSURE_STEP released entries, oldest first, until the use is back under the line; a few at a time, for the reason
-// above. Two kinds come back without loss:
+// CRAFTED_TEX_VRAM_PRESSURE (percent of the device-local budget, default 90; 85 when the budget is 4.5 GiB or less;
+// 0 = off): above it, each budget query drops up to PRESSURE_STEP released entries, oldest first, until the use is back
+// under the line; a few at a time, for the reason above. Two kinds come back without loss:
 //
 // Overwritten: the game placed another texture on the entry's storage after releasing it, so on the Switch its bytes are
-// gone too, and it has waited DEAD_AGE_MS. Transient render targets are taken back within a second or two (a stand-still
+// gone too, and it has waited DEAD_AGE_MS (5000 ms while the budget is over 85% full). Transient render targets are
+// taken back within a second or two (a stand-still
 // field window: about 19000 take-backs under 1 s, 2 later than that, none after 30 s), while their leftovers at
 // addresses the game's allocator moved on from stay released for good: 1.9 GiB of 2.0 GiB, nearly all of it render targets
 // no storage can refill. Not bound through a finalized slot for DEAD_QUIET_SUBMITS either: such a slot still samples the
 // entry (slot_resolve).
 //
 // Clean: mirrored ones the GPU never wrote, re-uploaded from their storage, at the cost of the upload, so after
-// CLEAN_AGE_MS: without the wait a fight re-created about 500 of them per 10 s. Any other render target lives only in its
+// CLEAN_AGE_MS (1000 ms while the budget is over 85% full): without the wait a fight re-created about 500 of them per
+// 10 s. Any other render target lives only in its
 // image: dropping one that was merely old brought the texture back empty (black flashes in a Depths boss fight, ~170
 // "left uninitialised" aliases a minute).
 //
@@ -815,17 +817,17 @@ static int dead_candidate(const Tex *e) {
 static uint64_t pressure_search_ns;   // longest search since the last mem: released line
 // step: PRESSURE_STEP, or OOM_STEP from oom_release, which neither waits out nor starts the rest.
 #define OOM_STEP 256
-static uint64_t drop_overwritten(uint64_t need, int *dropped, int step) {
+static uint64_t drop_overwritten(uint64_t need, int *dropped, int step, uint32_t dead_age_ms) {
     static int rest;
     int urgent = step > PRESSURE_STEP;
     if (rest > 0 && !urgent) { rest--; return 0; }
-    if (!rel_head || coarse_ms - rel_head->rel_ms < DEAD_AGE_MS) return 0;
+    if (!rel_head || coarse_ms - rel_head->rel_ms < dead_age_ms) return 0;
     uint64_t t0 = plat_now_ns(), freed = 0;
     AddrIndex x;
     if (!addr_index(&x)) return 0;
     Tex *cand[OOM_STEP];
     int nc = 0;
-    for (Tex *e = rel_head; e && nc < step && coarse_ms - e->rel_ms >= DEAD_AGE_MS; e = e->rel_next) {
+    for (Tex *e = rel_head; e && nc < step && coarse_ms - e->rel_ms >= dead_age_ms; e = e->rel_next) {
         if (!dead_candidate(e)) continue;
         int lo = 0, hi = x.n;   // the first entry at e's address, then e among those
         while (lo < hi) {
@@ -850,8 +852,8 @@ static uint64_t drop_overwritten(uint64_t need, int *dropped, int step) {
 }
 
 // Clean released entries, oldest first: mirrored ones the GPU never wrote, which come back from their storage.
-static uint64_t drop_clean(uint64_t need, uint64_t freed, int *dropped, int step) {
-    for (Tex *e = rel_head, *next; e && freed < need && *dropped < step && coarse_ms - e->rel_ms >= CLEAN_AGE_MS; e = next) {
+static uint64_t drop_clean(uint64_t need, uint64_t freed, int *dropped, int step, uint32_t clean_age_ms) {
+    for (Tex *e = rel_head, *next; e && freed < need && *dropped < step && coarse_ms - e->rel_ms >= clean_age_ms; e = next) {
         next = e->rel_next;
         if (!e->pub.mirrored || e->pub.gpu_owned || e->gpu_dirty) continue;
         freed += own_bytes(e);
@@ -863,10 +865,17 @@ static uint64_t drop_clean(uint64_t need, uint64_t freed, int *dropped, int step
 }
 
 static void sweep_pressure(void) {   // tex_lock held
+    uint64_t used, budget;
+    int exact, queried = 0;
     if (vram_pressure < 0) {
         const char *s = cfg_get("CRAFTED_TEX_VRAM_PRESSURE");
-        vram_pressure = s && *s ? atoi(s) : 90;
-        if (vram_pressure < 0 || vram_pressure > 100) vram_pressure = 90;
+        if (s && *s) {
+            vram_pressure = atoi(s);
+            if (vram_pressure < 0 || vram_pressure > 100) vram_pressure = 90;
+        } else {
+            queried = vk_mem_vram(&used, &budget, &exact);
+            vram_pressure = queried && budget && budget <= (4608ull << 20) ? 85 : 90;
+        }
         const char *m = cfg_get("CRAFTED_TEX_RELEASED_MIB");
         released_cap = (m && *m ? strtoull(m, NULL, 10) : 256) << 20;
         rt_log("vk: released textures under VRAM pressure: %s%d%%; above %llu MiB of them: %s (CRAFTED_TEX_RELEASED_MIB)",
@@ -875,16 +884,18 @@ static void sweep_pressure(void) {   // tex_lock held
     }
     if (!rel_head || submit_epoch & 7) return;   // the budget query every 8 submits
     uint64_t need = released_cap && rel_bytes_total > released_cap ? rel_bytes_total - released_cap : 0;
-    uint64_t used, budget;
-    int exact;
-    if (vram_pressure && vk_mem_vram(&used, &budget, &exact)) {
+    int tight = 0;
+    if (vram_pressure && (queried || vk_mem_vram(&used, &budget, &exact))) {
         uint64_t line = budget / 100 * (uint64_t)vram_pressure;
         if (used > line && used - line > need) need = used - line;
+        tight = used > budget / 100 * 85;
     }
     if (!need) return;
+    uint32_t dead_age = tight ? 5000u : DEAD_AGE_MS;
+    uint32_t clean_age = tight ? 1000u : CLEAN_AGE_MS;
     int dropped = 0;
-    uint64_t freed = drop_overwritten(need, &dropped, PRESSURE_STEP);
-    drop_clean(need, freed, &dropped, PRESSURE_STEP);
+    uint64_t freed = drop_overwritten(need, &dropped, PRESSURE_STEP, dead_age);
+    drop_clean(need, freed, &dropped, PRESSURE_STEP, clean_age);
 }
 
 // rt_oom_request (an allocation failed somewhere, oom.c): the same two kinds as sweep_pressure, as many as OOM_STEP
@@ -892,9 +903,9 @@ static void sweep_pressure(void) {   // tex_lock held
 // comes back once the submission being recorded is done (destroy_tex defers the images). Texture lock held.
 static void oom_release(void) {
     int dropped = 0;
-    uint64_t freed = drop_overwritten(UINT64_MAX, &dropped, OOM_STEP);
+    uint64_t freed = drop_overwritten(UINT64_MAX, &dropped, OOM_STEP, 0u);
     int overwritten = dropped;
-    freed = drop_clean(UINT64_MAX, freed, &dropped, OOM_STEP);
+    freed = drop_clean(UINT64_MAX, freed, &dropped, OOM_STEP, 0u);
     static volatile int32_t n_logged;
     log_limited(&n_logged, "out of memory: %d released textures dropped (%d overwritten, %d clean), %.0f MiB, %d kept",
                 dropped, overwritten, dropped - overwritten, freed / 1048576.0, nreleased);
