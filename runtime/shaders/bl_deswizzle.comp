@@ -23,12 +23,12 @@ void main() {
     uint s = (gl_WorkGroupID.y * pc.nx + gl_WorkGroupID.x) * 64u + gl_LocalInvocationID.x;
     if (s >= pc.segs) return;
     uint bh = 1u << pc.th, bd = 1u << pc.td;
-    uint per_block = 32u << (pc.th + pc.td);   // 512-byte GOBs of 32 segments each
-    uint block = s / per_block, inb = s % per_block;
+    uint shift = 5u + pc.th + pc.td;                            // per_block = 32u << (th + td) = 1u << shift (512-byte GOBs of 32 segments each)
+    uint block = s >> shift, inb = s & ((1u << shift) - 1u);
     uint gob = inb >> 5u, ing = inb & 31u;
     uint per_layer = pc.gobs_x * pc.blocks_y;
-    uint bz = block / per_layer, rem = block % per_layer;
-    uint by = rem / pc.gobs_x, bx = rem % pc.gobs_x;
+    uint bz = block / per_layer, rem = block - bz * per_layer;
+    uint by = rem / pc.gobs_x, bx = rem - by * pc.gobs_x;
     // Inside a GOB, segment bits: 4 = x % 64 / 32, 3..2 = y % 8 / 2, 1 = x % 32 / 16, 0 = y % 2.
     uint xseg = bx * 4u + ((ing >> 4u) & 1u) * 2u + ((ing >> 1u) & 1u);
     uint y = by * 8u * bh + (gob % bh) * 8u + ((ing >> 2u) & 3u) * 2u + (ing & 1u);

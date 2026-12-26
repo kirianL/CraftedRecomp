@@ -29,6 +29,10 @@ uint64_t nvn_bl_offset_gobs(uint32_t x, uint32_t y, uint32_t z, uint32_t gobs_x,
 // Geometry of a level as the two functions above use it; -1 for textures they reject.
 int nvn_deswizzle_geom(const nvn_texdesc *d, unsigned level, unsigned layer, uint32_t *row_bytes, uint32_t *rows,
                        uint32_t *slices, uint64_t *base, unsigned *th, unsigned *td, uint32_t *bpb);
+// Same as nvn_deswizzle_geom, also returning the level width in 64-byte GOB columns (gobs_x == nvn_tex_level_gobs_x(d, level);
+// gobs_x may be NULL to skip it). The base layout is resolved once instead of once per query.
+int nvn_deswizzle_geom2(const nvn_texdesc *d, unsigned level, unsigned layer, uint32_t *row_bytes, uint32_t *rows,
+                        uint32_t *slices, uint64_t *base, unsigned *th, unsigned *td, uint32_t *bpb, uint32_t *gobs_x);
 // The copy loop on its own, for callers that know the level geometry (bl points at the level's first byte).
 void tex_bl_copy(uint8_t *bl, uint8_t *lin, size_t pitch, uint32_t row_bytes, uint32_t rows, uint32_t slices,
                  unsigned th, unsigned td, int to_linear);

@@ -2747,6 +2747,20 @@ typedef struct {
 enum { DEAD_IMAGE = 1, DEAD_IMAGE_VMA, DEAD_VIEW, DEAD_BUFFER_VMA, DEAD_HOST };   // DEAD_HOST: free(handle)
 typedef struct { int kind; uint64_t handle; VmaAllocation alloc; uint64_t seq, tl; } Dead;
 
+// Persistent device-local scratch ring for upload batches: three 16 MiB slots (48 MiB total) reused across batches.
+// A slot stays busy until the batch holding it (holder_seq) retires, so a slot is never shared by in-flight batches.
+#define SCR_RING_SLOTS 3
+#define SCR_RING_SLOT_SIZE (16ull << 20)
+typedef struct {
+    VkBuffer buf;
+    VmaAllocation alloc;
+    VkDeviceSize size;
+    uint64_t holder_seq;   // batch sequence that took the slot; 0 when never used
+    int busy;              // held until the batch with holder_seq retired
+} ScratchSlot;
+static ScratchSlot scr_ring[SCR_RING_SLOTS];
+static int scr_ring_tried;
+
 static PlatRMutex cmd_lock;
 static PlatOnce cmd_once = PLAT_ONCE_INIT;
 static VkCommandPool cmd_pool;
@@ -2800,6 +2814,8 @@ static void retire(VkCtx *c, int wait_all) {
     }
     memmove(inflight, inflight + k, (size_t)(ninflight - k) * sizeof *inflight);
     ninflight -= k;
+    for (int i = 0; i < SCR_RING_SLOTS; i++)
+        if (scr_ring[i].busy && scr_ring[i].holder_seq <= done_seq) scr_ring[i].busy = 0;
 }
 
 static void collect_locked(VkCtx *c) {
@@ -2838,7 +2854,7 @@ VkCommandBuffer vk_upload_begin(void) {
                                       .queueFamilyIndex = c->gfx_family};
         if (vkCreateCommandPool(c->device, &pi, NULL, &cmd_pool) != VK_SUCCESS) rt_fatal("vk: upload command pool");
     }
-    retire(c, 0);
+    collect_locked(c);
     memset(&open_b, 0, sizeof open_b);
     if (nspare) {
         Batch s = spare[--nspare];
@@ -2858,6 +2874,11 @@ VkCommandBuffer vk_upload_begin(void) {
     vkBeginCommandBuffer(open_b.cb, &bi);
     open_b.seq = ++next_seq;
     open_active = 1;
+    // One batch-wide barrier at each end replaces the per-texture external barriers: all earlier GPU reads and writes
+    // are visible to every command recorded in this batch.
+    mbarrier(open_b.cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+             VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+             VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
     return open_b.cb;
 }
 
@@ -2940,42 +2961,103 @@ void *vk_staging(VkDeviceSize size, VkBuffer *buf, VmaAllocation *alloc) {
 // a pool of its own, like staging, so the replay thread neither waits on the default pool's lock while another thread
 // makes a block there (about 8 ms for 256 MiB) nor makes one itself for a few MiB. One block
 // of SCR_BLOCK is kept from the first use; larger buffers than half a block go to the default pool.
+// Inside an open batch, requests up to SCR_RING_SLOT_SIZE come from a persistent ring of three 16 MiB device-local
+// buffers (48 MiB total, created on first use or at vk_upload_pools_init): a slot is reused once the batch that took it
+// retired. Larger requests or a request with every slot busy fall back to a per-batch VMA buffer deferred as before.
 #define SCR_BLOCK (64ull << 20)
 static VmaPool scr_pool;
 static int scr_pool_tried;
 
-VkResult vk_scratch_buffer(VkDeviceSize size, VkBuffer *buf, VmaAllocation *alloc) {
-    VkCtx *c = vk_ctx();
+static VkBufferCreateInfo scratch_info(VkDeviceSize size) {
     VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size ? size : 16,
                              .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
-                                      VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+                                      VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                             .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
+    return bi;
+}
+
+// cmd_lock held.
+static void scr_pool_ensure(VkCtx *c) {
+    if (scr_pool_tried) return;
+    VkBufferCreateInfo bi = scratch_info(16);
     VmaAllocationCreateInfo aci = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
     if (c->has_memory_priority) aci.priority = 0.3f;
-    if (!__atomic_load_n(&scr_pool_tried, __ATOMIC_ACQUIRE)) {
-        plat_once(&cmd_once, cmd_init, NULL);
-        plat_rmutex_lock(&cmd_lock);
-        if (!scr_pool_tried) {
-            // two blocks with 8 GiB or more of device-local memory: fight2's first world frame deswizzles about
-            // 280 MiB, more than the GPU finishes while the replay records, and the pool grew by four blocks there
-            VkDeviceSize vram = 0;
-            for (uint32_t h = 0; h < c->mem_props.memoryHeapCount && h < VK_MAX_MEMORY_HEAPS; h++)
-                if (c->mem_props.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT && c->mem_props.memoryHeaps[h].size > vram)
-                    vram = c->mem_props.memoryHeaps[h].size;
-            uint32_t type;
-            VmaPoolCreateInfo pi = {.blockSize = SCR_BLOCK, .minBlockCount = vram >= (8ull << 30) ? 2 : 1};
-            if (vmaFindMemoryTypeIndexForBufferInfo(c->vma, &bi, &aci, &type) == VK_SUCCESS) {
-                pi.memoryTypeIndex = type;
-                if (vmaCreatePool(c->vma, &pi, &scr_pool) != VK_SUCCESS) scr_pool = NULL;
-            }
-            rt_log("vk: upload scratch pool %s (%u blocks of %llu MiB kept)", scr_pool ? "created" : "unavailable: default pool",
-                   (unsigned)pi.minBlockCount, (unsigned long long)(SCR_BLOCK >> 20));
-            __atomic_store_n(&scr_pool_tried, 1, __ATOMIC_RELEASE);
-        }
-        plat_rmutex_unlock(&cmd_lock);
+    // two blocks with 8 GiB or more of device-local memory: fight2's first world frame deswizzles about
+    // 280 MiB, more than the GPU finishes while the replay records, and the pool grew by four blocks there
+    VkDeviceSize vram = 0;
+    for (uint32_t h = 0; h < c->mem_props.memoryHeapCount && h < VK_MAX_MEMORY_HEAPS; h++)
+        if (c->mem_props.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT && c->mem_props.memoryHeaps[h].size > vram)
+            vram = c->mem_props.memoryHeaps[h].size;
+    uint32_t type;
+    VmaPoolCreateInfo pi = {.blockSize = SCR_BLOCK, .minBlockCount = vram >= (8ull << 30) ? 2 : 1};
+    if (vmaFindMemoryTypeIndexForBufferInfo(c->vma, &bi, &aci, &type) == VK_SUCCESS) {
+        pi.memoryTypeIndex = type;
+        if (vmaCreatePool(c->vma, &pi, &scr_pool) != VK_SUCCESS) scr_pool = NULL;
     }
+    rt_log("vk: upload scratch pool %s (%u blocks of %llu MiB kept)", scr_pool ? "created" : "unavailable: default pool",
+           (unsigned)pi.minBlockCount, (unsigned long long)(SCR_BLOCK >> 20));
+    __atomic_store_n(&scr_pool_tried, 1, __ATOMIC_RELEASE);
+}
+
+// cmd_lock held.
+static void scr_ring_init(VkCtx *c) {
+    if (scr_ring_tried) return;
+    scr_ring_tried = 1;
+    scr_pool_ensure(c);
+    VkBufferCreateInfo bi = scratch_info(SCR_RING_SLOT_SIZE);
+    VmaAllocationCreateInfo aci = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    if (c->has_memory_priority) aci.priority = 0.3f;
+    if (scr_pool) aci.pool = scr_pool;
+    else aci.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    int made = 0;
+    for (int i = 0; i < SCR_RING_SLOTS; i++) {
+        if (vmaCreateBuffer(c->vma, &bi, &aci, &scr_ring[i].buf, &scr_ring[i].alloc, NULL) != VK_SUCCESS) {
+            scr_ring[i].buf = VK_NULL_HANDLE, scr_ring[i].alloc = NULL;
+            break;
+        }
+        scr_ring[i].size = SCR_RING_SLOT_SIZE;
+        made++;
+    }
+    rt_log("vk: upload scratch ring: %d of %d slots of %llu MiB (%llu MiB) from %s", made, SCR_RING_SLOTS,
+           (unsigned long long)(SCR_RING_SLOT_SIZE >> 20), (unsigned long long)(made * (SCR_RING_SLOT_SIZE >> 20)),
+           scr_pool ? "the scratch pool" : "device-local memory");
+}
+
+// cmd_lock held.
+static int scratch_ring_holds(VkBuffer buf) {
+    for (int i = 0; i < SCR_RING_SLOTS; i++)
+        if (scr_ring[i].buf && scr_ring[i].buf == buf) return 1;
+    return 0;
+}
+
+VkResult vk_scratch_buffer(VkDeviceSize size, VkBuffer *buf, VmaAllocation *alloc) {
+    VkCtx *c = vk_ctx();
+    VkDeviceSize need = size ? size : 16;
+    if (alloc) *alloc = NULL;
+    plat_once(&cmd_once, cmd_init, NULL);
+    plat_rmutex_lock(&cmd_lock);
+    if (!scr_ring_tried) scr_ring_init(c);
+    if (open_active) {
+        for (int i = 0; i < SCR_RING_SLOTS; i++) {
+            ScratchSlot *s = &scr_ring[i];
+            if (!s->buf || s->size < need) continue;
+            if (s->busy && s->holder_seq <= done_seq) s->busy = 0;   // defensive: retire() clears completed slots
+            if (s->busy) continue;
+            s->busy = 1;
+            s->holder_seq = open_b.seq;
+            open_b.held += need;
+            *buf = s->buf;
+            plat_rmutex_unlock(&cmd_lock);
+            return VK_SUCCESS;
+        }
+    }
+    VkBufferCreateInfo bi = scratch_info(size);
+    VmaAllocationCreateInfo aci = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    if (c->has_memory_priority) aci.priority = 0.3f;
     if (scr_pool && bi.size <= SCR_BLOCK / 2) aci.pool = scr_pool;
     VkResult r = vmaCreateBuffer(c->vma, &bi, &aci, buf, alloc, NULL);
     if (r == VK_SUCCESS && open_active) open_b.held += bi.size;   // the caller defers its free to the open batch
+    plat_rmutex_unlock(&cmd_lock);
     return r;
 }
 
@@ -3043,9 +3125,9 @@ VkResult vk_texture_image(const VkImageCreateInfo *ci, VkImage *img, VmaAllocati
     return vmaCreateImage(c->vma, ci, &ai, img, alloc, NULL);
 }
 
-// At device creation: the staging and scratch pools with their kept blocks, made through a first small buffer each
-// (freed at once), so the first world frame does not allocate them (staging was first used there once the GPU took
-// the early texture uploads).
+// At device creation: the staging and scratch pools with their kept blocks, and the persistent scratch ring, made
+// through a first small buffer each (the pool buffer freed at once), so the first world frame does not allocate them
+// (staging was first used there once the GPU took the early texture uploads).
 void vk_upload_pools_init(void) {
     VkCtx *c = vk_ctx();
     if (!c) return;
@@ -3053,7 +3135,7 @@ void vk_upload_pools_init(void) {
     VmaAllocation a;
     vk_staging(16, &b, &a);
     vmaDestroyBuffer(c->vma, b, a);
-    if (vk_scratch_buffer(16, &b, &a) == VK_SUCCESS) vmaDestroyBuffer(c->vma, b, a);
+    if (vk_scratch_buffer(16, &b, &a) == VK_SUCCESS && a) vmaDestroyBuffer(c->vma, b, a);   // a == NULL: ring slot, kept
 }
 
 uint64_t vk_upload_flush(int wait) {
@@ -3063,6 +3145,11 @@ uint64_t vk_upload_flush(int wait) {
     uint64_t seq = next_seq;
     if (c && open_active) {
         for (int i = 0; i < open_b.nstg; i++) vmaFlushAllocation(c->vma, open_b.stg[i].alloc, 0, VK_WHOLE_SIZE);
+        // One batch-wide end barrier: everything the batch wrote is visible to later GPU commands and host reads.
+        mbarrier(open_b.cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                 VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+                 VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_2_HOST_BIT,
+                 VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT | VK_ACCESS_2_HOST_READ_BIT);
         vkEndCommandBuffer(open_b.cb);
         VkSubmitInfo si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &open_b.cb};
         vk_queue_lock();
@@ -3082,7 +3169,6 @@ uint64_t vk_upload_flush(int wait) {
             retire(c, 0);
         }
     }
-    if (c) collect_locked(c);
     plat_rmutex_unlock(&cmd_lock);
     return seq;
 }
@@ -3124,12 +3210,22 @@ void vk_defer_image(VkImage img, VmaAllocation alloc) {
 }
 void vk_defer_view(VkImageView view) { if (view) defer(DEAD_VIEW, (uint64_t)(uintptr_t)view, NULL, 0); }
 void vk_defer_buffer(VkBuffer buf, VmaAllocation alloc) {
-    if (buf) defer(DEAD_BUFFER_VMA, (uint64_t)(uintptr_t)buf, alloc, 0);
+    if (!buf) return;
+    plat_once(&cmd_once, cmd_init, NULL);
+    plat_rmutex_lock(&cmd_lock);
+    int ring = scratch_ring_holds(buf);
+    plat_rmutex_unlock(&cmd_lock);
+    if (!ring) defer(DEAD_BUFFER_VMA, (uint64_t)(uintptr_t)buf, alloc, 0);   // ring slots are released by retire()
 }
 // A buffer a submission of timeline value tl writes or reads that may not be submitted yet (vk_texture.c eager
 // write-back snapshots): it goes once the GPU has reached tl, whatever vk_mem_note_submit has seen.
 void vk_defer_buffer_until(VkBuffer buf, VmaAllocation alloc, uint64_t tl) {
-    if (buf) defer(DEAD_BUFFER_VMA, (uint64_t)(uintptr_t)buf, alloc, tl);
+    if (!buf) return;
+    plat_once(&cmd_once, cmd_init, NULL);
+    plat_rmutex_lock(&cmd_lock);
+    int ring = scratch_ring_holds(buf);
+    plat_rmutex_unlock(&cmd_lock);
+    if (!ring) defer(DEAD_BUFFER_VMA, (uint64_t)(uintptr_t)buf, alloc, tl);
 }
 void vk_defer_free(void *p) { if (p) defer(DEAD_HOST, (uint64_t)(uintptr_t)p, NULL, 0); }
 
@@ -3219,7 +3315,12 @@ void vk_mem_shutdown(void) {
     if (stg_pool) vmaDestroyPool(c->vma, stg_pool);   // after retire: no staging buffer is left in it
     stg_pool = NULL;
     stg_pool_tried = 0;
-    if (scr_pool) vmaDestroyPool(c->vma, scr_pool);   // deferred scratch buffers went with collect_locked above
+    for (int i = 0; i < SCR_RING_SLOTS; i++) {
+        if (scr_ring[i].buf) vmaDestroyBuffer(c->vma, scr_ring[i].buf, scr_ring[i].alloc);
+        scr_ring[i] = (ScratchSlot){0};
+    }
+    scr_ring_tried = 0;
+    if (scr_pool) vmaDestroyPool(c->vma, scr_pool);   // ring freed above; deferred scratch buffers went with collect_locked
     scr_pool = NULL;
     scr_pool_tried = 0;
     if (tex_pool) vmaDestroyPool(c->vma, tex_pool);   // textures went with vk_texture_shutdown, deferred ones above

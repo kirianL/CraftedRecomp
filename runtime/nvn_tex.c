@@ -131,9 +131,8 @@ static uint32_t level_gobs_x(uint32_t lw, uint32_t lh, uint32_t ld,
     return wg;
 }
 
-static uint64_t level_offset(const nvn_texdesc *d, unsigned level, unsigned dpl, uint32_t w, uint32_t h, uint32_t z,
-                             unsigned tileH, unsigned tileD, unsigned w_align, fmt_t t) {
-    uint32_t sx, sy; samples_xy(d->samples, &sx, &sy);
+static uint64_t level_offset_ex(unsigned level, unsigned dpl, uint32_t w, uint32_t h, uint32_t z,
+                                uint32_t sx, uint32_t sy, unsigned tileH, unsigned tileD, unsigned w_align, fmt_t t) {
     uint64_t off = 0;
     for (unsigned i = 0; i < level; i++) {
         uint32_t lw = blk(mip(w * sx, i), t.bw);
@@ -145,6 +144,12 @@ static uint64_t level_offset(const nvn_texdesc *d, unsigned level, unsigned dpl,
         off += (uint64_t)wt * ht * dt << (9 + th + td);
     }
     return off;
+}
+
+static uint64_t level_offset(const nvn_texdesc *d, unsigned level, unsigned dpl, uint32_t w, uint32_t h, uint32_t z,
+                             unsigned tileH, unsigned tileD, unsigned w_align, fmt_t t) {
+    uint32_t sx, sy; samples_xy(d->samples, &sx, &sy);
+    return level_offset_ex(level, dpl, w, h, z, sx, sy, tileH, tileD, w_align, t);
 }
 
 /* NVN v55 sdk+0x4429c8 compares the default footprint against one-GOB tiles
@@ -203,11 +208,46 @@ static void resolve_tiles(const nvn_texdesc *d, unsigned dpl, int layered,
     if (layer_sz) *layer_sz = ls;
 }
 
+static fmt_t base_fmt(const nvn_texbase *b) { return (fmt_t){(uint8_t)b->bpb, (uint8_t)b->bw, (uint8_t)b->bh}; }
+
+int nvn_tex_base_geom(const nvn_texdesc *d, nvn_texbase *b) {
+    fmt_t t = fmt_of(d->format);
+    b->dpl = 1; b->layered = 0; b->w = b->h = b->z = 0;
+    b->sx = b->sy = 1;
+    b->bpb = t.bpb; b->bw = t.bw; b->bh = t.bh;
+    b->tileH = b->tileD = 0; b->w_align = 1; b->layer_size = 0;
+    if (!t.bpb) return 0;
+    shape(d, &b->dpl, &b->layered, &b->w, &b->h, &b->z);
+    samples_xy(d->samples, &b->sx, &b->sy);
+    if (d->target == 10 || nvn_tex_is_linear(d)) return 0;
+    resolve_tiles(d, b->dpl, b->layered, b->w, b->h, b->z, b->sx, b->sy, t,
+                  &b->tileH, &b->tileD, &b->w_align, &b->layer_size);
+    return 1;
+}
+
+uint64_t nvn_tex_base_level_offset(const nvn_texbase *b, unsigned level) {
+    return level_offset_ex(level, b->dpl, b->w, b->h, b->z, b->sx, b->sy, b->tileH, b->tileD, b->w_align, base_fmt(b));
+}
+
+uint32_t nvn_tex_base_level_gobs_x(const nvn_texbase *b, unsigned level) {
+    fmt_t t = base_fmt(b);
+    uint32_t lw = blk(mip(b->w * b->sx, level), t.bw);
+    uint32_t lh = b->dpl >= 2 ? blk(mip(b->h * b->sy, level), t.bh) : 1;
+    uint32_t ld = b->dpl >= 3 ? mip(b->z, level) : 1;
+    return level_gobs_x(lw, lh, ld, b->w_align, b->tileH, b->tileD, t);
+}
+
+void nvn_tex_base_level_tiles(const nvn_texbase *b, unsigned level, unsigned *tileH, unsigned *tileD) {
+    uint32_t lh = b->dpl >= 2 ? blk(mip(b->h * b->sy, level), b->bh) : 1;
+    uint32_t ld = b->dpl >= 3 ? mip(b->z, level) : 1;
+    *tileH = adj_tile(b->tileH, 8, lh);
+    *tileD = adj_tile(b->tileD, 1, ld);
+}
+
 void nvn_tex_layout(const nvn_texdesc *d, nvn_texlayout *o) {
     fmt_t t = fmt_of(d->format);
     unsigned dpl; int layered; uint32_t w, h, z;
     shape(d, &dpl, &layered, &w, &h, &z);
-    uint32_t sx, sy; samples_xy(d->samples, &sx, &sy);
     o->bpb = t.bpb; o->tileH = o->tileD = 0; o->layers = layered ? z : 1;
     if (!t.bpb) { o->size = 0; o->align = 512; o->layer_size = 0; return; }
     if (d->target == 10) {                                            // BUFFER
@@ -220,51 +260,27 @@ void nvn_tex_layout(const nvn_texdesc *d, nvn_texlayout *o) {
         o->layer_size = o->size = (uint64_t)stride * h;              // the driver counts pixel rows, also for block-compressed formats
         return;
     }
-    unsigned tileH, tileD, w_align;
-    uint64_t ls;
-    resolve_tiles(d, dpl, layered, w, h, z, sx, sy, t, &tileH, &tileD, &w_align, &ls);
-    o->tileH = tileH; o->tileD = tileD;
-    o->layer_size = ls;
-    o->size = layered ? ls * z : ls;
+    nvn_texbase b;
+    nvn_tex_base_geom(d, &b);
+    o->tileH = b.tileH; o->tileD = b.tileD;
+    o->layer_size = b.layer_size;
+    o->size = layered ? b.layer_size * z : b.layer_size;
     o->align = 512;
 }
 
 uint64_t nvn_tex_level_offset(const nvn_texdesc *d, unsigned level) {
-    fmt_t t = fmt_of(d->format);
-    unsigned dpl; int layered; uint32_t w, h, z;
-    shape(d, &dpl, &layered, &w, &h, &z);
-    if (!t.bpb || nvn_tex_is_linear(d) || d->target == 10) return 0;
-    uint32_t sx, sy; samples_xy(d->samples, &sx, &sy);
-    unsigned tileH, tileD, w_align;
-    resolve_tiles(d, dpl, layered, w, h, z, sx, sy, t, &tileH, &tileD, &w_align, NULL);
-    return level_offset(d, level, dpl, w, h, z, tileH, tileD, w_align, t);
+    nvn_texbase b;
+    return nvn_tex_base_geom(d, &b) ? nvn_tex_base_level_offset(&b, level) : 0;
 }
 
 void nvn_tex_level_tiles(const nvn_texdesc *d, unsigned level, unsigned *tileH, unsigned *tileD) {
-    fmt_t t = fmt_of(d->format);
-    unsigned dpl; int layered; uint32_t w, h, z;
-    shape(d, &dpl, &layered, &w, &h, &z);
-    if (!t.bpb || nvn_tex_is_linear(d) || d->target == 10) { *tileH = 0; *tileD = 0; return; }
-    uint32_t sx, sy; samples_xy(d->samples, &sx, &sy);
-    unsigned baseH, baseD, w_align;
-    resolve_tiles(d, dpl, layered, w, h, z, sx, sy, t, &baseH, &baseD, &w_align, NULL);
-    uint32_t lh = dpl >= 2 ? blk(mip(h * sy, level), t.bh) : 1;
-    uint32_t ld = dpl >= 3 ? mip(z, level) : 1;
-    *tileH = adj_tile(baseH, 8, lh);
-    *tileD = adj_tile(baseD, 1, ld);
+    nvn_texbase b;
+    if (!nvn_tex_base_geom(d, &b)) { *tileH = 0; *tileD = 0; return; }
+    nvn_tex_base_level_tiles(&b, level, tileH, tileD);
 }
 
 uint32_t nvn_tex_level_gobs_x(const nvn_texdesc *d, unsigned level) {
-    fmt_t t = fmt_of(d->format);
-    unsigned dpl; int layered; uint32_t w, h, z;
-    shape(d, &dpl, &layered, &w, &h, &z);
-    if (!t.bpb || nvn_tex_is_linear(d) || d->target == 10) return 0;
-    uint32_t sx, sy; samples_xy(d->samples, &sx, &sy);
-    unsigned tileH, tileD, w_align;
-    resolve_tiles(d, dpl, layered, w, h, z, sx, sy, t, &tileH, &tileD, &w_align, NULL);
-    uint32_t lw = blk(mip(w * sx, level), t.bw);
-    uint32_t lh = dpl >= 2 ? blk(mip(h * sy, level), t.bh) : 1;
-    uint32_t ld = dpl >= 3 ? mip(z, level) : 1;
-    return level_gobs_x(lw, lh, ld, w_align, tileH, tileD, t);
+    nvn_texbase b;
+    return nvn_tex_base_geom(d, &b) ? nvn_tex_base_level_gobs_x(&b, level) : 0;
 }
 

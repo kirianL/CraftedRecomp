@@ -5,7 +5,21 @@
 // RGBA8 unless the device samples it (vk_astc.c, CRAFTED_ASTC), D24S8 is always D32S8 (no probing: the RX 9070 lacks
 // it), 3-component formats expand to 4 components, and formats with no Vulkan equivalent are reported with a reason.
 #include <string.h>
+#include "platform/platform.h"
 #include "tex.h"
+
+// Cache of VkFormatProperties per (physical device, VkFormat): tex_vk_format_supported is called for every texture
+// creation (and by tex_vk_format for the formats with a fallback), so the physical-device query is made once per format
+// and device. Entries carry the physical device handle, so a recreated VkCtx/device misses instead of reusing stale data.
+typedef struct {
+    VkPhysicalDevice phys;
+    VkFormat format;
+    VkFormatProperties props;
+    uint8_t valid;
+} FmtFeatEntry;
+#define FMT_FEAT_N 128
+static FmtFeatEntry fmt_feat[FMT_FEAT_N];
+static PlatMutex fmt_feat_lock = PLAT_MUTEX_INIT;
 
 #define S VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT
 #define TX (VK_FORMAT_FEATURE_TRANSFER_DST_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT)
@@ -167,7 +181,20 @@ int tex_vk_format(int nvn_format, TexVkFormat *o) {
 int tex_vk_format_supported(const TexVkFormat *f) {
     VkCtx *c = vk_ctx();
     if (!c || f->vk == VK_FORMAT_UNDEFINED) return 0;
-    VkFormatProperties p;
-    vkGetPhysicalDeviceFormatProperties(c->phys, f->vk, &p);
-    return (p.optimalTilingFeatures & f->need) == f->need;
+    VkPhysicalDevice phys = c->phys;
+    uint32_t idx = ((uint32_t)f->vk * 2654435761u ^ (uint32_t)((uintptr_t)phys >> 4) * 40503u) & (FMT_FEAT_N - 1);
+    VkFormatProperties props;
+    plat_mutex_lock(&fmt_feat_lock);
+    FmtFeatEntry *e = &fmt_feat[idx];
+    if (e->valid && e->phys == phys && e->format == f->vk) {
+        props = e->props;
+        plat_mutex_unlock(&fmt_feat_lock);
+    } else {
+        plat_mutex_unlock(&fmt_feat_lock);
+        vkGetPhysicalDeviceFormatProperties(phys, f->vk, &props);
+        plat_mutex_lock(&fmt_feat_lock);
+        *e = (FmtFeatEntry){phys, f->vk, props, 1};
+        plat_mutex_unlock(&fmt_feat_lock);
+    }
+    return (props.optimalTilingFeatures & f->need) == f->need;
 }

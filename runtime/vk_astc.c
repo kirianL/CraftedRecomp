@@ -12,7 +12,8 @@
 // decoded on the CPU and compared (waits for the GPU; for testing only).
 //
 // The decode is recorded into the upload batch (vk_memory.c) in chunks of at most 32 MiB of texels: a chunk's raw
-// blocks go from staging to a device-local scratch buffer, its dispatches write RGBA8 texels behind them, and a
+// blocks come from staging (copied into a device-local scratch buffer) or are bound directly when the source is already
+// a storage buffer (upload_gpu's deswizzle scratch), its dispatches write RGBA8 texels into the scratch, and a
 // buffer-to-image copy puts them into the image; the next chunk reuses the scratch after a barrier. The scratch
 // buffer is freed once the batch completes (vk_defer_buffer).
 #include <stddef.h>
@@ -137,11 +138,13 @@ static double t_max_us, t_max_total;
 static uint8_t t_max_fp;
 
 static void time_init(VkCtx *c) {   // t_lock held
-    if (t_on < 0) {
+    int on = __atomic_load_n(&t_on, __ATOMIC_ACQUIRE);
+    if (on < 0) {   // CRAFTED_ASTC_TIME read once, under t_lock
         const char *e = cfg_get("CRAFTED_ASTC_TIME");
-        t_on = e && *e && *e != '0';
+        on = e && *e && *e != '0';
+        __atomic_store_n(&t_on, on, __ATOMIC_RELEASE);
     }
-    if (t_on <= 0 || (t_pool && t_dev == c->device)) return;
+    if (on <= 0 || (t_pool && t_dev == c->device)) return;
     t_pool = VK_NULL_HANDLE;
     memset(t_slot, 0, sizeof t_slot);
     VkPhysicalDeviceVulkan12Features f12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
@@ -158,7 +161,7 @@ static void time_init(VkCtx *c) {   // t_lock held
     if (!f12.hostQueryReset || !bits || vkCreateQueryPool(c->device, &qi, NULL, &t_pool) != VK_SUCCESS) {
         rt_log("vk: CRAFTED_ASTC_TIME: no hostQueryReset or no timestamps on the queue; ASTC decodes not timed");
         t_pool = VK_NULL_HANDLE;
-        t_on = 0;
+        __atomic_store_n(&t_on, 0, __ATOMIC_RELEASE);
         return;
     }
     vkResetQueryPool(c->device, t_pool, 0, 2 * TQ);
@@ -212,7 +215,7 @@ static int time_slot(uint32_t id, uint8_t fp, uint64_t texels, int whole) {
 
 void vk_astc_time_enable(int on) {
     plat_mutex_lock(&t_lock);
-    t_on = on;
+    __atomic_store_n(&t_on, on, __ATOMIC_RELEASE);
     plat_mutex_unlock(&t_lock);
 }
 
@@ -231,7 +234,7 @@ void vk_astc_time_summary(void) {
     VkCtx *c = vk_ctx();
     if (!c) return;
     plat_mutex_lock(&t_lock);
-    if (t_on > 0) {
+    if (__atomic_load_n(&t_on, __ATOMIC_ACQUIRE) > 0) {
         time_poll_locked(c);
         for (int fp = 0; fp < 13 * 13; fp++)
             if (t_fp[fp].chunks)
@@ -381,14 +384,34 @@ int vk_astc_mode(void) {
     return m;
 }
 
+// Native ASTC format support: the physical-device format query cached per (physical device, VkFormat), since
+// tex_vk_format asks it for every ASTC texture. Entries carry the physical device so a recreated device misses.
+static PlatMutex nf_lock = PLAT_MUTEX_INIT;
+typedef struct { VkPhysicalDevice phys; VkFormat fmt; uint8_t ok, valid; } NativeFmtEntry;
+static NativeFmtEntry nf_cache[32];
+
 int vk_astc_native(VkFormat astc_format) {
     VkCtx *c = vk_ctx();
     if (!c || vk_astc_mode() != VK_ASTC_NATIVE) return 0;
+    VkPhysicalDevice phys = c->phys;
+    uint32_t idx = ((uint32_t)astc_format * 2654435761u ^ (uint32_t)((uintptr_t)phys >> 4) * 40503u) & 31u;
+    plat_mutex_lock(&nf_lock);
+    NativeFmtEntry *e = &nf_cache[idx];
+    if (e->valid && e->phys == phys && e->fmt == astc_format) {
+        int ok = e->ok;
+        plat_mutex_unlock(&nf_lock);
+        return ok;
+    }
+    plat_mutex_unlock(&nf_lock);
     VkFormatProperties p;
-    vkGetPhysicalDeviceFormatProperties(c->phys, astc_format, &p);
+    vkGetPhysicalDeviceFormatProperties(phys, astc_format, &p);
     VkFormatFeatureFlags need = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT |
                                 VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
-    return (p.optimalTilingFeatures & need) == need;
+    int ok = (p.optimalTilingFeatures & need) == need;
+    plat_mutex_lock(&nf_lock);
+    *e = (NativeFmtEntry){phys, astc_format, (uint8_t)ok, 1};
+    plat_mutex_unlock(&nf_lock);
+    return ok;
 }
 
 int vk_astc_gpu(void) {
@@ -430,10 +453,16 @@ static VkDeviceSize region_bc(const VkAstcRegion *r) { return region_in(r, 4, 4)
 
 typedef struct { uint32_t in_base, out_base, width, height, bx, bslice; } BcPush;   // bc3_encode.comp Params
 
+typedef struct {
+    int i0, i1;
+    VkDeviceSize in, out;
+    VkDeviceSize dbase, dlen;   // direct path: aligned binding offset in src and its byte length
+    uint8_t direct;
+} AstcChunk;
+
 int vk_astc_record(VkCommandBuffer cb, VkBuffer src, VkDeviceSize src_size, const VkAstcRegion *rg, int n, uint32_t bw,
-                   uint32_t bh, int srgb, int bc, VkImage img, VkImageAspectFlags aspect, VkBuffer readback) {
+                   uint32_t bh, int srgb, int bc, VkImage img, VkImageAspectFlags aspect, VkBuffer readback, int direct) {
     static volatile int32_t n_fail, n_unaligned;
-    (void)src_size;
     VkCtx *c = vk_ctx();
     if (!c || !vk_astc_gpu() || bw < 4 || bh < 4 || bw > 12 || bh > 12) return 0;
     plat_mutex_lock_shared(&g_lock);
@@ -450,28 +479,86 @@ int vk_astc_record(VkCommandBuffer cb, VkBuffer src, VkDeviceSize src_size, cons
                 return 0;
             }
     }
-    // chunks of consecutive regions; scratch = the largest chunk's blocks, then its texels, then (bc) its BC3 blocks
-    VkDeviceSize out_total = 0, cap_in = 0, cap_out = 0, cap_bc = 0, ci = 0, co = 0, cb3 = 0;
+    if (n <= 0) return 1;
+    // Per-region sizes and block counts, computed once (the chunk, dispatch and copy loops reuse them).
+    VkDeviceSize *r_in = calloc((size_t)n, sizeof *r_in), *r_out = calloc((size_t)n, sizeof *r_out);
+    VkDeviceSize *r_bc = calloc((size_t)n, sizeof *r_bc);
+    uint32_t *bx = calloc((size_t)n, sizeof *bx), *by = calloc((size_t)n, sizeof *by);
+    uint32_t *bx4 = bc ? calloc((size_t)n, sizeof *bx4) : NULL, *by4 = bc ? calloc((size_t)n, sizeof *by4) : NULL;
+    AstcChunk *chunks = calloc((size_t)n, sizeof *chunks);
+    if (!r_in || !r_out || !r_bc || !bx || !by || (bc && (!bx4 || !by4)) || !chunks)
+        rt_fatal("vk: out of memory (ASTC regions)");
+    VkDeviceSize out_total = 0;
     for (int i = 0; i < n; i++) {
-        VkDeviceSize o = region_out(&rg[i]), b = region_in(&rg[i], bw, bh);
-        if (co && co + o > CHUNK_OUT) ci = co = cb3 = 0;
-        ci += b, co += o, cb3 += region_bc(&rg[i]), out_total += o;
-        if (ci > cap_in) cap_in = ci;
-        if (co > cap_out) cap_out = co;
-        if (cb3 > cap_bc) cap_bc = cb3;
+        const VkAstcRegion *r = &rg[i];
+        bx[i] = (r->w + bw - 1) / bw;
+        by[i] = (r->h + bh - 1) / bh;
+        r_in[i] = region_in(r, bw, bh);
+        r_out[i] = region_out(r);
+        if (bc) {
+            bx4[i] = (r->w + 3) / 4;
+            by4[i] = (r->h + 3) / 4;
+            r_bc[i] = region_bc(r);
+        }
+        out_total += r_out[i];
     }
-    if (!out_total) return 1;
-    VkDeviceSize al = c->props.limits.minStorageBufferOffsetAlignment;   // the texels bind at cap_in, the BC3 blocks after them
+    // Chunks of consecutive regions; cap_out and cap_bc cover every chunk, the scratch input area only the chunks
+    // that still copy from src (0 when every chunk binds src directly).
+    int nc = 0;
+    VkDeviceSize cap_out = 0, cap_bc = 0;
+    for (int i0 = 0; i0 < n; nc++) {
+        int i1 = i0;
+        VkDeviceSize in = 0, out = 0, b3 = 0;
+        for (; i1 < n && (i1 == i0 || out + r_out[i1] <= CHUNK_OUT); i1++) {
+            in += r_in[i1], out += r_out[i1], b3 += r_bc[i1];
+        }
+        chunks[nc] = (AstcChunk){.i0 = i0, .i1 = i1, .in = in, .out = out};
+        if (out > cap_out) cap_out = out;
+        if (b3 > cap_bc) cap_bc = b3;
+        i0 = i1;
+    }
+    VkDeviceSize al = c->props.limits.minStorageBufferOffsetAlignment;   // the texels bind at in_area, the BC3 blocks after them
     if (al < 16) al = 16;
-    cap_in = (cap_in + al - 1) / al * al;
+    if (direct) {
+        // Direct binding of src (a storage buffer, upload_gpu's deswizzle scratch): a chunk is eligible when its regions
+        // are contiguous in src, 16-byte aligned, and the aligned binding range fits src_size and the device limits.
+        for (int k = 0; k < nc; k++) {
+            AstcChunk *ch = &chunks[k];
+            VkDeviceSize cur = rg[ch->i0].src, base = 0, len = 0;
+            int ok = 1;
+            for (int i = ch->i0; ok && i < ch->i1; i++) {
+                if (rg[i].src != cur || (rg[i].src & 15)) ok = 0;
+                cur += r_in[i];
+            }
+            if (ok) {
+                base = rg[ch->i0].src / al * al;
+                len = cur - base;
+                if ((rg[ch->i0].src - base) & 15) ok = 0;
+                if (!len || base > src_size || len > src_size - base) ok = 0;
+                if (len > c->props.limits.maxStorageBufferRange) ok = 0;
+                if (ok && len / 16 > UINT32_MAX) ok = 0;
+            }
+            if (ok) ch->direct = 1, ch->dbase = base, ch->dlen = len;
+        }
+    }
+    VkDeviceSize in_area = 0;
+    for (int k = 0; k < nc; k++)
+        if (!chunks[k].direct && chunks[k].in > in_area) in_area = chunks[k].in;
+    VkDeviceSize cap_in = (in_area + al - 1) / al * al;
     cap_out = (cap_out + al - 1) / al * al;
     if (!bc) cap_bc = 0;
+    VkDeviceSize out_off = cap_in, bc_off = cap_in + cap_out;
+    if (!out_total) {
+        free(r_in), free(r_out), free(r_bc), free(bx), free(by), free(bx4), free(by4), free(chunks);
+        return 1;
+    }
     VkBuffer sb;
     VmaAllocation sa;
-    if (vk_scratch_buffer(cap_in + cap_out + cap_bc, &sb, &sa) != VK_SUCCESS) {
+    if (vk_scratch_buffer(out_off + cap_out + cap_bc, &sb, &sa) != VK_SUCCESS) {
         if (plat_inc32(&n_fail) <= 16)
             rt_log("vk: ASTC scratch buffer of %llu bytes failed: texture left undecoded",
-                   (unsigned long long)(cap_in + cap_out));
+                   (unsigned long long)(out_off + cap_out + cap_bc));
+        free(r_in), free(r_out), free(r_bc), free(bx), free(by), free(bx4), free(by4), free(chunks);
         return 0;
     }
     plat_mutex_lock(&g_lock);
@@ -485,24 +572,30 @@ int vk_astc_record(VkCommandBuffer cb, VkBuffer src, VkDeviceSize src_size, cons
         fill_tables(p);
         VkBufferCopy cp = {0, 0, TAB_SIZE};
         vkCmdCopyBuffer(cb, tb, tab, 1, &cp);
+        // The direct path skips the per-chunk copy barrier, so the tables copy gets its own dependency.
+        mem_barrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                    VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
     }
     int timed = 0, whole = -1;
     uint32_t id = 0;
+    VkQueryPool tpool = VK_NULL_HANDLE;
     uint8_t fp = (uint8_t)(bw * 13 + bh);
-    plat_mutex_lock(&t_lock);
-    time_init(c);
-    if (t_on > 0 && t_pool) {
-        time_poll_locked(c);
-        timed = 1;
-        id = ++t_id;
-        t_call[id % TA] = (TCall){.id = id, .w = rg[0].w, .h = rg[0].h, .regions = (uint32_t)n, .fp = fp, .complete = 1};
-        whole = time_slot(id, fp, out_total / 4, 1);
-        if (whole < 0) t_call[id % TA].complete = 0;
+    if (__atomic_load_n(&t_on, __ATOMIC_ACQUIRE) != 0) {   // timing off: fast path with no t_lock and no polling
+        plat_mutex_lock(&t_lock);
+        time_init(c);
+        if (__atomic_load_n(&t_on, __ATOMIC_ACQUIRE) > 0 && t_pool) {
+            time_poll_locked(c);
+            timed = 1;
+            id = ++t_id;
+            t_call[id % TA] = (TCall){.id = id, .w = rg[0].w, .h = rg[0].h, .regions = (uint32_t)n, .fp = fp, .complete = 1};
+            whole = time_slot(id, fp, out_total / 4, 1);
+            if (whole < 0) t_call[id % TA].complete = 0;
+            tpool = t_pool;
+        }
+        plat_mutex_unlock(&t_lock);
     }
-    VkQueryPool tpool = t_pool;
-    plat_mutex_unlock(&t_lock);
     if (whole >= 0) vkCmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, tpool, 2 * (uint32_t)whole);
-    VkDescriptorBufferInfo dbi[3] = {{sb, 0, cap_in}, {sb, cap_in, cap_out}, {tab, 0, TAB_SIZE}};
+    VkDescriptorBufferInfo dbi[3] = {{src, 0, 16}, {sb, out_off, cap_out}, {tab, 0, TAB_SIZE}};
     VkWriteDescriptorSet w[3];
     for (int i = 0; i < 3; i++)
         w[i] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = (uint32_t)i,
@@ -512,45 +605,51 @@ int vk_astc_record(VkCommandBuffer cb, VkBuffer src, VkDeviceSize src_size, cons
     VkBufferCopy *bcp = calloc((size_t)n, sizeof *bcp);
     if (!copies || !bcp) rt_fatal("vk: out of memory (ASTC regions)");
     VkDeviceSize rb_off = 0;
-    int chunks = 0;
-    for (int i0 = 0; i0 < n; chunks++) {
-        int i1 = i0;
-        VkDeviceSize in = 0, out = 0;
-        for (; i1 < n && (i1 == i0 || out + region_out(&rg[i1]) <= CHUNK_OUT); i1++) {
-            bcp[i1 - i0] = (VkBufferCopy){rg[i1].src, in, region_in(&rg[i1], bw, bh)};
-            in += region_in(&rg[i1], bw, bh), out += region_out(&rg[i1]);
-        }
-        if (chunks)   // the previous chunk's dispatches and image copy are done with the scratch
+    for (int ci = 0; ci < nc; ci++) {
+        const AstcChunk *ch = &chunks[ci];
+        int i0 = ch->i0, i1 = ch->i1;
+        if (ci)   // the previous chunk's dispatches and image copy are done with the scratch
             mem_barrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                         VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
                         VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                         VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
-        vkCmdCopyBuffer(cb, src, sb, (uint32_t)(i1 - i0), bcp);
-        mem_barrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                    VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
-        int slot = -1;   // the timestamps bracket this chunk's dispatches: the first waits for the blocks copy
+        VkDeviceSize ib = 0;
+        if (ch->direct) {
+            dbi[0] = (VkDescriptorBufferInfo){src, ch->dbase, ch->dlen};
+            ib = rg[i0].src - ch->dbase;
+        } else {
+            VkDeviceSize in = 0;
+            for (int i = i0; i < i1; i++) {
+                bcp[i - i0] = (VkBufferCopy){rg[i].src, in, r_in[i]};
+                in += r_in[i];
+            }
+            dbi[0] = (VkDescriptorBufferInfo){sb, 0, cap_in};
+            vkCmdCopyBuffer(cb, src, sb, (uint32_t)(i1 - i0), bcp);
+            mem_barrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                        VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
+        }
+        int slot = -1;   // the timestamps bracket this chunk's dispatches: the first waits for the blocks (direct or copy)
         if (timed) {
             plat_mutex_lock(&t_lock);
-            slot = time_slot(id, fp, out / 4, 0);
+            slot = time_slot(id, fp, ch->out / 4, 0);
             if (slot < 0) t_call[id % TA].complete = 0;
             plat_mutex_unlock(&t_lock);
         }
         if (slot >= 0) vkCmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, tpool, 2 * (uint32_t)slot);
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
         rec_push(G.push, cb, VK_PIPELINE_BIND_POINT_COMPUTE, G.layout, 0, 3, w);
-        VkDeviceSize ib = 0, ob = 0;
+        VkDeviceSize ob = 0;
         for (int i = i0; i < i1; i++) {
             const VkAstcRegion *r = &rg[i];
-            uint32_t bx = (r->w + bw - 1) / bw, by = (r->h + bh - 1) / bh;
             Push pc = {.in_base = (uint32_t)(ib / 16), .out_base = (uint32_t)(ob / 4), .width = r->w, .height = r->h,
-                       .bw = bw, .bh = bh, .bx = bx, .bslice = bx * by, .srgb = (uint32_t)(srgb != 0)};
+                       .bw = bw, .bh = bh, .bx = bx[i], .bslice = bx[i] * by[i], .srgb = (uint32_t)(srgb != 0)};
             vkCmdPushConstants(cb, G.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
             uint32_t bpw = bw * bh <= 64 ? 64 / (bw * bh) : 1;   // blocks per workgroup, as astc_decode.comp main
-            vkCmdDispatch(cb, (bx + bpw - 1) / bpw, by, r->slices);
-            copies[i - i0] = (VkBufferImageCopy){.bufferOffset = cap_in + ob, .bufferRowLength = r->w,
+            vkCmdDispatch(cb, (bx[i] + bpw - 1) / bpw, by[i], r->slices);
+            copies[i - i0] = (VkBufferImageCopy){.bufferOffset = out_off + ob, .bufferRowLength = r->w,
                                                  .bufferImageHeight = r->h, .imageSubresource = {aspect, r->level, r->layer, 1},
                                                  .imageOffset = r->offset, .imageExtent = {r->w, r->h, r->slices}};
-            ib += region_in(r, bw, bh), ob += region_out(r);
+            ib += r_in[i], ob += r_out[i];
             n_texels += (uint64_t)r->w * r->h * r->slices;
         }
         if (slot >= 0)
@@ -558,7 +657,7 @@ int vk_astc_record(VkCommandBuffer cb, VkBuffer src, VkDeviceSize src_size, cons
         if (bc) {   // the chunk's texels to BC3 blocks behind them; the image copy then takes the blocks
             mem_barrier(cb, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                         VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
-            VkDescriptorBufferInfo bdi[2] = {{sb, cap_in, cap_out}, {sb, cap_in + cap_out, cap_bc}};
+            VkDescriptorBufferInfo bdi[2] = {{sb, out_off, cap_out}, {sb, bc_off, cap_bc}};
             VkWriteDescriptorSet bw2[2];
             for (int k = 0; k < 2; k++)
                 bw2[k] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = (uint32_t)k,
@@ -569,25 +668,23 @@ int vk_astc_record(VkCommandBuffer cb, VkBuffer src, VkDeviceSize src_size, cons
             VkDeviceSize to = 0, bo = 0;
             for (int i = i0; i < i1; i++) {
                 const VkAstcRegion *r = &rg[i];
-                uint32_t bx4 = (r->w + 3) / 4, by4 = (r->h + 3) / 4;
                 BcPush pc = {.in_base = (uint32_t)(to / 4), .out_base = (uint32_t)(bo / 16), .width = r->w, .height = r->h,
-                             .bx = bx4, .bslice = bx4 * by4};
+                             .bx = bx4[i], .bslice = bx4[i] * by4[i]};
                 vkCmdPushConstants(cb, G.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
-                vkCmdDispatch(cb, (bx4 + 7) / 8, (by4 + 7) / 8, r->slices);
+                vkCmdDispatch(cb, (bx4[i] + 7) / 8, (by4[i] + 7) / 8, r->slices);
                 VkBufferImageCopy *cp = &copies[i - i0];
-                cp->bufferOffset = cap_in + cap_out + bo, cp->bufferRowLength = bx4 * 4, cp->bufferImageHeight = by4 * 4;
-                to += region_out(r), bo += region_bc(r);
+                cp->bufferOffset = bc_off + bo, cp->bufferRowLength = bx4[i] * 4, cp->bufferImageHeight = by4[i] * 4;
+                to += r_out[i], bo += r_bc[i];
             }
         }
         mem_barrier(cb, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                     VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
         vkCmdCopyBufferToImage(cb, sb, img, VK_IMAGE_LAYOUT_GENERAL, (uint32_t)(i1 - i0), copies);
         if (readback) {
-            VkBufferCopy rc = {cap_in, rb_off, out};
+            VkBufferCopy rc = {out_off, rb_off, ch->out};
             vkCmdCopyBuffer(cb, sb, readback, 1, &rc);
-            rb_off += out;
+            rb_off += ch->out;
         }
-        i0 = i1;
     }
     if (readback)
         mem_barrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_HOST_BIT,
@@ -595,7 +692,7 @@ int vk_astc_record(VkCommandBuffer cb, VkBuffer src, VkDeviceSize src_size, cons
     if (whole >= 0) vkCmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, tpool, 2 * (uint32_t)whole + 1);
     if (timed) {
         plat_mutex_lock(&t_lock);
-        t_call[id % TA].chunks = (uint32_t)chunks;
+        t_call[id % TA].chunks = (uint32_t)nc;
         plat_mutex_unlock(&t_lock);
     }
     if ((n_dispatch + (uint64_t)n) / 1024 != n_dispatch / 1024 || !n_dispatch) {
@@ -605,6 +702,7 @@ int vk_astc_record(VkCommandBuffer cb, VkBuffer src, VkDeviceSize src_size, cons
     }
     n_dispatch += (uint64_t)n;
     free(copies), free(bcp);
+    free(r_in), free(r_out), free(r_bc), free(bx), free(by), free(bx4), free(by4), free(chunks);
     vk_defer_buffer(sb, sa);
     return 1;
 }

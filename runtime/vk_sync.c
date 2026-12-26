@@ -290,11 +290,12 @@ static void completion_main(void *arg) {
             plat_mutex_lock(&st_lock);
         }
         if (reached > done) {
+            // Wake waiters first; collecting the finished memory must not delay fence_wait, so it runs outside st_lock.
+            __atomic_store_n(&done, reached, __ATOMIC_RELEASE);
+            plat_cond_broadcast(&cv_done);
             plat_mutex_unlock(&st_lock);
             vk_mem_collect();
             plat_mutex_lock(&st_lock);
-            __atomic_store_n(&done, reached, __ATOMIC_RELEASE);
-            plat_cond_broadcast(&cv_done);
         }
     }
     plat_mutex_unlock(&st_lock);

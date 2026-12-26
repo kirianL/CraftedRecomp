@@ -231,9 +231,36 @@ static void barrier(VkCommandBuffer cb, VkPipelineStageFlags2 src, VkAccessFlags
 #define ALL_RW VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT
 
 // ---------------------------------------------------------------- images
+// optimalTilingFeatures per (physical device, VkFormat): the device query ran for every image creation and rescale.
+// Direct-mapped small cache guarded by a mutex; entries store the physical device, so a recreated device misses.
+typedef struct {
+    VkPhysicalDevice phys;
+    VkFormat format;
+    VkFormatFeatureFlags features;
+    uint8_t valid;
+} FeatEntry;
+#define FEAT_CACHE_N 256
+static FeatEntry feat_cache[FEAT_CACHE_N];
+static PlatMutex feat_cache_lock = PLAT_MUTEX_INIT;
+
 static VkFormatFeatureFlags features_of(VkFormat f) {
+    VkCtx *c = vk_ctx();
+    if (!c) return 0;
+    VkPhysicalDevice phys = c->phys;
+    uint32_t idx = ((uint32_t)f * 2654435761u ^ (uint32_t)((uintptr_t)phys >> 4) * 40503u) & (FEAT_CACHE_N - 1);
+    plat_mutex_lock(&feat_cache_lock);
+    FeatEntry *e = &feat_cache[idx];
+    if (e->valid && e->phys == phys && e->format == f) {
+        VkFormatFeatureFlags r = e->features;
+        plat_mutex_unlock(&feat_cache_lock);
+        return r;
+    }
+    plat_mutex_unlock(&feat_cache_lock);
     VkFormatProperties p;
-    vkGetPhysicalDeviceFormatProperties(vk_ctx()->phys, f, &p);
+    vkGetPhysicalDeviceFormatProperties(phys, f, &p);
+    plat_mutex_lock(&feat_cache_lock);
+    *e = (FeatEntry){phys, f, p.optimalTilingFeatures, 1};
+    plat_mutex_unlock(&feat_cache_lock);
     return p.optimalTilingFeatures;
 }
 
@@ -275,16 +302,73 @@ static int bind_pool_memory(VkCtx *c, Tex *e, VkImage img, uint64_t guest_size) 
 // docs/agents/04-graphics.md, Breath of the Wild and Tears of the Kingdom sections). Vulkan does it with an uncompressed
 // view of a BLOCK_TEXEL_VIEW_COMPATIBLE image; EXTENDED_USAGE lets the BC image carry the COLOR_ATTACHMENT usage that
 // only such views support. Whether the device takes that combination for this format and shape:
+// Cached answer of vkGetPhysicalDeviceImageFormatProperties2 for block_views_ok, keyed by the properties that select
+// the image format properties (physical device, format, image type, tiling, usage, create flags). The query depends
+// only on those, so the limits (maxExtent, maxMipLevels, maxArrayLayers) are cached once per distinct key and each call
+// still checks the actual ci extent and counts against them.
+typedef struct {
+    VkPhysicalDevice phys;
+    VkFormat format;
+    VkImageType type;
+    VkImageTiling tiling;
+    VkImageUsageFlags usage;
+    VkImageCreateFlags flags;
+    VkExtent3D max_extent;
+    uint32_t max_mips, max_layers;
+    uint8_t valid, ok;
+} BvCacheEntry;
+#define BV_CACHE_N 64
+static BvCacheEntry bv_cache[BV_CACHE_N];
+static PlatMutex bv_cache_lock = PLAT_MUTEX_INIT;
+
+static uint32_t bv_key_hash(const VkImageCreateInfo *ci, VkPhysicalDevice phys) {
+    uint32_t h = 2166136261u;
+#define BV_MIX(v) (h = (h ^ (uint32_t)(v)) * 16777619u)
+    BV_MIX(ci->format);
+    BV_MIX(ci->imageType);
+    BV_MIX(ci->tiling);
+    BV_MIX(ci->usage);
+    BV_MIX(ci->flags);
+    BV_MIX((uintptr_t)phys >> 4);
+#undef BV_MIX
+    return h & (BV_CACHE_N - 1);
+}
+
 static int block_views_ok(const VkImageCreateInfo *ci) {
-    VkPhysicalDeviceImageFormatInfo2 fi = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
-                                           .format = ci->format, .type = ci->imageType, .tiling = ci->tiling,
-                                           .usage = ci->usage, .flags = ci->flags};
-    VkImageFormatProperties2 p = {.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2};
-    if (vkGetPhysicalDeviceImageFormatProperties2(vk_ctx()->phys, &fi, &p) != VK_SUCCESS) return 0;
-    const VkImageFormatProperties *q = &p.imageFormatProperties;
-    return ci->extent.width <= q->maxExtent.width && ci->extent.height <= q->maxExtent.height &&
-           ci->extent.depth <= q->maxExtent.depth && ci->mipLevels <= q->maxMipLevels &&
-           ci->arrayLayers <= q->maxArrayLayers;
+    VkCtx *c = vk_ctx();
+    if (!c) return 0;
+    VkPhysicalDevice phys = c->phys;
+    uint32_t idx = bv_key_hash(ci, phys);
+    VkExtent3D max_extent;
+    uint32_t max_mips, max_layers;
+    int ok;
+    plat_mutex_lock(&bv_cache_lock);
+    BvCacheEntry *e = &bv_cache[idx];
+    if (e->valid && e->phys == phys && e->format == ci->format && e->type == ci->imageType &&
+        e->tiling == ci->tiling && e->usage == ci->usage && e->flags == ci->flags) {
+        ok = e->ok;
+        max_extent = e->max_extent;
+        max_mips = e->max_mips;
+        max_layers = e->max_layers;
+        plat_mutex_unlock(&bv_cache_lock);
+    } else {
+        plat_mutex_unlock(&bv_cache_lock);
+        VkPhysicalDeviceImageFormatInfo2 fi = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
+                                               .format = ci->format, .type = ci->imageType, .tiling = ci->tiling,
+                                               .usage = ci->usage, .flags = ci->flags};
+        VkImageFormatProperties2 p = {.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2};
+        ok = vkGetPhysicalDeviceImageFormatProperties2(phys, &fi, &p) == VK_SUCCESS;
+        max_extent = p.imageFormatProperties.maxExtent;
+        max_mips = p.imageFormatProperties.maxMipLevels;
+        max_layers = p.imageFormatProperties.maxArrayLayers;
+        plat_mutex_lock(&bv_cache_lock);
+        *e = (BvCacheEntry){phys, ci->format, ci->imageType, ci->tiling, ci->usage, ci->flags, max_extent,
+                            max_mips, max_layers, 1, (uint8_t)ok};
+        plat_mutex_unlock(&bv_cache_lock);
+    }
+    if (!ok) return 0;
+    return ci->extent.width <= max_extent.width && ci->extent.height <= max_extent.height &&
+           ci->extent.depth <= max_extent.depth && ci->mipLevels <= max_mips && ci->arrayLayers <= max_layers;
 }
 
 // The memory the device wants for an image made from ci: 0 when it cannot lay it out. RADV on GFX9 (Vega, Renoir)
@@ -292,6 +376,9 @@ static int block_views_ok(const VkImageCreateInfo *ci) {
 // COLOR_ATTACHMENT usage and no STORAGE: that usage asks for a thin 3D layout (Mesa radv_image.c), for which the GFX9
 // address library has no swizzle mode left (gfx9addrlib.cpp), and the error is dropped; VMA then refuses the 0-byte
 // allocation. The format properties call it supported, so only the size shows it.
+// Note: vk_texture_image (vk_memory.c) asks the device again for the image it creates, to choose dedicated memory or
+// the texture pool. Sharing this query would need a vk_memory.c entry point taking the precomputed requirements;
+// vk_memory.c is owned by another worker, so the double query on the rare 3D BC block-views path stays documented here.
 static VkDeviceSize image_size(const VkImageCreateInfo *ci) {
     VkDeviceImageMemoryRequirements q = {.sType = VK_STRUCTURE_TYPE_DEVICE_IMAGE_MEMORY_REQUIREMENTS, .pCreateInfo = ci};
     VkMemoryRequirements2 r = {.sType = VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2};
@@ -1073,7 +1160,7 @@ static void upload_cpu(Tex *e, uint32_t mip_mask) {
         if (agpu) {
             uint64_t a0 = perf_begin();
             checked = vk_astc_record(cb, sb, size, ar, (int)n, e->f.astc_bw, e->f.astc_bh, e->f.astc_srgb, e->f.astc_bc,
-                                     e->pub.image, e->pub.aspect, rbuf);
+                                     e->pub.image, e->pub.aspect, rbuf, 0);
             perf_end(PERF_ASTC, a0);
             if (!checked)
                 log_limited(&n_undecoded, "ASTC texture %#llx (fmt %#x %ux%u) not decoded on the GPU: left as it was",
@@ -1081,7 +1168,6 @@ static void upload_cpu(Tex *e, uint32_t mip_mask) {
         } else {
             vkCmdCopyBufferToImage(cb, sb, e->pub.image, VK_IMAGE_LAYOUT_GENERAL, k1 - k0, rg + k0);
         }
-        barrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, ALL_RW);
         vk_upload_end();
         if (!acheck && vk_upload_held() > UPLOAD_HELD_MAX) vk_upload_flush(0);
     }
@@ -1143,17 +1229,17 @@ static int upload_gpu(Tex *e, uint32_t mip_mask) {
     for (uint32_t lv = 0; ok && lv < levels; lv++) {
         if (lv < 32 && !(mip_mask & (1u << lv))) continue;
         for (uint32_t ly = 0; ok && ly < layers; ly++) {
-            uint32_t row_bytes, rows, slices, gbpb;
+            uint32_t row_bytes, rows, slices, gbpb, gobs_x;
             uint64_t base;
             unsigned th, td;
             uint32_t w = mip(d->width, lv), h = one_d ? 1 : mip(d->height, lv), sl = is3d ? mip(d->depth, lv) : 1;
-            if (nvn_deswizzle_geom(d, lv, ly, &row_bytes, &rows, &slices, &base, &th, &td, &gbpb) || gbpb != (uint32_t)bpb ||
-                base >= t->L.size || rows != (h + bh - 1) / bh || slices != sl) {
+            if (nvn_deswizzle_geom2(d, lv, ly, &row_bytes, &rows, &slices, &base, &th, &td, &gbpb, &gobs_x) ||
+                gbpb != (uint32_t)bpb || base >= t->L.size || rows != (h + bh - 1) / bh || slices != sl) {
                 ok = 0;
                 break;
             }
-            uint64_t bhg = 1ull << th, bdg = 1ull << td, gobs_x = nvn_tex_level_gobs_x(d, lv);
             if (!gobs_x) { ok = 0; break; }
+            uint64_t bhg = 1ull << th, bdg = 1ull << td;
             uint64_t blocks_y = (rows + 8 * bhg - 1) / (8 * bhg), blocks_z = (slices + bdg - 1) / bdg;
             uint64_t segs = gobs_x * blocks_y * blocks_z * (32ull << (th + td)), room = (t->L.size - base) / 16;
             if (segs > room) segs = room;
@@ -1177,9 +1263,9 @@ static int upload_gpu(Tex *e, uint32_t mip_mask) {
     n = k;
     VkCtx *c = vk_ctx();
     VkCommandBuffer cb = vk_upload_begin();
-    // Earlier GPU writes into the pool (copies, shaders) before the reads; the image's earlier uses before its copy.
     barrier(cb, ALL_RW, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT,
             VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    // Batch start visibility and ordering come from the global barrier vk_memory.c records when it opens a batch.
     for (uint32_t k0 = 0, k1; k0 < n; k0 = k1) {
         VkDeviceSize size = 0;
         for (k1 = k0; k1 < n; k1++) {
@@ -1208,12 +1294,19 @@ static int upload_gpu(Tex *e, uint32_t mip_mask) {
             vk_defer_buffer(sb, sa);
             break;
         }
-        barrier(cb, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-                VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+        // The deswizzle compute wrote the scratch buffer: the ASTC decode (direct binding, or its fallback copy) or
+        // the image copy reads it next.
+        if (agpu)
+            barrier(cb, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                    VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT,
+                    VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT);
+        else
+            barrier(cb, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                    VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
         if (agpu) {
             uint64_t a0 = perf_begin();
             if (!vk_astc_record(cb, sb, size, ar + k0, (int)(k1 - k0), e->f.astc_bw, e->f.astc_bh, e->f.astc_srgb,
-                                e->f.astc_bc, e->pub.image, e->pub.aspect, VK_NULL_HANDLE))
+                                e->f.astc_bc, e->pub.image, e->pub.aspect, VK_NULL_HANDLE, 1))
                 log_limited(&n_undecoded, "ASTC texture %#llx (fmt %#x %ux%u) not decoded on the GPU: left as it was",
                             (unsigned long long)e->pub.addr, d->format, d->width, d->height);
             perf_end(PERF_ASTC, a0);
@@ -1263,24 +1356,16 @@ static int upload_gpu(Tex *e, uint32_t mip_mask) {
             vmaDestroyBuffer(c->vma, rb, ra);
             if ((n_checked & 1023) == 0 || n_checked < 2)
                 rt_log("vk: deswizzle check: %lld regions compared, %lld differ", (long long)n_checked, (long long)n_differ);
-            cb = vk_upload_begin();
-            barrier(cb, ALL_RW, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT,
-                    VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT);
+            cb = vk_upload_begin();   // a new batch opens with the global start barrier
             continue;
         }
         vk_defer_buffer(sb, sa);
         if (k1 < n && vk_upload_held() > UPLOAD_HELD_MAX) {   // submit what is recorded, go on in a new batch
-            barrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                    VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, ALL_RW);
             vk_upload_end();
-            vk_upload_flush(0);
-            cb = vk_upload_begin();
-            barrier(cb, ALL_RW, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT,
-                    VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT);
+            vk_upload_flush(0);   // the batch's closing barrier covers what was recorded
+            cb = vk_upload_begin();   // and the new batch opens with the global start barrier
         }
     }
-    barrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-            VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, ALL_RW);
     vk_upload_end();
     if (vk_upload_held() > UPLOAD_HELD_MAX) vk_upload_flush(0);
     free(dr), free(rg), free(ar);
@@ -2182,10 +2267,11 @@ static void texels_read_take(const Tex *e, const Region *g, const TexRead *t, ui
     vmaDestroyBuffer(vk_ctx()->vma, t->sb, t->sa);
 }
 
-// Image <-> caller rows through a staging buffer; the GPU copy is waited for.
+// Image <-> caller rows through a staging buffer. Reads wait for the batch (flush(1)); writes are recorded into the open
+// upload batch, whose staging ownership frees the buffer when the batch completes, and submitted before the next
+// submission that samples the image (the replay's vk_upload_flush(0)), so WriteTexels does not wait for the GPU.
 static int image_texels(Tex *e, const Region *g, const NVNcopyRegion *r, uint8_t *mem, int write) {
     static volatile int32_t n_astc, n_ds;
-    VkCtx *c = vk_ctx();
     VkImageAspectFlags aspect;
     // The CPU reads or writes the game's texels: a render-scaled image goes back to the game's size first
     if (e->pub.scale != 1) vk_texture_demote_locked(&e->pub, "the CPU reads or writes their texels");
@@ -2207,8 +2293,8 @@ static int image_texels(Tex *e, const Region *g, const NVNcopyRegion *r, uint8_t
     size_t texels = (size_t)w * h, ib = agpu ? 0 : astc ? 4 : rgb ? (size_t)g->bpb / 3 * 4 : 0;
     size_t slice = ib ? texels * ib : g->wb * g->hb;   // agpu: the raw blocks, decoded by vk_astc_record
     VkBuffer sb;
-    VmaAllocation sa;
-    uint8_t *stg = vk_staging(slice * (size_t)g->nz, &sb, &sa);
+    VkCommandBuffer cb = vk_upload_begin();   // the open batch owns the staging buffer (alloc NULL below) and frees it
+    uint8_t *stg = vk_staging(slice * (size_t)g->nz, &sb, NULL);
     VkBufferImageCopy *rg = calloc((size_t)g->nz, sizeof *rg);
     for (int z = 0; z < g->nz; z++) {
         uint8_t *s = stg + slice * (size_t)z;
@@ -2232,8 +2318,9 @@ static int image_texels(Tex *e, const Region *g, const NVNcopyRegion *r, uint8_t
                                     .imageOffset = {r->xoffset, r->yoffset, g->is3d ? r->zoffset + z : 0},
                                     .imageExtent = {w, h, 1}};
     }
-    VkCommandBuffer cb = vk_upload_begin();
-    vmaFlushAllocation(c->vma, sa, 0, VK_WHOLE_SIZE);
+    // The batch flushes the staging allocation at submit, and its closing barrier covers the visibility to later
+    // submissions. One initial barrier keeps earlier commands of this batch (an upload or a previous WriteTexels into
+    // the same image) ordered before this write.
     barrier(cb, ALL_RW, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
     int done = 0;
     // A BC3 image takes whole 4x4 blocks, or a part that ends on the mip's edge; a region of a 5x5 or 6x6 footprint
@@ -2248,18 +2335,15 @@ static int image_texels(Tex *e, const Region *g, const NVNcopyRegion *r, uint8_t
                                    .layer = rg[z].imageSubresource.baseArrayLayer, .offset = rg[z].imageOffset};
         uint64_t a0 = perf_begin();
         done = vk_astc_record(cb, sb, slice * (size_t)g->nz, ar, g->nz, e->f.astc_bw, e->f.astc_bh, e->f.astc_srgb, e->f.astc_bc,
-                              e->pub.image, aspect, VK_NULL_HANDLE);
+                              e->pub.image, aspect, VK_NULL_HANDLE, 0);
         perf_end(PERF_ASTC, a0);
         free(ar);
     }
     if (!agpu) vkCmdCopyBufferToImage(cb, sb, e->pub.image, VK_IMAGE_LAYOUT_GENERAL, (uint32_t)g->nz, rg);
     else if (!done) log_limited(&n_astc, "WriteTexels of ASTC texture %#llx not decoded on the GPU: left as it was",
                                 (unsigned long long)e->pub.addr);
-    barrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, ALL_RW);
     vk_upload_end();
-    vk_upload_flush(1);
     free(rg);
-    vmaDestroyBuffer(c->vma, sb, sa);
     return 1;
 }
 

@@ -34,21 +34,30 @@ uint64_t nvn_bl_offset(uint32_t x, uint32_t y, uint32_t z, uint32_t row_bytes, u
 static uint32_t mip(uint32_t s, unsigned l) { s >>= l; return s ? s : 1; }
 
 // Geometry of one level: bytes per row of blocks, block rows, slices, where the level and layer start in the storage,
-// and the level's block height and depth. -1 for textures the copy does not handle.
-int nvn_deswizzle_geom(const nvn_texdesc *d, unsigned level, unsigned layer,
-                       uint32_t *row_bytes, uint32_t *rows, uint32_t *slices, uint64_t *base, unsigned *th, unsigned *td, uint32_t *bpb) {
+// and the level's block height and depth. -1 for textures the copy does not handle. gobs_x, when not NULL, receives
+// the level width in 64-byte GOB columns.
+int nvn_deswizzle_geom2(const nvn_texdesc *d, unsigned level, unsigned layer,
+                        uint32_t *row_bytes, uint32_t *rows, uint32_t *slices, uint64_t *base, unsigned *th, unsigned *td,
+                        uint32_t *bpb, uint32_t *gobs_x) {
     if (d->target == 5 || d->target == 6 || d->target == 10 || nvn_tex_is_linear(d) || d->samples > 1) return -1;   // MS / BUFFER / LINEAR
-    int bw, bh; *bpb = (uint32_t)nvn_fmt_bpb(d->format, &bw, &bh);
-    if (!*bpb || level >= (d->levels ? d->levels : 1)) return -1;
-    nvn_texlayout L; nvn_tex_layout(d, &L);
-    if (layer >= L.layers) return -1;
+    nvn_texbase b;
+    int block_linear = nvn_tex_base_geom(d, &b);
+    *bpb = b.bpb;
+    if (!*bpb || level >= (d->levels ? d->levels : 1) || !block_linear) return -1;
+    if (layer >= (b.layered ? b.z : 1)) return -1;
     int one_d = d->target == 0 || d->target == 3;
     uint32_t w = mip(d->width, level), h = one_d ? 1 : mip(d->height, level);
     *slices = d->target == 2 ? mip(d->depth ? d->depth : 1, level) : 1;
-    *row_bytes = (w + bw - 1) / bw * *bpb; *rows = (h + bh - 1) / bh;
-    *base = (uint64_t)layer * L.layer_size + nvn_tex_level_offset(d, level);
-    nvn_tex_level_tiles(d, level, th, td);
+    *row_bytes = (w + b.bw - 1) / b.bw * *bpb; *rows = (h + b.bh - 1) / b.bh;
+    *base = (uint64_t)layer * b.layer_size + nvn_tex_base_level_offset(&b, level);
+    nvn_tex_base_level_tiles(&b, level, th, td);
+    if (gobs_x) *gobs_x = nvn_tex_base_level_gobs_x(&b, level);
     return 0;
+}
+
+int nvn_deswizzle_geom(const nvn_texdesc *d, unsigned level, unsigned layer,
+                       uint32_t *row_bytes, uint32_t *rows, uint32_t *slices, uint64_t *base, unsigned *th, unsigned *td, uint32_t *bpb) {
+    return nvn_deswizzle_geom2(d, level, layer, row_bytes, rows, slices, base, th, td, bpb, NULL);
 }
 
 // nvn_bl_offset per row instead of per 16 bytes: within a row, GOB column k starts k blocks further, and the four
@@ -93,9 +102,8 @@ static int move(const nvn_texdesc *d, unsigned level, unsigned layer, uint8_t *b
         }
         return 0;
     }
-    uint32_t row_bytes, rows, slices, bpb; uint64_t base; unsigned th, td;
-    if (nvn_deswizzle_geom(d, level, layer, &row_bytes, &rows, &slices, &base, &th, &td, &bpb)) return -1;
-    uint32_t gobs_x = nvn_tex_level_gobs_x(d, level);
+    uint32_t row_bytes, rows, slices, bpb, gobs_x; uint64_t base; unsigned th, td;
+    if (nvn_deswizzle_geom2(d, level, layer, &row_bytes, &rows, &slices, &base, &th, &td, &bpb, &gobs_x)) return -1;
     if (!gobs_x || pitch < row_bytes) return -1;
     tex_bl_copy_gobs(bl + base, lin, pitch, row_bytes, gobs_x, rows, slices, th, td, to_linear);
     return 0;
@@ -117,9 +125,8 @@ int nvn_texels_box(const nvn_texdesc *d, unsigned level, unsigned layer, uint32_
         }
         return 0;
     }
-    uint32_t row_bytes, nrows, slices, bpb; uint64_t base; unsigned th, td;
-    if (nvn_deswizzle_geom(d, level, layer, &row_bytes, &nrows, &slices, &base, &th, &td, &bpb)) return -1;
-    uint32_t gobs_x = nvn_tex_level_gobs_x(d, level);
+    uint32_t row_bytes, nrows, slices, bpb, gobs_x; uint64_t base; unsigned th, td;
+    if (nvn_deswizzle_geom2(d, level, layer, &row_bytes, &nrows, &slices, &base, &th, &td, &bpb, &gobs_x)) return -1;
     if (!gobs_x || x + (uint64_t)wb > row_bytes || y + (uint64_t)h > nrows || z >= slices) return -1;
     for (uint32_t r = 0; r < h; r++) {
         uint8_t *q = ln + r * pitch;
