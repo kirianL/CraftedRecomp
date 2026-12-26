@@ -649,10 +649,16 @@ int main(int argc, char **argv) {
     setvbuf(stderr, NULL, _IONBF, 0);
     plat_crash_hook(crash_handler);
     parse_trace();
+    ov_system_init_observers();
     prof_start();
     // Timed guest waits (kernel.c block_inner) sleep in whole milliseconds; at the default 15.6 ms tick a 1 ms wait
     // costs a full tick. CRAFTED_TIMER_1MS=0 keeps the default for comparison.
     if (cfg_bool("CRAFTED_TIMER_1MS")) plat_timer_1ms();
+    int pf = plat_power_full();
+    rt_log("power: full performance opt-out %s", pf ? "on" : "unavailable");
+    char why[128] = "";
+    int pc = plat_perf_core_setup(why, sizeof why);
+    if (pc > 0 || why[0]) rt_log("power: P-cores %s (%s)", pc > 0 ? "enabled" : "off", why);
     cfg = (RtConfig){.exefs = rt_default_exefs, .romfs = rt_default_romfs,
                      .profile = cfg_get("CRAFTED_PROFILE_DIR") ? cfg_get("CRAFTED_PROFILE_DIR") : "build/profile"};
     const char *mode = NULL, *script = NULL;

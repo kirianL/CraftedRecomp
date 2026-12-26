@@ -572,7 +572,9 @@ void input_rumble(float low, float high) {
     plat_mutex_lock(&rumble_lock);
     rumble_want[0] = low;
     rumble_want[1] = high;
-    rumble_push(0);
+    if (pad && !rumble_muted && !rumble_failed &&
+        (low > 0.0f || high > 0.0f || rumble_sent[0] != 0 || rumble_sent[1] != 0))
+        rumble_push(0);
     plat_mutex_unlock(&rumble_lock);
 }
 
@@ -581,7 +583,8 @@ void input_apply_rumble(void) {
     pct = pct < 0 ? 0 : pct > RUMBLE_PCT_MAX ? RUMBLE_PCT_MAX : pct;
     plat_mutex_lock(&rumble_lock);
     rumble_pct = pct;
-    rumble_push(1);
+    if (pad && (rumble_thr || rumble_sent[0] || rumble_sent[1] || rumble_want[0] > 0.0f || rumble_want[1] > 0.0f))
+        rumble_push(1);
     plat_mutex_unlock(&rumble_lock);
     rt_log("input: rumble %d%%", pct);
 }
@@ -589,7 +592,8 @@ void input_apply_rumble(void) {
 static void rumble_mute(int on) {
     plat_mutex_lock(&rumble_lock);
     rumble_muted = on;
-    rumble_push(1);
+    if (pad && (rumble_thr || rumble_sent[0] || rumble_sent[1] || rumble_want[0] > 0.0f || rumble_want[1] > 0.0f))
+        rumble_push(1);
     plat_mutex_unlock(&rumble_lock);
 }
 

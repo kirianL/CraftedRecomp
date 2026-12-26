@@ -57,9 +57,11 @@ static uint32_t decode(Decoder *d, IpcBuffer in, IpcBuffer out, uint32_t *sample
         return 0;
     }
     int16_t *pcm = ipc_guest(out.addr, out.size);
+    int away = kern_core_away();
     int got = size ? opus_decode(d->opus, p + HWOPUS_PACKET_HEADER, (opus_int32)size, pcm,
                                  (int)(out.size / (2u * (unsigned)d->param.channels)), 0)
                    : 0;
+    kern_core_back(&away);
     if (got < 0) {
         if (d->failed++ < 8)
             rt_log("hwopus: libopus refused a %u-byte packet (%s); %llu samples of silence", size, opus_strerror(got),

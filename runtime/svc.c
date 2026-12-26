@@ -176,17 +176,27 @@ static void svc_body(Cpu *c, uint32_t imm, uint64_t pc) {
         svc_fatal(c, imm, pc, "not handled by ipc.c");
     case 0x01: {   // SetHeapSize(x1 size -> x1 address)
         uint64_t a = 0;
+        int away = kern_core_away();
         uint32_t r = mem_set_heap_size(x[1], &a);
+        kern_core_back(&away);
         x[0] = r;
         if (!r) x[1] = a;
         return;
     }
     case 0x02: x[0] = mem_set_permission(x[0], x[1], (uint32_t)x[2]); return;
     case 0x03: x[0] = mem_set_attribute(x[0], x[1], (uint32_t)x[2], (uint32_t)x[3]); return;
-    case 0x04:   // MapMemory(x0 dst, x1 src, x2 size)
+    case 0x04: {   // MapMemory(x0 dst, x1 src, x2 size)
+        int away = x[2] >= 65536 ? kern_core_away() : 0;
         x[0] = on_main_stack(x[0], x[2]) ? KERN_R_INVALID_STATE_MEM : mem_map(x[0], x[1], x[2]);
+        kern_core_back(&away);
         return;
-    case 0x05: x[0] = mem_unmap(x[0], x[1], x[2]); return;
+    }
+    case 0x05: {   // UnmapMemory(x0 dst, x1 src, x2 size)
+        int away = x[2] >= 65536 ? kern_core_away() : 0;
+        x[0] = mem_unmap(x[0], x[1], x[2]);
+        kern_core_back(&away);
+        return;
+    }
     case 0x06: {   // QueryMemory(x0 MemoryInfo*, x2 address -> w1 page info)
         RtMemoryInfo mi;
         uint32_t r = mem_query(x[2], &mi);
@@ -196,8 +206,18 @@ static void svc_body(Cpu *c, uint32_t imm, uint64_t pc) {
         x[1] = 0;
         return;
     }
-    case 0x2C: x[0] = mem_map_physical(x[0], x[1]); return;
-    case 0x2D: x[0] = mem_unmap_physical(x[0], x[1]); return;
+    case 0x2C: {   // MapPhysicalMemory
+        int away = kern_core_away();
+        x[0] = mem_map_physical(x[0], x[1]);
+        kern_core_back(&away);
+        return;
+    }
+    case 0x2D: {   // UnmapPhysicalMemory
+        int away = kern_core_away();
+        x[0] = mem_unmap_physical(x[0], x[1]);
+        kern_core_back(&away);
+        return;
+    }
     case 0x26: {   // Break(x0 reason, x1 info, x2 info size); bit 31 of the reason: notification only
         uint32_t result = 0;
         if (x[1] && x[2] >= 4 && readable(x[1], 4)) memcpy(&result, (const void *)(uintptr_t)x[1], 4);

@@ -44,7 +44,7 @@ static void vsync_thread(void *arg) {
     for (;;) {
         next += 16666667;
         uint64_t now = kern_now_ns();
-        if (next > now) plat_sleep_ns(next - now);
+        if (next > now) plat_wait_ns(next - now);
         else next = now;
         kern_signal_system_event(vsync_event);
     }

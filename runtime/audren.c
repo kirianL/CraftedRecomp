@@ -197,6 +197,7 @@ static void request_update(AudioRenderer *r, const uint8_t *input, uint64_t in_s
     memcpy(&h, input, sizeof h);
     need(h.total <= in_size, "update total size");
     Reader in = {input + sizeof h, input + h.total};
+    int away = kern_core_away();
     plat_mutex_lock(&r->lock);
     r->revision = h.revision;
     const int vc = r->param.voice_count, ec = r->param.effect_count, sc = r->param.sink_count,
@@ -316,6 +317,7 @@ static void request_update(AudioRenderer *r, const uint8_t *input, uint64_t in_s
     w += AUDREN_BEHAVIOR_OUT;     // behavior: no errors
     memcpy(w, &r->elapsed_frames, 8);
     plat_mutex_unlock(&r->lock);
+    kern_core_back(&away);
 }
 
 // ---- render tick: one frame each time the output device has taken the ring below its target (audio_mixer_pace_ns),

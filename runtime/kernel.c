@@ -71,6 +71,8 @@ struct RtThread {
     int wkind, woke;
     uint64_t waddr, wkey;
     uint32_t wtag, wres;
+    void *wsync_objs[64];      // underlying objects of the current WaitSynchronization's handles
+    int wsync_n;
     uint64_t wseq;             // registration order: equal priority wakes first come first
     RtThread *next;            // wait list
     RtThread *all;             // every thread
@@ -244,10 +246,15 @@ static void wake(RtThread *t, uint32_t res) {
     plat_cond_signal(&t->cv);
 }
 
-static void wake_sync_waiters(void) {
+static void wake_sync_waiters(void *obj) {
     for (RtThread *w = g_wait; w;) {
         RtThread *n = w->next;
-        if (w->wkind == W_SYNC) wake(w, (uint32_t)-1);
+        if (w->wkind == W_SYNC) {
+            int match = !obj;
+            for (int i = 0; !match && i < w->wsync_n; i++)
+                if (w->wsync_objs[i] == obj) match = 1;
+            if (match) wake(w, (uint32_t)-1);
+        }
         w = n;
     }
 }
@@ -428,7 +435,7 @@ static void ap_init(void) {
         } else {
             g_gen_lo = lo;
             g_gen_hi = hi;
-            kern_host_track = 1;
+            if (g_ap_int) kern_host_track = 1;
         }
     }
     rt_log("kernel: asynchronous preemption of virtual cores %s, priority inheritance and preemption disable %s; lifted "
@@ -1056,10 +1063,15 @@ static void core_take(RtThread *t) {
     }
     core_kick();
     if (g_diag > 0) t->dg_cls = dg_class0(t);
-    if (g_ap_int && t->target && t->cur_core < 0) {   // most waits end within microseconds: spin before interrupting
+    if (g_ap_int && t->target && t->cur_core < 0 && __atomic_load_n(&t->target->host_depth, __ATOMIC_RELAXED) == 0 &&
+        !ap_disabled(t->target)) {   // most waits end within microseconds: spin before interrupting
         uint64_t end = kern_now_ns() + AP_FIRST_NS;
         unlock();
-        while (__atomic_load_n(&t->cur_core, __ATOMIC_RELAXED) < 0 && kern_now_ns() < end) plat_pause();
+        uint32_t it = 0;
+        while (__atomic_load_n(&t->cur_core, __ATOMIC_RELAXED) < 0) {
+            if ((++it & 31u) == 0 && kern_now_ns() >= end) break;
+            plat_pause();
+        }
         lock();
         if (t->cur_core >= 0) g_ap_spin_ok++;
     } else if (t->cur_core < 0) {   // a holder may block or yield any moment (kspin_ns)
@@ -1529,7 +1541,7 @@ static void thread_finish(RtThread *t) {
     if (t->hthr) plat_intr_free(t->hthr);   // no waiter interrupts a thread without a core
     t->hthr = NULL;
     t->exited = 1;
-    wake_sync_waiters();
+    wake_sync_waiters(t);
     if (t->closed) thr_free(t);
     unlock();
 }
@@ -1642,12 +1654,12 @@ void kern_run_on_guest_main(void (*fn)(Cpu *c)) {
 // The OS timer ends a wait late by up to PLAT_WAIT_LATE_NS (Windows' high-resolution waitable timer: 0.3-0.5 ms; the
 // SDK's 20 us polling sleeps, main thread and job workers, about 1.5 per frame each, took 460-515 us). Sleeps up to
 // twice that spin on the clock instead (1 ms on Windows, 120 us on Linux); the virtual core is already given up.
-#define SLEEP_SPIN_NS (2 * PLAT_WAIT_LATE_NS)
+#define SLEEP_SPIN_NS 300000ull
 static void sleep_ns(RtThread *t, int64_t ns) {
     (void)t;
     if (ns <= SLEEP_SPIN_NS) {
         uint64_t end = kern_now_ns() + (uint64_t)ns;
-        while (kern_now_ns() < end) plat_pause();
+        for (uint32_t it = 0; (it & 15u) || kern_now_ns() < end; it++) plat_pause();
         return;
     }
     plat_wait_ns((uint64_t)ns);
@@ -2029,7 +2041,7 @@ int kern_svc(Cpu *c, uint32_t imm) {
             if (r == R_BAD_HANDLE) rt_log("kernel: event svc %#x: invalid handle %#x", imm, h);
         } else if (imm == 0x11) {
             e->signaled = 1;
-            wake_sync_waiters();
+            wake_sync_waiters(e);
         } else if (imm == 0x17 && !e->signaled) {
             r = R_BAD_STATE;
         } else {
@@ -2058,15 +2070,25 @@ int kern_svc(Cpu *c, uint32_t imm) {
         // object leaves it pending. A cancel that wakes this wait (CancelSynchronization wakes it with R_CANCELLED; a
         // signal wakes it with -1 to look again) ends it cancelled, signalled objects or not.
         uint32_t woke = 0;
+        int put = 0;
         for (;;) {
             if (woke == R_CANCELLED) {
                 t->cancel = 0;
                 r = R_CANCELLED;
                 break;
             }
+            t->wsync_n = 0;
             int bad = 0;
-            for (int i = 0; i < n && idx < 0; i++)
-                if (sig_obj(hs[i], &bad)) idx = i;
+            for (int i = 0; i < n && idx < 0; i++) {
+                if (sig_obj(hs[i], &bad)) {
+                    idx = i;
+                    break;
+                }
+                unsigned idx_h = hs[i] - 0x1000;
+                if (idx_h > 0 && idx_h < MAX_H && (g_h[idx_h].type == O_THREAD || g_h[idx_h].type == O_EVENT_R))
+                    t->wsync_objs[t->wsync_n++] = g_h[idx_h].obj;
+                if (bad) break;
+            }
             if (bad) {
                 r = R_BAD_HANDLE;
                 break;
@@ -2095,12 +2117,21 @@ int kern_svc(Cpu *c, uint32_t imm) {
             }
             t->wobj = n ? hs[0] | (uint64_t)n << 32 : 0;
             g_sync_blocks++;
-            woke = block(t, W_SYNC, left);
+            if (!put) {
+                core_put(t);
+                acct(t, S_SYNC);
+                t->nblk++;
+                put = 1;
+            }
+            t->waker = 0;
+            woke = block_inner(t, W_SYNC, left);
             if (woke == R_TIMEOUT) {
                 r = R_TIMEOUT;
                 break;
             }
         }
+        t->wsync_n = 0;
+        if (put) core_take(t);
         unlock();
         x[0] = r;
         x[1] = idx >= 0 ? (uint64_t)idx : 0;
@@ -2134,9 +2165,9 @@ uint32_t kern_handle_new(int kind, void *obj) {
 }
 
 void *kern_handle_get(uint32_t h, int kind) {
-    lock();
+    plat_mutex_lock_shared(&G);
     void *o = h_peek(h, kind);
-    unlock();
+    plat_mutex_unlock_shared(&G);
     return o;
 }
 
@@ -2166,7 +2197,7 @@ void kern_event_signal(uint32_t hw) {
     Event *e = h_peek(hw, O_EVENT_W);
     if (!e) rt_fatal("kern_event_signal: %#x is not a writable event handle", hw);
     e->signaled = 1;
-    wake_sync_waiters();
+    wake_sync_waiters(e);
     unlock();
 }
 

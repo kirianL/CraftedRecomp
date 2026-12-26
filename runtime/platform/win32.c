@@ -463,7 +463,7 @@ void plat_wait_ns(uint64_t ns) {
 void plat_sleep_ns(uint64_t ns) {
     uint64_t end = plat_now_ns() + ns;
     if (ns > PLAT_SPIN_NS) plat_wait_ns(ns - PLAT_SPIN_NS);
-    while (plat_now_ns() < end) SwitchToThread();
+    while (plat_now_ns() < end) plat_pause();
 }
 
 void plat_sleep_ms(uint32_t ms) { Sleep(ms); }

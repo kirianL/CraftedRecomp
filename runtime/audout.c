@@ -38,6 +38,7 @@ _Static_assert(sizeof(AudioOutBuffer) == 0x28, "AudioOutBuffer");
 
 typedef struct {
     PlatMutex lock;
+    PlatCond cv;
     PlatThread *thread;
     volatile int32_t running;
     uint32_t state, channels, event;               // event: writable handle
@@ -158,19 +159,32 @@ static void trace_device(AudioOut *o, uint64_t now) {
 // Gives the head buffers back as they play, while started.
 static void play_thread(void *p) {
     AudioOut *o = p;
+    plat_mutex_lock(&o->lock);
     while (plat_cas32(&o->running, 0, 0)) {
+        int slept = 0;
+        while (plat_cas32(&o->running, 0, 0) && (o->state != STATE_STARTED || !o->nqueued)) {
+            if (o->dev) release_on_device(o, kern_now_ns());
+            slept = 1;
+            plat_cond_wait(&o->cv, &o->lock);
+        }
+        if (!plat_cas32(&o->running, 0, 0)) break;
         int signal = 0;
         uint64_t now = kern_now_ns();
-        plat_mutex_lock(&o->lock);
+        if (slept && o->dev) {
+            o->tick_ns = now;
+            device_anchor(o, now);
+        }
         if (o->dev) {
             signal = release_on_device(o, now);
             if (rt_trace & RT_TRACE_AUDIO) trace_device(o, now);
-        } else if (o->state == STATE_STARTED)
+        } else
             signal = release_on_host_clock(o, now);
         plat_mutex_unlock(&o->lock);
         if (signal) kern_event_signal(o->event);
-        plat_sleep_ns(1000000);
+        plat_wait_ns(4000000);
+        plat_mutex_lock(&o->lock);
     }
+    plat_mutex_unlock(&o->lock);
 }
 
 static IpcBuffer in_buffer(const IpcRequest *rq) {
@@ -195,6 +209,7 @@ static void audio_out_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *
             o->tick_ns = kern_now_ns();
             device_anchor(o, o->tick_ns);
         }
+        if (rq->cmd == 1 && o->state == STATE_STARTED) plat_cond_signal(&o->cv);
         plat_mutex_unlock(&o->lock);
         return;
     case 3: case 7: {   // AppendAudioOutBuffer(Auto)(u64 tag, AudioOutBuffer)
@@ -221,6 +236,7 @@ static void audio_out_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *
             o->queued[o->nqueued] = tag;
             o->queued_end[o->nqueued] = o->put;
             o->queued_samples[o->nqueued++] = bytes / (2ull * o->channels);
+            if (r == 0) plat_cond_signal(&o->cv);
         }
         plat_mutex_unlock(&o->lock);
         rs->result = r;
@@ -292,7 +308,10 @@ static void audio_out_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *
 
 static void audio_out_close(void *p) {
     AudioOut *o = p;
+    plat_mutex_lock(&o->lock);
     plat_xchg32(&o->running, 0);
+    plat_cond_signal(&o->cv);
+    plat_mutex_unlock(&o->lock);
     int away = kern_core_away();
     plat_thread_join(o->thread);
     kern_core_back(&away);
@@ -339,11 +358,14 @@ void audout_manager_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *rs
         AudioOut *o = calloc(1, sizeof *o);
         if (!o) rt_fatal("audout: allocation");
         plat_mutex_init(&o->lock);
+        plat_cond_init(&o->cv);
         o->state = STATE_STOPPED;
         o->channels = channels == 6 ? 6 : 2;
         o->volume = 1.0f;
         o->event = kern_event_new();
+        int away = kern_core_away();
         o->dev = audio_dev_open(o->channels);
+        kern_core_back(&away);
         if (o->dev) audio_dev_pause(o->dev, 1);   // until StartAudioOut
         o->tick_ns = kern_now_ns();
         o->running = 1;

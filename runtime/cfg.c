@@ -21,10 +21,11 @@
 #include "platform/platform.h"
 
 // ---- settings.ini
-#define FILE_MAX 128   // the settings and up to 40 bindings (input.c)
+#define FILE_MAX 160   // the settings and up to 40 bindings (input.c)
 static struct { char name[64]; const char *volatile value; } file_vals[FILE_MAX];   // value "" = removed
 static volatile int32_t file_n;
 static PlatMutex file_lock = PLAT_MUTEX_INIT;   // cfg_set and cfg_load; readers go without it
+static volatile uint32_t cfg_gen;               // bumped on every completed cfg_load / cfg_save; 0: not loaded yet
 // Frozen after cfg_load, before the window or renderer starts. Later resizes must use the same console
 // mode and aspect as the running game even if the player saved different settings for the next run.
 static struct { const char *name, *value; } startup[] = {
@@ -42,6 +43,12 @@ static const char *file_get(const char *name) {
             return v && *v ? v : NULL;
         }
     return NULL;
+}
+
+// The value without the hot cache or file_lock: environment, then settings.ini, then the default.
+static const char *cfg_value_raw(const char *name) {
+    const char *v = cfg_get(name);
+    return v ? v : cfg_default(name);
 }
 
 // Under file_lock. 0 when the table is full.
@@ -99,7 +106,8 @@ void cfg_load(const char *profile) {
     }
     free(text);
     for (size_t i = 0; i < sizeof startup / sizeof *startup; i++)
-        startup[i].value = cfg_value(startup[i].name);
+        startup[i].value = cfg_value_raw(startup[i].name);
+    __atomic_fetch_add(&cfg_gen, 1, __ATOMIC_RELEASE);
     plat_mutex_unlock(&file_lock);
 }
 
@@ -134,8 +142,10 @@ int cfg_save(const CfgEdit *edits, int count) {
     if (!out) goto done;
     plat_file_mkdir_p(profile_dir);
     ok = plat_file_write_atomic(file_path, out, len);
-    if (ok)
+    if (ok) {
         for (int i = 0; i < count; i++) file_put(edits[i].name, copies[i]);
+        __atomic_fetch_add(&cfg_gen, 1, __ATOMIC_RELEASE);
+    }
 done:
     if (!ok) {
         for (int i = 0; i < count; i++) free(copies[i]);
@@ -161,9 +171,71 @@ const char *cfg_get(const char *name) {
 
 const char *cfg_file_get(const char *name) { return file_get(name); }
 
+// Lock-free hot cache of cfg_value results: cfg_value runs on every thread and frame, while settings.ini
+// changes rarely (cfg_load once, cfg_save from the PC Settings page). Entries are (name, value, generation);
+// a change under file_lock bumps cfg_gen so older entries stop matching and are replaced on the next read.
+// Values in the cache are never freed (the same invariant as file_put).
+#define VAL_CACHE_MAX 64
+static struct {
+    const char *lit;              // fast hint: the name pointer the entry was stored with (callers pass literals)
+    char name[64];
+    const char *volatile val;
+    volatile uint32_t gen;
+} val_cache[VAL_CACHE_MAX];
+static volatile int32_t val_cache_n;
+
 const char *cfg_value(const char *name) {
-    const char *v = cfg_get(name);
-    return v ? v : cfg_default(name);
+    uint32_t g = __atomic_load_n(&cfg_gen, __ATOMIC_ACQUIRE);
+    if (!g) return cfg_value_raw(name);
+    int n = __atomic_load_n(&val_cache_n, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < n; i++)
+        if ((val_cache[i].lit == name || !strcmp(val_cache[i].name, name)) &&
+            __atomic_load_n(&val_cache[i].gen, __ATOMIC_ACQUIRE) == g)
+            return __atomic_load_n(&val_cache[i].val, __ATOMIC_ACQUIRE);
+    const char *env = getenv(name);
+    int from_env = env && *env;
+    const char *v = from_env ? env : file_get(name);
+    if (!v) v = cfg_default(name);
+    plat_mutex_lock(&file_lock);
+    uint32_t g2 = __atomic_load_n(&cfg_gen, __ATOMIC_ACQUIRE);
+    if (g2 != g) {
+        env = getenv(name);
+        from_env = env && *env;
+        v = from_env ? env : file_get(name);
+        if (!v) v = cfg_default(name);
+    }
+    if (strlen(name) >= sizeof val_cache[0].name) {
+        plat_mutex_unlock(&file_lock);
+        return v;
+    }
+    int cur = __atomic_load_n(&val_cache_n, __ATOMIC_ACQUIRE), slot = -1;
+    for (int i = 0; i < cur; i++)
+        if (!strcmp(val_cache[i].name, name)) { slot = i; break; }
+    if (slot < 0) {
+        if (cur >= VAL_CACHE_MAX) {
+            plat_mutex_unlock(&file_lock);
+            return v;
+        }
+        slot = cur;
+    }
+    const char *pub = v;
+    if (from_env) {
+        char *copy = strdup(v);
+        if (!copy) {
+            plat_mutex_unlock(&file_lock);
+            return v;
+        }
+        pub = copy;
+    }
+    if (slot == cur) {
+        val_cache[slot].lit = name;
+        snprintf(val_cache[slot].name, sizeof val_cache[slot].name, "%s", name);
+    }
+    __atomic_store_n(&val_cache[slot].val, pub, __ATOMIC_RELEASE);
+    __atomic_store_n(&val_cache[slot].gen, g2, __ATOMIC_RELEASE);
+    if (slot == cur) __atomic_store_n(&val_cache_n, cur + 1, __ATOMIC_RELEASE);
+    plat_mutex_unlock(&file_lock);
+    return pub;
 }
 
 const char *cfg_start_value(const char *name) {
@@ -174,7 +246,10 @@ const char *cfg_start_value(const char *name) {
 
 const char *cfg_default(const char *name) { return cfg_default_of(name); }
 
-int cfg_bool(const char *name) { return strcmp(cfg_value(name), "0") != 0 && *cfg_value(name); }
+int cfg_bool(const char *name) {
+    const char *v = cfg_value(name);
+    return *v != 0 && strcmp(v, "0") != 0;
+}
 int cfg_int(const char *name) { return atoi(cfg_value(name)); }
 
 int rt_knob(const char *name, const char *def) {

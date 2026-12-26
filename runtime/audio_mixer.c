@@ -707,7 +707,39 @@ uint32_t audio_mixer_sink_written(AudioRenderer *r,int id) {Mixer *m=r->mixer;re
 void audio_mixer_render(AudioRenderer *r, double seconds) {
     (void)seconds;
     Mixer *m = r->mixer; if (!m) return;
-    const int frames = m->frame, mc = r->param.submix_count + 1;
+    const int frames = m->frame;
+    int active = 0;
+    for (int i = 0; i < r->param.voice_count && !active; i++) {
+        const ServerVoice *v = &r->voices[i];
+        if (v->in.in_use && v->state == SV_STARTED && v->in.sample_rate && v->valid[v->index]) active = 1;
+    }
+    for (int i = 0; i < r->param.effect_count && !active; i++)
+        if (r->effects[i].type && r->effects[i].enabled) active = 1;
+    for (int i = 0; i < r->param.sink_count && !active; i++)
+        if (r->sinks[i].in_use && r->sinks[i].type == SINK_CIRCULAR) active = 1;
+    if (!active) {   // nothing plays: skip the mix, route zeros to the device sink
+        const AudrenSinkIn *sink = NULL;
+        for (int i = 0; i < r->param.sink_count; i++) {
+            if (r->sinks[i].in_use && r->sinks[i].type == SINK_CIRCULAR) continue;
+            if (m->sink_address[i] | m->sink_size[i] | m->sink_offset[i] | m->sink_old[i] | m->sink_written[i]) {
+                m->sink_address[i] = 0;
+                m->sink_size[i] = m->sink_offset[i] = m->sink_old[i] = m->sink_written[i] = 0;
+            }
+            if (r->sinks[i].in_use && r->sinks[i].type == SINK_DEVICE && !sink) sink = &r->sinks[i];
+        }
+        if (sink) {
+            if (sink->input_count >= 1 && sink->input_count <= 6 && !(m->reported & (1u << 7))) {
+                m->reported |= 1u << 7;
+                rt_log("audio: renderer device sink has %u inputs, output stereo", sink->input_count);
+            }
+        } else report_once(m, 5, "no device sink in use", r->param.sink_count);
+        float *out = m->output_scratch;
+        memset(out, 0, sizeof(float) * (size_t)m->channels * (size_t)frames);
+        level_note(r, m, out, frames);
+        output_push(m, out, frames);
+        return;
+    }
+    const int mc = r->param.submix_count + 1;
     memset(m->buf, 0, (size_t)m->nbuf * (size_t)frames * sizeof(float));
     int at = 0;
     for (int i = 0; i < mc; i++) { m->offset[i] = at; if (r->mixes[i].in_use) at += r->mixes[i].buffer_count; }

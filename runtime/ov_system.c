@@ -459,6 +459,12 @@ static void obs_memory_pages(Cpu *c) {
         rt_log("AllocateMemoryPages address %#llx size %#llx result %#x", (unsigned long long)a, (unsigned long long)size, r);
 }
 
+void ov_system_init_observers(void) {
+    if (!(rt_trace & RT_TRACE_HOSTCALL)) return;
+    hostfn_add_observer("_ZN2nn2os21AllocateAddressRegionEPmm", obs_address_region);
+    hostfn_add_observer("_ZN2nn2os19AllocateMemoryPagesEmm", obs_memory_pages);
+}
+
 // ==== nn::account (account.c): one offline local user whose Uid survives restarts in <profile>/account.uid
 typedef struct { uint64_t lo, hi; } Uid;
 typedef struct { Uid uid; uint64_t token; } UserHandle;
@@ -1002,8 +1008,6 @@ HOST_OVERRIDE("_ZN2nn3err26InitializeContextWriterApiEv", ov_err_context);
 HOST_OVERRIDE("_ZN2nn4pctl10InitializeEv", ov_pctl_initialize);
 HOST_OVERRIDE("_ZN2nn4diag34InitializeApplicationAbortObserverEv", ov_abort_observer);
 
-HOST_OBSERVER("_ZN2nn2os21AllocateAddressRegionEPmm", obs_address_region);
-HOST_OBSERVER("_ZN2nn2os19AllocateMemoryPagesEmm", obs_memory_pages);
 HOST_OBSERVER("nnosInitialize", obs_os_initialize);
 HOST_OBSERVER("nninitInitializeSdkModule", obs_sdk_initialize);
 HOST_OBSERVER("nninitStartup", obs_startup);
