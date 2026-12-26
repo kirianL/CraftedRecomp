@@ -708,8 +708,6 @@ Generated in `%TEMP%\yoshi_7\release_out` with a mock toolchain (without dirtyin
 
 ### 5. Known pending items outside Phase 7
 
-- Visual bug reported in the *Rail-Yard Run* train cutscene: Kamek (the witch) renders solid white (`probe_kamek6` in
-  `%TEMP%\yoshi_6a\shots_kamek6\` pending review).
 - `recomp/patches.py` for possible per-frame timers in long levels >60 fps and for 21:9 aspect ratio.
 - Yoshi's own Blueprint UI offsets if integrating `PC Settings` into the game menu in the future.
 - `SetDepthBounds` (`VK_EXT_depth_bounds_test`) optional (no visible artifacts currently).

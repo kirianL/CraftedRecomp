@@ -37,7 +37,7 @@ Honest subsystem status based on verified runs (not inflated where full-campaign
 | Subsystem | Progress | Verified Status & Open Items |
 | :--- | :---: | :--- |
 | **Boot, Loader & Dynamic Linker** | **95%** | 4-arg `nn::init::Start` (SDK 4.4.1), 128 KiB stack, `STB_WEAK` preemption, `TLR+0x1F0` TLS, `nn::account` / `ssl` / `friends` overrides. `0` unresolved strong imports; `--selftest` and `--probe-loader` pass with `0` failures. |
-| **3D Rendering & Shaders (Vulkan)** | **90%** | NVN 4.4.1 sparse 64 KiB tile layouts (`343/343` exact match), per-mip `gpu_mips` ownership, combined-handle `TextureBuffer` skinning, 100% GPU deswizzle (`CRAFTED_DESWIZZLE=check`: `17,408` regions, `0 differ`), `CRAFTED_BIND_INC=check`: `0 mismatches`, `0` shader failures or skipped draws. Open: Kamek solid-white shader bug in the Stage 1 cutscene; optional `SetDepthBounds` (`VK_EXT_depth_bounds_test`). |
+| **3D Rendering & Shaders (Vulkan)** | **90%** | NVN 4.4.1 sparse 64 KiB tile layouts (`343/343` exact match), per-mip `gpu_mips` ownership, combined-handle `TextureBuffer` skinning, 100% GPU deswizzle (`CRAFTED_DESWIZZLE=check`: `17,408` regions, `0 differ`), `CRAFTED_BIND_INC=check`: `0 mismatches`, `0` shader failures or skipped draws. Open: optional `SetDepthBounds` (`VK_EXT_depth_bounds_test`). |
 | **Audio** | **95%** | `audout` / `audren` continuous 48 kHz WASAPI playback with `0` underruns and `0` stalls verified. |
 | **Save Data** | **95%** | Persistent `Slot00` (`9,860 B`) save/reload in `profile/` with automatic backups. |
 | **PC Enhancements** | **90%** | Native 3D scaling (`1080p` / `1440p` / `4K`), AMD FSR 1 & FSR 3.1, optional NVIDIA DLSS, true 1.0x variable `DeltaTime` pacing at 60 / 120 / `display` / `unlimited`, F1 host overlay, all 14 NACP `0x7bff` languages, standalone SDL3 launcher. Open: 16:9 only (21:9 ultrawide pending); in-game UMG PC Settings hook pending. |
@@ -215,8 +215,6 @@ CraftedRecomp/
 
 ## Known Issues
 
-- During the Stage 1 (*Rail-Yard Run*) train cutscene, Kamek's model renders solid white while other characters
-  render normally (under investigation).
 - Full-campaign 120 fps completion testing beyond World 1 / Stage 1 is still pending.
 - Output aspect ratio is 16:9 only (21:9 ultrawide patches are not implemented yet).
 - `nvnCommandBufferSetDepthBounds` is logged once and skipped (no visual artifact observed).
