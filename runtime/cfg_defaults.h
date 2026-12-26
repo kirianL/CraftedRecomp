@@ -52,7 +52,7 @@ static const struct { const char *name, *def; } cfg_defaults[] = {
     {"CRAFTED_BIND_INC", "1"}, {"CRAFTED_BIND_SKIP", "1"}, {"CRAFTED_SHADER_MEMO", "1"},
     // Pipelines (vk_pipeline.c)
     {"CRAFTED_DESC_TEMPLATE", "1"}, {"CRAFTED_PIPE_MEMO", "1"}, {"CRAFTED_PIPE_PREBUILD", "1"},
-    {"CRAFTED_PIPE_SKIP", "fullscreen"}, {"CRAFTED_PIPE_WAIT", "default"},
+    {"CRAFTED_PIPE_SKIP", "fullscreen"}, {"CRAFTED_PIPE_WAIT", "default"}, {"CRAFTED_SHADER_REDUCED", "1"},
 };
 
 // ---- Steam Deck
