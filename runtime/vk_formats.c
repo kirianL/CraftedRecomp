@@ -53,7 +53,7 @@ static const Row rows[0x9D] = {
     R(0x31, VK_FORMAT_S8_UINT), R(0x32, VK_FORMAT_D16_UNORM),
     N(0x33, VK_FORMAT_D32_SFLOAT, "DEPTH24 has no Vulkan format on this GPU; D32_SFLOAT"),
     R(0x34, VK_FORMAT_D32_SFLOAT),
-    N(0x35, VK_FORMAT_D32_SFLOAT_S8_UINT, "the RX 9070 has no D24S8 attachments; D32_SFLOAT_S8_UINT"),
+    [0x35] = {VK_FORMAT_D24_UNORM_S8_UINT, 0, NULL, {0, 0, 0, 0}, VK_FORMAT_D32_SFLOAT_S8_UINT, {0, 0, 0, 0}},
     R(0x36, VK_FORMAT_D32_SFLOAT_S8_UINT),
     X(0x37, VK_FORMAT_R8G8B8A8_SRGB), R(0x38, VK_FORMAT_R8G8B8A8_SRGB),
     // RGBA4: A4B4G4R4 (core in 1.3, optional), else B4G4R4A4 whose A, R, G, B hold NVN's R, G, B, A.
@@ -148,17 +148,19 @@ int tex_vk_format(int nvn_format, TexVkFormat *o) {
     o->alpha_one = (r->flags & F_X) != 0;
     o->note = r->note;
     memcpy(o->chan, r->chan, sizeof o->chan);
-    if (r->alt && vk_ctx() && !tex_vk_format_supported(o)) {
-        o->vk = r->alt;
-        memcpy(o->chan, r->alt_chan, sizeof o->chan);
-        o->note = "16-bit packed format: the device lacks the exact Vulkan format, a mandatory one stands in with the "
-                  "components reordered by the view swizzle";
-    }
     if (f == 0x31) o->stencil = 1;
     if (f >= 0x32 && f <= 0x34) o->depth = 1;
     if (f == 0x35 || f == 0x36) o->depth = o->stencil = 1;
     if (f == 0x35) o->ideal = VK_FORMAT_D24_UNORM_S8_UINT;
     if (o->depth || o->stencil) o->need = S | TX | DS;
+    if (r->alt && vk_ctx() && !tex_vk_format_supported(o)) {
+        o->vk = r->alt;
+        memcpy(o->chan, r->alt_chan, sizeof o->chan);
+        o->note = (o->depth || o->stencil)
+                      ? "depth-stencil format: the device lacks D24S8, D32_SFLOAT_S8_UINT stands in"
+                      : "16-bit packed format: the device lacks the exact Vulkan format, a mandatory one stands in with the "
+                        "components reordered by the view swizzle";
+    }
     return 1;
 }
 

@@ -3522,7 +3522,7 @@ static void scene_draw(VkExec *ex, int32_t count) {
     uint32_t sw, sh;
     float jx, jy;
     int depth_scene = d->image && ex->pass_depth && count > 4 &&
-        (d->format == VK_FORMAT_D32_SFLOAT || d->format == VK_FORMAT_D32_SFLOAT_S8_UINT);
+        (d->format == VK_FORMAT_D32_SFLOAT || d->format == VK_FORMAT_D32_SFLOAT_S8_UINT || d->format == VK_FORMAT_D24_UNORM_S8_UINT);
     if (depth_scene) {
         static _Thread_local uint64_t noted_pass;
         if (noted_pass != ex->pass_serial) {
