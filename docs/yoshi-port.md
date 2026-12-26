@@ -983,3 +983,104 @@ no `--shot`) with temporary `F1-*` instrumentation; the instrumentation was remo
   `installer/assets/app.ico` in `.rsrc`. Artifacts: `CraftedRecomp-0.1.3-windows-x64.zip` (`7,257,539 B` / `6.9 MiB`,
   SHA-256 `7e497e33cfdcf1c19f50665fc8408896a68aa8910308b019a230413f2e29a8cf`), `release.json`, `SHA256SUMS`, and the
   unchanged pinned toolchain zip under `v0.1.3`. `v0.1.2` and earlier releases remain intact.
+
+## Release 0.2.0 and verified stage table (2026-12-26)
+
+Release 0.2.0 (`5-lite`) closes the optimization plan on top of 4C (`2a785e5`): the `recomp/` Phase 5 rewrite was
+skipped after review, and the release ships build/runtime defaults, launcher/UI fixes, documentation and local release
+packaging. Code commits: `5b2ba15` (`5-lite`) and `a573df1` (version 0.2.0), followed by the documentation commit.
+
+### Verified comparison table (2,404-frame *Rail-Yard Run*)
+
+All runs use FSR 1, sharpness 80, warm cache, no `--shot`. `>a/b/c` is the count of frames over 25, 50 and 100 ms.
+`f1800` and `f2400` are 60-frame interval averages in fps; replay and GPU are milliseconds per frame. The 60 FIFO
+column uses the gameplay exit summary used by the Phase 4 gate (full-run `shown` means are lower on every stage
+because of startup shader/pipeline and loading stalls; e.g. v0.1.3 full-run `shown` was `37.3 fps` with 1% low `15.0`).
+
+| Stage (commit) | `1080p 60 FIFO` | `1080p unlimited` | `1440p unlimited` |
+| :--- | :--- | :--- | :--- |
+| Fase 0 (`27303e9`, v0.1.3) | `60.0 fps`, 1% low `42.1`, `0/0/0`; f1800 `60.0` (GPU `6.92`), f2400 `60.1` (GPU `7.52`) | `64.3-64.8 fps` (two runs), 1% low `13.4-13.6`, `90-94/38-40/19`; f1800 `120.4-120.7` (GPU `7.02-7.03`), f2400 `111.7-112.1` (GPU `7.37-7.47`) | `50.0 fps`, 1% low `12.4`, `182/43/18`; f1800 `74.7` (GPU `11.88`), f2400 `68.0` (GPU `13.20`) |
+| 1C (`a06a5a4`) | `bound: pace`; exit `58.0-58.9 fps`, 1% low `26.7-28.2` (full-run `shown` 1% low `16.1`) | `59.2 fps`, 1% low `12.5`, `117/48/16`; f1800 `127.0` (GPU `6.51`), f2400 `90.1` (GPU `7.54`) | `43.2 fps`, 1% low `8.9`, `291/69/29`; f1800 `68.5` (GPU `12.84`), f2400 `70.1` (GPU `12.57`) |
+| 2E (`f12d253`) | not separately run | `65.1 fps`, 1% low `11.9`, `96/46/19`; f1800 `144.2` (GPU `5.59`), f2400 `108.2` (GPU `6.52`) | `52.2 fps`, 1% low `12.7`, `165/51/17`; f1800 `82.7` (GPU `10.36`), f2400 `75.7` (GPU `11.61`) |
+| 3C (`e66a84d`) | `60.0 fps`, 1% low `51.9`, `0/0/0`; f1800 `60.5` (replay `4.05`, GPU `5.29`), f2400 `60.0` (`4.34` / `6.08`) | `70.4 fps`, 1% low `13.7`, `78/34/18`; f1800 `149.0` (replay `2.78`, GPU `5.46`), f2400 `127.3` (`4.88` / `6.25`) | `50.1 fps`, 1% low `10.6`, `163/59/22`; f1800 `80.7` (replay `5.55`, GPU `10.48`), f2400 `73.8` (`5.28` / `12.11`) |
+| 4C (`2a785e5`) | `60.0 fps`, 1% low `44.9`, `1/0/0`; f1800 `60.2` (replay `4.73`, GPU `5.36`), f2400 `60.0` (`4.68` / `5.19`) | `71.3 fps`, 1% low `15.1`, `76/31/16`; f1800 `149.9` (replay `2.90`, GPU `5.36`), f2400 `122.1` (`5.13` / `6.25`) | `53.9 fps`, 1% low `15.2`, `171/40/16`; f1800 `79.3` (replay `4.68`, GPU `11.06`), f2400 `75.5` (`5.48` / `11.80`) |
+| v0.2.0 (`5b2ba15` + `a573df1`) | `60.0 fps`, 1% low `49.4`, `0/0/0`; f1800 `60.3` (replay `3.66`, GPU `4.95`), f2400 `60.0` (`3.96` / `5.37`) | `74.7-77.4 fps` (three runs, median `75.0`), 1% low `15.3-16.5`, `68-75/28-33/15-16`; f1800 `147.5-152.9` in the two clean runs (one run hit a hitch in the frame-1800 window at `105.0`), f2400 `129.2-134.7` (replay `4.22-4.38`, GPU `5.88-6.24`) | `55.6-57.0 fps` (two runs), 1% low `14.0-14.4`, `98-116/33-36/17`; f1800 `84.1-84.8` (replay `4.59-4.70`, GPU `10.28-10.42`), f2400 `78.2-79.4` (`4.41-4.76` / `11.10-11.27`) |
+
+- Additional baseline note: a separate Phase 1 baseline repeat (`p1_base_1080_unlim`) measured `62.1 fps`, 1% low
+  `12.5`, `106/47/18`, f1800 `120.4`, f2400 `106.6`.
+- ThinLTO link timing: the last 4C native link in `.ninja_log` took `2.244 s` (`16,580 -> 18,824 ms`). The 0.2.0
+  runtime-only ThinLTO link took `7.703 s` in `.ninja_log` and `7.555 s` in a clean timed relink, `+5.3-5.5 s` over
+  the native link (well below the `20 s` revert threshold). `yoshi_game.exe` is `194,967,040 B` (`185.94 MiB`)
+  versus 4C's `202,752,512 B` (`193.36 MiB`), `-7,785,472 B` (`-3.84%`).
+
+### Decisions kept in 0.2.0
+
+- **`CRAFTED_PUSH_STAGE=vs` remains the default.** Phase 3 A/B showed `fs` looked faster in short comparisons but
+  broke baseline rendering (`title missing sky, ground and textures at frame 300`), so the validated `vs` stage is
+  pinned and was not changed by 5-lite.
+- **`CRAFTED_REPLAY_ASYNC=0` remains the default.** Phase 1B measured `async=1` regressing 60 FIFO (`shown` 1% low
+  `13.8 -> 10.7 fps`), so the synchronous replay path stayed the default.
+- `CRAFTED_ASYNC_PREEMPT=2`, `CRAFTED_SPLIT_DRAWS=64`, `CRAFTED_SPLIT_US=1000`, `CRAFTED_UBO_SNAPSHOT=1` and
+  `CRAFTED_SHADER_REDUCED=1` remain the Phase 1-2 defaults.
+- **Phase 5 (`recomp/` rewrite) skipped** per user decision; 5-lite instead changes defaults and build plumbing:
+  `recomp/gen.py` defaults `--fpnative` and `--v-trust` on (`--no-fpnative`, `--no-v-trust` opt out);
+  `tools/build_game.py` propagates `-DRT_FPNATIVE=1` from `layout.json` to runtime flags only, omits `-g` from release
+  flags (`--debug-info` opts in), defaults `--lto thin` for runtime C/C++ only (`-flto=thin` plus
+  `-Wl,--thinlto-jobs=4`; generated code is never LTO), and maps `--arch x86-64-v3/v2/x86-64` to `RT_CPU_LEVEL`
+  3/2/1 and arbitrary `-march`/`native` through clang macro detection. `runtime/main.c` checks the matching feature
+  level. The launcher's `build_arch()` selects `x86-64-v3`, `x86-64-v2` or baseline x86-64 at build time from CPU
+  builtins (MSVC falls back to baseline) and logs the choice.
+- `runtime/cfg_defaults.h` defaults the window size to `1280x720` (still windowed, fits above a 1080p laptop taskbar);
+  launcher Safe Display copy now says `60 FPS`.
+- `runtime/gfx_shader.c` and `runtime/vk_pipeline.c` keep `<cache_dir>/.xlate-id` with the effective translator
+  identity (including the reduced-precision tag); when it changes, obsolete top-level `.spv`, `.res.json`, `.use`,
+  `shader-cache.pack` and `pipeline-cache.bin` are removed before `pack_open()`/`use_preload_start()`, while
+  `shader-cache/in/*.in` and `pipeline-keys.bin` are preserved.
+
+### 0.2.0 generation, gate and QA results
+
+- Generation: `recomp/gen.py` from a cleaned output directory emitted `369/369` chunks (`337` main, `32` sdk; 0 reused,
+  0 unsupported, `17`/`45` traps) in `7m36s` with 3 emit workers; `layout.json` has `"fpnative": true` and chunks
+  define `RT_FPNATIVE 1`.
+- Build: `453/453` Ninja steps in `10m04s`, `0` warnings; version bump rebuild `8.644s` (`modules.c` + ThinLTO
+  relink); final exe `194,967,040 B`, logs `version: CraftedRecomp 0.2.0 (yoshi)`.
+- `--selftest`: `passed (0 failures)`. `--probe-loader`: `passed (0 failures)` (146 overrides installed, 4 observers).
+- Vulkan 600 f with `CRAFTED_VK_VALIDATION=1`: `0` validation errors, `0` unimplemented, `0` shader failures, `0`
+  draws skipped. Caveat: the local toolchain does not ship `VK_LAYER_KHRONOS_validation`, so the runtime logged that
+  explicit layer validation was unavailable and ran without it (same condition as the 4C gate log).
+- `CRAFTED_DESWIZZLE=check` 1,600 f: `17,408 regions compared, 0 differ`. `CRAFTED_BIND_INC=check` 2,404 f:
+  `0 mismatches` (`mismatches 0.00 a frame, 0 in all`). Capture at frame 2100 (`shot_5lite_1080.png`, 1920x1080)
+  matches the 4C capture visually (mean absolute pixel difference `0.65-0.95 / 255`, changes localized to moving
+  characters).
+- Cache cleanup: the first gate run removed `2,736` old shader files (`912` each of `.spv`, `.res.json`, `.use`),
+  `shader-cache.pack` and `pipeline-cache.bin`; the `456` `shader-cache/in/*.in` digest stayed
+  `4ee1f13edf098a29f0a056fe3afc6a25913fa8e0dc8516c0a4ceb65abbe4eed5`, `pipeline-keys.bin` stayed
+  `7e9a3ce9d4feda80baab0d15cbd9d02454d90810f2c68d5e71b0ce84001b05b0`, and `.xlate-id` became
+  `9807392612a06203f159f48c52a49c0ad72038b384e2af1219b3db3412e2e96a`. Explicit identity-change test: setting
+  `build/xlate/CraftedRecomp_xlate.id` to `1111...` removed `1,368` files (`456` each) plus pack/pipeline cache,
+  preserved inputs and keys, and prewarm translated `456/456` shaders in `3.5 s` with `0` failed; restoring the
+  original id `1a4f2a1cdc496d06` repeated the cleanup and restored the marker.
+- Python QC: `prefs_test.py`, `nvn_tex_test.py`, `game_profile_test.py`, `game_profile_c_test.py`, `xlate_smoke.py`,
+  `extract_test.py` (12 tests), `audit_exefs_test.py`, `hostenv_test.py` and `check_content_test.py` all exit `0`
+  (`runtime_profile_smoke.py` is not present in the repository; `xlate_smoke.py` needs `C:\CraftedToolchain\bin` on
+  `PATH` for `spirv-val`). Blood `0.0.22` `blood.exe test`: `25/25 passed`, `0 failed`, `0 skipped`, `0 refused`.
+- Save/load: `tests/input/load_save.txt` on a `Slot00` profile logged `fs: read save:/Slot00` and entered *Villa
+  Locomotora* with `0` errors (`p5_020_loadsave`, `shot_020_loadsave.png`); at 0.2.0 pacing the script's final
+  `PLUS` opened the pause menu before frame 3660, so a temporary copy adding `3600-3604 A` resumed into in-level
+  control (`shot_020_loadsave_resume.png`) with `0` errors and `60.0 fps` pacing.
+- `tools/check_content.py` (full and `--staged`): exit `0`.
+
+### Local 0.2.0 release assets (`github-release/`)
+
+- `CraftedRecomp-0.2.0-windows-x64.zip`: `7,325,277 B` (`6.99 MiB`), SHA-256
+  `e9f184ca755986456a41725dd4a91b65af31f5c12ea8f50f393d617ab0b4093f` (`297` entries: launcher, DLLs, updated
+  `README.txt`, `versions/0.2.0/` source, `xlate/`, `game.json`, `toolchain.json`; no `yoshi_game.exe`).
+- `CraftedRecomp-toolchain-f22d119354ffc45c-windows-x64.zip`: reused unchanged, `190,528,271 B`, SHA-256
+  `58cc23bcfe8590c9f6485e796698d9ba6e58e924a582158fc83869090d04b07a`.
+- `release.json`: `465 B`, SHA-256 `797302e32fb202a1f788f9c9e9c20d3041dbf0eb1d0c0338995f6be496e341a9`;
+  `SHA256SUMS`: `225 B`, SHA-256 `c6d8d3914f695093e9095c825be967d98d0971f58bf47acc9d991727dc076798`.
+- Launcher `CraftedRecomp.exe`: `1,054,208 B`, 0 warnings, SHA-256
+  `ddac787f8b89978a309d5bea74e7e8084c5597202009ec1e1b7acbc4b32e3929`, version `0.2.0`; `tasks.c` resolves
+  `releases/tags/v0.2.0`, so publication must attach the unchanged toolchain zip and `release.json`/`SHA256SUMS`
+  alongside the new launcher zip. Old `v0.1.2` and `v0.1.3` zips remain byte-identical; nothing was pushed or
+  published.

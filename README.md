@@ -5,13 +5,14 @@
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Windows%20x64-0078D4" alt="Platform: Windows x64">
   <img src="https://img.shields.io/badge/renderer-Vulkan%201.3%2B-AC162C" alt="Backend: Vulkan 1.3+">
-  <img src="https://img.shields.io/badge/status-Playable%20Alpha%20v0.1.3-E69F00" alt="Status: Playable Alpha v0.1.3">
+  <img src="https://img.shields.io/badge/status-Playable%20Alpha%20v0.2.0-E69F00" alt="Status: Playable Alpha v0.2.0">
   <img src="https://img.shields.io/badge/license-MIT-3DA639" alt="License: MIT">
 </p>
 
 Native Windows x86-64 static recompilation of *Yoshi's Crafted World* (Nintendo Switch, ARM64, Unreal Engine 4.18.3,
-NintendoSDK 4.4.1, Title ID `01006000040C2000`, Update `1.0.1` / `01006000040C2800` v65536) with a Vulkan renderer,
-AMD FSR 1 / FSR 3.1 upscaling, persistent saves, continuous 48 kHz audio, and real-time 60 / 120+ fps pacing.
+NintendoSDK 4.4.1, Title ID `01006000040C2000`, Update `1.0.1` / `01006000040C2800` v65536) with a Vulkan 1.3 renderer,
+AMD FSR 1 / FSR 3.1 upscaling, persistent saves, continuous 48 kHz audio, true 1.0x variable-rate 60 / 120+ / unlocked
+fps pacing, mapped RomFS archives, runtime ThinLTO and automatic shader-cache identity cleanup.
 
 > **Legal Disclaimer:** CraftedRecomp is an **independent, fan-made software project**. It is **not** affiliated with,
 > authorized, sponsored, or endorsed by Nintendo Co., Ltd. or Good-Feel Co., Ltd. This repository and its release
@@ -36,10 +37,10 @@ Honest subsystem status based on verified runs (not inflated where full-campaign
 | Subsystem | Progress | Verified Status & Open Items |
 | :--- | :---: | :--- |
 | **Boot, Loader & Dynamic Linker** | **95%** | 4-arg `nn::init::Start` (SDK 4.4.1), 128 KiB stack, `STB_WEAK` preemption, `TLR+0x1F0` TLS, `nn::account` / `ssl` / `friends` overrides. `0` unresolved strong imports; `--selftest` and `--probe-loader` pass with `0` failures. |
-| **3D Rendering & Shaders (Vulkan)** | **90%** | NVN 4.4.1 sparse 64 KiB tile layouts (`343/343` exact match), per-mip `gpu_mips` ownership, combined-handle `TextureBuffer` skinning, 100% GPU deswizzle (`CRAFTED_DESWIZZLE=check`: `11,264` regions, `0 differ`), `0` validation or shader errors. Open: Kamek solid-white shader bug in Stage 1 cutscene; optional `SetDepthBounds` (`VK_EXT_depth_bounds_test`). |
+| **3D Rendering & Shaders (Vulkan)** | **90%** | NVN 4.4.1 sparse 64 KiB tile layouts (`343/343` exact match), per-mip `gpu_mips` ownership, combined-handle `TextureBuffer` skinning, 100% GPU deswizzle (`CRAFTED_DESWIZZLE=check`: `17,408` regions, `0 differ`), `CRAFTED_BIND_INC=check`: `0 mismatches`, `0` shader failures or skipped draws. Open: Kamek solid-white shader bug in the Stage 1 cutscene; optional `SetDepthBounds` (`VK_EXT_depth_bounds_test`). |
 | **Audio** | **95%** | `audout` / `audren` continuous 48 kHz WASAPI playback with `0` underruns and `0` stalls verified. |
 | **Save Data** | **95%** | Persistent `Slot00` (`9,860 B`) save/reload in `profile/` with automatic backups. |
-| **PC Enhancements** | **90%** | Native 3D scaling (`1080p` / `1440p` / `4K`), AMD FSR 1 & FSR 3.1, optional NVIDIA DLSS, 60 / 120 / `display` / `unlimited` real-time pacing, F1 host overlay, all 14 NACP `0x7bff` languages, standalone SDL3 launcher. Open: 16:9 only (21:9 ultrawide pending); in-game UMG PC Settings hook pending. |
+| **PC Enhancements** | **90%** | Native 3D scaling (`1080p` / `1440p` / `4K`), AMD FSR 1 & FSR 3.1, optional NVIDIA DLSS, true 1.0x variable `DeltaTime` pacing at 60 / 120 / `display` / `unlimited`, F1 host overlay, all 14 NACP `0x7bff` languages, standalone SDL3 launcher. Open: 16:9 only (21:9 ultrawide pending); in-game UMG PC Settings hook pending. |
 | **Full-Game QA & Polish** | **45%** | Opening cutscenes, World 1 (*Sunshine Station*), Stage 1 (*Rail-Yard Run*), pause/submenus, map return and re-entry verified at 60 and 120 fps. Full campaign completion and >60 fps timer audits across later worlds remain pending. |
 | **Companion Tools (`blood/`)** | **90%** | Optional Blood `0.0.22` tools: `save-editor` (CLI + 40 KiB zero-import WASM web UI), `cli` (`bsqlite`), `verify` formal model (`25/25` tests passing). |
 
@@ -56,6 +57,25 @@ Every number below was measured on real hardware with **zero invented or extrapo
 | **GPU** | NVIDIA GeForce GTX 1650 (4 GiB VRAM / `3,935 MiB` `DEVICE_LOCAL`) |
 | **Driver / API** | NVIDIA `610.74` (`610.74.0.0`), Vulkan API `1.4.341`, SDL `3.4.22` |
 | **OS** | Windows 11 Home Single Language 26H2 (Build `26300.10253`, x64) |
+
+### Version 0.2.0 (`5-lite`) Comparison
+
+Deterministic 2,404-frame *Rail-Yard Run* runs (FSR 1, sharpness 80, warm cache, no `--shot`). `>25/50/100` are
+frame counts above 25, 50 and 100 ms; replay and GPU figures are milliseconds per frame. `1080p 60 FIFO` uses the
+same gameplay exit summary as the Phase 4 gate (the full 2,408-present run still includes startup stalls).
+
+| Benchmark (2,404 f, no `--shot`) | v0.1.3 (Fase 0) | 4C (`2a785e5`) | v0.2.0 |
+| :--- | :--- | :--- | :--- |
+| `1080p 60 FIFO` | `60.0 fps`, 1% low `42.1`, `0/0/0`; f1800 `60.0` (GPU `6.92`), f2400 `60.1` (GPU `7.52`) | `60.0 fps`, 1% low `44.9`, `1/0/0`; f1800 `60.2` (replay `4.73`, GPU `5.36`), f2400 `60.0` (`4.68` / `5.19`) | `60.0 fps`, 1% low `49.4`, `0/0/0`; f1800 `60.3` (`3.66` / `4.95`), f2400 `60.0` (`3.96` / `5.37`) |
+| `1080p unlimited` | `64.3-64.8 fps` (two runs), 1% low `13.4-13.6`, `90-94/38-40/19`; f1800 `120.4-120.7` (GPU `7.02-7.03`), f2400 `111.7-112.1` (GPU `7.37-7.47`) | `71.3 fps`, 1% low `15.1`, `76/31/16`; f1800 `149.9` (replay `2.90`, GPU `5.36`), f2400 `122.1` (`5.13` / `6.25`) | `74.7-77.4 fps` (three runs, median `75.0`), 1% low `15.3-16.5`, `68-75/28-33/15-16`; f1800 `147.5-152.9` in the two clean runs (one run hit a hitch in the frame-1800 window at `105.0`), f2400 `129.2-134.7` (replay `4.22-4.38`, GPU `5.88-6.24`) |
+| `1440p unlimited` | `50.0 fps`, 1% low `12.4`, `182/43/18`; f1800 `74.7` (GPU `11.88`), f2400 `68.0` (GPU `13.20`) | `53.9 fps`, 1% low `15.2`, `171/40/16`; f1800 `79.3` (replay `4.68`, GPU `11.06`), f2400 `75.5` (`5.48` / `11.80`) | `55.6-57.0 fps` (two runs), 1% low `14.0-14.4`, `98-116/33-36/17`; f1800 `84.1-84.8` (replay `4.59-4.70`, GPU `10.28-10.42`), f2400 `78.2-79.4` (`4.41-4.76` / `11.10-11.27`) |
+| Build / link | native link, no ThinLTO | `2.244 s` native link; `yoshi_game.exe` `202,752,512 B` (`193.36 MiB`) | runtime-only ThinLTO link `7.555-7.703 s` (`+5.3-5.5 s` over 4C, under the `20 s` budget); `yoshi_game.exe` `194,967,040 B` (`185.94 MiB`, `-7,785,472 B` / `-3.84%`) |
+
+The v0.2.0 build enables `--fpnative` and `--v-trust` by default in `recomp/gen.py`, compiles runtime C/C++ with
+ThinLTO (`--lto thin`, 4 ThinLTO jobs) while leaving generated code native, and removes `-g` from release flags
+(`--debug-info` opts back in). `--arch` selects `RT_CPU_LEVEL` for `x86-64-v3` (default), `x86-64-v2`, baseline
+`x86-64`, or detects host macros with clang for `native`; the default GPU rendering path also uses
+`CRAFTED_PUSH_STAGE=vs` and `CRAFTED_REPLAY_ASYNC=0`.
 
 ### Resolution & Upscaler Scaling (Stage 1: *Rail-Yard Run*, 16:9)
 
@@ -91,8 +111,9 @@ Full benchmark methodology, Phase 1 profiling findings and rejected experiments 
 
 - **Minimum (1080p / 60 fps FSR 1):**
   - Windows 10 or 11 (64-bit)
-  - x86-64 CPU with **AVX2 / FMA / BMI2 (`x86-64-v3`)** for default builds (pre-AVX2 CPUs can compile from source with
-    `python tools/build_game.py --arch x86-64`)
+  - x86-64 CPU; the launcher builds for `x86-64-v3` (AVX2 / FMA / BMI2) when the CPU supports it, otherwise
+    `x86-64-v2` or baseline `x86-64` automatically. Manual builds default to `--arch x86-64-v3`; pass
+    `--arch x86-64-v2` or `--arch x86-64` on older CPUs
   - Vulkan 1.3 GPU with **>= 4 GiB VRAM**
   - 8 GB RAM (>= 4 GB free during compilation) and ~20 GB free disk space
   - Your own dumped base game (`01006000040C2000`), Update 1.0.1 (`01006000040C2800`, v65536), and `prod.keys`
@@ -109,7 +130,7 @@ Tested CraftedRecomp on another PC? Open a Pull Request or Issue with your full 
 
 ## Quick Start (Windows Release)
 
-1. Download `CraftedRecomp-0.1.3-windows-x64.zip` from
+1. Download `CraftedRecomp-0.2.0-windows-x64.zip` from
    [Releases](https://github.com/kirianL/CraftedRecomp/releases) and extract it to a short path (for example
    `C:\CraftedRecomp`).
 2. Launch `CraftedRecomp.exe`.
@@ -135,7 +156,8 @@ See [`installer/README.md`](installer/README.md) for launcher details.
 
 Set via environment variables or `profile/settings.ini` (keys without the `CRAFTED_` prefix):
 
-- `CRAFTED_WINDOW_SIZE` (`1920x1080`, `2560x1440`, `3840x2160`, ...)
+- `CRAFTED_WINDOW_SIZE` (default `1280x720`, which fits above the taskbar on 1080p laptops; also accepts
+  `1920x1080`, `2560x1440`, `3840x2160`, ...)
 - `CRAFTED_WINDOW_MODE` (`windowed`, `borderless`, `fullscreen`)
 - `CRAFTED_FPS_LIMIT` (default `60`; presets up to `240`, `display`, `unlimited`)
 - `CRAFTED_UPSCALER` (`fsr`, `fsr3`, `dlss`, `game`) and `CRAFTED_FSR_SHARPNESS` (`0..100`, default `80`)
@@ -153,12 +175,14 @@ See [`docs/building.md`](docs/building.md) for full prerequisites (MSYS2 CLANG64
 # 2. Build the Maxwell-to-SPIR-V shader translator
 .venv\Scripts\python tools\build_xlate.py
 
-# 3. Lift ARM64 modules (main, sdk) to C (--fpnative enables native IEEE-754 x86-64 fast path)
-.venv\Scripts\python recomp\gen.py --exefs ..\game_files\exefs --fpnative
+# 3. Lift ARM64 modules (main, sdk) to C (--fpnative and --v-trust are on by default;
+#    use --no-fpnative or --no-v-trust to opt out)
+.venv\Scripts\python recomp\gen.py --exefs ..\game_files\exefs
 
 # 4. Compile yoshi_game.exe
-#    Default: --arch x86-64-v3 (AVX2/FMA/BMI2). Use --arch x86-64 for older CPUs.
-#    Optional flags: --lto thin, --pgo-gen / --pgo-use <profile>
+#    Default: --arch x86-64-v3 (AVX2/FMA/BMI2); --arch x86-64-v2/x86-64/native are also supported.
+#    Default: runtime-only ThinLTO (--lto thin, 4 jobs); --lto off disables it, --debug-info adds -g.
+#    Optional flags: --pgo-gen / --pgo-use <profile>
 .venv\Scripts\python tools\build_game.py --exefs ..\game_files\exefs --romfs ..\game_files\romfs
 
 # 5. Build the standalone launcher
@@ -180,7 +204,7 @@ companion tools written in Blood `0.0.22` live in [`blood/`](blood/README.md):
 
 ```text
 CraftedRecomp/
-  recomp/       ARM64-to-C static lifter and generator (--fpnative)
+  recomp/       ARM64-to-C static lifter and generator (--fpnative and --v-trust default on)
   runtime/      Horizon/SVC host runtime, NVN front end, Vulkan 1.3 renderer, FSR 1/3.1, F1 overlay
   installer/    Standalone C11 + SDL3 launcher, release packager and original UI assets
   tools/        User-dump extractor (tools/nx/), shader translator (tools/xlate/), content guard
@@ -212,6 +236,15 @@ CraftedRecomp/
 build\01006000040C2800-v65536\yoshi_game.exe --selftest --exefs ..\game_files\exefs --romfs ..\game_files\romfs
 build\01006000040C2800-v65536\yoshi_game.exe --probe-loader --exefs ..\game_files\exefs --romfs ..\game_files\romfs
 ```
+
+Release `0.2.0` local QA: `--selftest` and `--probe-loader` passed `0 failures`; the 600-frame
+`CRAFTED_VK_VALIDATION=1` run reported `0` runtime validation errors (the local toolchain does not ship
+`VK_LAYER_KHRONOS_validation`, so explicit layer checks were unavailable, as in 4C); `CRAFTED_DESWIZZLE=check`
+compared `17,408` regions with `0 differ`; `CRAFTED_BIND_INC=check` reported `0 mismatches`; the 1920x1080 frame-2100
+capture matched 4C visually; Python tests passed (`runtime_profile_smoke.py` is not present in this repository);
+Blood `0.0.22` passed `25/25`; `load_save.txt` loaded `Slot00` and entered *Villa Locomotora*; the cache-identity
+test removed obsolete `.spv`, `.res.json`, `.use`, `shader-cache.pack` and `pipeline-cache.bin` while preserving
+`shader-cache/in/*.in` and `pipeline-keys.bin`; `tools/check_content.py` passed both full and `--staged`.
 
 ## Legal Notice
 

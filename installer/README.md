@@ -12,12 +12,14 @@ creates stays in the folder it sits in.
 - The keys dumped from your own console (`prod.keys`)
 - About 20 GB of free disk space in the folder you choose, and at least 4 GB of free memory while building (8 GB or
   more builds much faster)
+- For prebuilt Windows builds: an x86-64 CPU with **AVX2, FMA and BMI2 (`x86-64-v3`)** (the launcher selects
+  `x86-64-v2` or baseline x86-64 automatically when the CPU lacks them) and a Vulkan 1.3 GPU with at least 4 GiB VRAM
 
 You do not need Python or a compiler installed when a matching toolchain archive is provided in the release.
 
 ## Install
 
-1. Download `CraftedRecomp-0.1.3-windows-x64.zip` and unzip it into an empty folder (for example
+1. Download `CraftedRecomp-0.2.0-windows-x64.zip` and unzip it into an empty folder (for example
    `C:\CraftedRecomp`).
 2. Run `CraftedRecomp.exe`.
 3. Open **Game files** in the sidebar, press **Choose** next to *Base game*, *Update 1.0.1* and *Keys* and select your
@@ -28,7 +30,10 @@ You do not need Python or a compiler installed when a matching toolchain archive
 
 On startup the launcher quietly checks GitHub Releases for a newer version. Offline or API errors are only written to
 `logs/launcher.log`; when a newer release exists the window shows **Update Available** / **Install Update** and applies
-it in place (or updates the launcher and version bundle before the first install and relaunches).
+it in place (or updates the launcher and version bundle before the first install and relaunches). Updates reuse the
+extracted game files, the toolchain when its id is unchanged, generated chunks whose inputs did not change and
+incremental Ninja builds; a new shader translator identity automatically clears obsolete shader caches while keeping
+stored shader inputs and pipeline keys.
 
 The window works with mouse, keyboard (arrows, Enter, Escape, Q and E for tabs) or a gamepad (d-pad or left stick,
 A, B, shoulder buttons for tabs).
@@ -57,6 +62,8 @@ from NVIDIA's GitHub repository (56 MB, checked against its SHA-256) into `game/
 and other entries, and the game reads them on the next launch. **Restore defaults** stages a tab's defaults.
 
 - Default frame limit is **60 FPS** (the game's native gameplay rate). Limits above 60 FPS are experimental.
+- Default window size is **1280x720**, which fits above the taskbar on 1080p laptop screens; pick a larger size or
+  borderless in **Display**.
 - All 14 languages declared by *Yoshi's Crafted World* (`0x7bff`, including Russian) are supported in **General**.
 - Key and button remapping stays inside the in-game F1 overlay, which can capture inputs directly.
 
