@@ -153,37 +153,69 @@ NVN_API(nvnTextureBuilderGetStorageAlignment) {
 // The game re-initializes transient textures (G-buffer and the like) every frame at the same pool memory without
 // registering the descriptor again, as an NVN descriptor refers to memory and stays valid on hardware. The table maps
 // storage address -> a copy of the live texture so the back end can redirect a registration whose serial was finalized.
-static nvn_hmap live = {.klen = 8};
+static nvn_hm64 live;
 static PlatMutex live_lock = PLAT_MUTEX_INIT;
+// Small freelist of live-copy nodes (first bytes reused as the next link while free); cap 64 nodes.
+static tex_t *live_free;
+static int n_live_free;
+#define LIVE_FREE_MAX 64
+
+// Caller must hold live_lock.
+static tex_t *live_node_take(void) {
+    if (live_free) {
+        tex_t *node = live_free;
+        live_free = *(void **)node;
+        n_live_free--;
+        return node;
+    }
+    tex_t *node = malloc(sizeof *node);
+    if (!node) rt_fatal("nvn: out of memory for the live texture table");
+    return node;
+}
+
+static void live_node_put(tex_t *node) {
+    plat_mutex_lock(&live_lock);
+    if (n_live_free < LIVE_FREE_MAX) {
+        *(void **)node = live_free;
+        live_free = node;
+        n_live_free++;
+        plat_mutex_unlock(&live_lock);
+        return;
+    }
+    plat_mutex_unlock(&live_lock);
+    free(node);
+}
 
 static void live_put(const tex_t *o) {
     if (!o->mem) return;
-    uint64_t k = (uintptr_t)o->mem;
-    tex_t *copy = malloc(sizeof *copy);
-    if (!copy) rt_fatal("nvn: out of memory for the live texture table");
-    *copy = *o;
+    uint64_t k = (uint64_t)(uintptr_t)o->mem;
     plat_mutex_lock(&live_lock);
-    tex_t *old = nvn_hm_put(&live, &k, copy);
+    tex_t *copy = live_node_take();
+    *copy = *o;
+    tex_t *old = nvn_hm64_put(&live, k, copy);
     plat_mutex_unlock(&live_lock);
-    free(old);
+    if (old) live_node_put(old);
 }
 
 static void live_del(const tex_t *o) {
     if (!o->mem) return;
-    uint64_t k = (uintptr_t)o->mem;
+    uint64_t k = (uint64_t)(uintptr_t)o->mem;
+    tex_t *free_cur = NULL;
     plat_mutex_lock(&live_lock);
-    tex_t *cur = nvn_hm_get(&live, &k);
-    if (cur && cur->serial == o->serial) nvn_hm_del(&live, &k);
-    else cur = NULL;
+    tex_t *cur = nvn_hm64_get(&live, k);
+    if (cur && cur->serial == o->serial) {
+        nvn_hm64_del(&live, k);
+        free_cur = cur;
+    }
     plat_mutex_unlock(&live_lock);
-    free(cur);
+    if (free_cur) live_node_put(free_cur);
 }
 
 int nvn_tex_live_at(const void *mem, tex_t *out) {
     if (!mem) return 0;
-    uint64_t k = (uintptr_t)mem;
+    uint64_t k = (uint64_t)(uintptr_t)mem;
     plat_mutex_lock_shared(&live_lock);
-    const tex_t *cur = nvn_hm_get(&live, &k);
+    const tex_t *cur = nvn_hm64_get(&live, k);
     if (cur) *out = *cur;
     plat_mutex_unlock_shared(&live_lock);
     return cur != NULL;

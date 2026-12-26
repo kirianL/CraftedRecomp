@@ -52,6 +52,17 @@ static inline int pidx_remove(pidx *x, const void *key, pidx_ent *out) {
     }
     return 0;
 }
+// Removes the entry registered for key whose range contains mem; returns 0 when there is none.
+static inline int pidx_remove_mem(pidx *x, uintptr_t mem, const void *key, pidx_ent *out) {
+    for (int i = pidx_upper(x, mem) - 1; i >= 0 && x->maxhi[i] >= mem; i--) {
+        if (x->e[i].key != key || x->e[i].lo > mem || x->e[i].hi < mem) continue;
+        if (out) *out = x->e[i];
+        memmove(x->e + i, x->e + i + 1, (size_t)(x->n - i - 1) * sizeof *x->e); x->n--;
+        pidx_fix_maxhi(x, i);
+        return 1;
+    }
+    return 0;
+}
 // A pool whose range [lo, hi] contains [addr, addr + len], or NULL (same containment test as the old linear scan).
 static inline const pidx_ent *pidx_find(const pidx *x, uintptr_t addr, uint64_t len) {
     uintptr_t end = addr + (uintptr_t)len;

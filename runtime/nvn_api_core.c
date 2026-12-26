@@ -28,13 +28,24 @@
 // The call count goes to the shared counter 1024 at a time: the main thread and the job workers all record command
 // buffers, and one locked add per call kept the counter's cache line moving between their cores (0.8k samples a
 // fight). The count lags by at most 1023 calls per thread.
-void nvn_called(uint8_t *seen, const char *name) {
+volatile int nvn_count_flag = -1;
+void nvn_called_init(void) {
+    if (nvn_count_flag < 0)
+        nvn_count_flag = (rt_trace != 0 || (rt_config() && rt_config()->frames != 0)) ? 1 : 0;
+}
+
+void nvn_called_count(void) {
     static _Thread_local uint32_t calls;
     if (++calls == 1024) {
         __atomic_fetch_add(&gfx_counters.nvn_calls, calls, __ATOMIC_RELAXED);
         calls = 0;
     }
-    if (__atomic_load_n(seen, __ATOMIC_RELAXED) || __atomic_exchange_n(seen, 1, __ATOMIC_RELAXED)) return;
+}
+
+void nvn_called_first(uint8_t *seen, const char *name) {
+    if (nvn_count_flag < 0) nvn_called_init();
+    if (nvn_count_flag > 0) nvn_called_count();
+    if (__atomic_exchange_n(seen, 1, __ATOMIC_RELAXED) != 0) return;
     uint64_t n = __atomic_add_fetch(&gfx_counters.nvn_distinct, 1, __ATOMIC_RELAXED);
     NVN_LOG("first call %llu: %s", (unsigned long long)n, name);
 }
@@ -97,18 +108,20 @@ static void gva_free(uint64_t lo) {
 }
 
 static void index_add(const pool_t *o) {
+    if (gfx_backend() != &gfx_null_backend) return;   // only the null back end reads this index
     uintptr_t lo = (uintptr_t)o->mem;
     pidx_ent e = {.lo = lo, .hi = lo + o->size, .base = lo, .gpu = lo, .key = o};
     plat_mutex_lock(&pool_lock);
-    pidx_remove(&pool_index, o, NULL);   // a pool object initialized again without Finalize
+    pidx_remove_mem(&pool_index, lo, o, NULL);   // a pool object initialized again without Finalize
     int ok = pidx_insert(&pool_index, &e);
     plat_mutex_unlock(&pool_lock);
     if (!ok) rt_fatal("nvn: out of memory for the pool index");
 }
 
 static void index_del(const pool_t *o) {
+    if (gfx_backend() != &gfx_null_backend) return;
     plat_mutex_lock(&pool_lock);
-    pidx_remove(&pool_index, o, NULL);
+    pidx_remove_mem(&pool_index, (uintptr_t)o->mem, o, NULL);
     plat_mutex_unlock(&pool_lock);
 }
 

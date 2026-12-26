@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "host.h"
+#include "nvn_api.h"
 
 #define MAX_HOSTFN 4096   // dispatch.c holds HOST_CAP / 2 host functions
 #define MAX_ADDED 64
@@ -149,26 +150,50 @@ __attribute__((noinline, noreturn, cold)) static void bad_entry(Cpu *c) {
              ldr_describe(c->x[30], lr, sizeof lr));
 }
 
-// kern_host_track: the call counted in the thread's host depth. Not a tail call, so the host stack holds this frame
-// while fn runs; the jump out of fn (ExitThread) leaves the depth raised on a thread that ends.
-__attribute__((noinline)) static void hostfn_tracked(Cpu *c, GuestFn fn) {
+// kern_host_track: the call counted in the thread's host depth.
+static void *host_depth_enter(Cpu *c) {
+    if (!kern_host_track || !c->thread) return NULL;
     void *t = c->thread;
     int *d = kern_host_depth(t);
     __atomic_store_n(d, *d + 1, __ATOMIC_RELAXED);
-    fn(c);
+    return t;
+}
+
+static void host_depth_leave(void *t) {
+    if (!t) return;
+    int *d = kern_host_depth(t);
     int n = *d - 1;
     __atomic_store_n(d, n, __ATOMIC_RELAXED);
     if (!n && kern_preempt_pending(t)) kern_host_left(t);
+}
+
+nvn_blocking_t nvn_blocking_begin(Cpu *c) {
+    nvn_blocking_t b = {.away = kern_core_away(), .thread = c ? c->thread : NULL, .tracked = 0};
+    if (kern_host_track && b.thread) {
+        int *d = kern_host_depth(b.thread);
+        __atomic_store_n(d, *d + 1, __ATOMIC_RELAXED);
+        b.tracked = 1;
+    }
+    return b;
+}
+
+void nvn_blocking_end(nvn_blocking_t *b) {
+    if (b->tracked) {
+        int *d = kern_host_depth(b->thread);
+        int n = *d - 1;
+        __atomic_store_n(d, n, __ATOMIC_RELAXED);
+        if (!n && kern_preempt_pending(b->thread)) kern_host_left(b->thread);
+    }
+    kern_core_back(&b->away);
 }
 
 // nn::fs: the call waits for the disk and the OS, and on the Switch it is an IPC request that blocks its thread, so
 // the thread gives its virtual core up for it. CRAFTED_CORE_DIAG found the game's loader threads (priority 58) holding
 // a core through CloseFile and CreateCacheStorage while job workers and better threads waited 2-6 ms for it.
 __attribute__((noinline)) static void hostfn_blocking(Cpu *c, GuestFn fn) {
-    int away = kern_core_away();
-    if (kern_host_track && c->thread) hostfn_tracked(c, fn);
-    else fn(c);
-    kern_core_back(&away);
+    nvn_blocking_t b = nvn_blocking_begin(c);
+    fn(c);
+    nvn_blocking_end(&b);
 }
 
 void hostfn_count(int on) {
@@ -195,10 +220,6 @@ static void hostfn_entry(Cpu *c) {
     if (__builtin_expect(rt_trace & (RT_TRACE_HOSTCALL | RT_TRACE_HOSTCOUNT), 0)) hostfn_watch(c, s);
     if (s->blocking) {
         hostfn_blocking(c, s->fn);
-        return;
-    }
-    if (__builtin_expect(kern_host_track && c->thread, 0)) {
-        hostfn_tracked(c, s->fn);
         return;
     }
     __attribute__((musttail)) return s->fn(c);
@@ -252,7 +273,9 @@ uint64_t rt_call(Cpu *c, uint64_t fn, int n, ...) {
     c->x[30] = RT_RET_HOST;
     c->pc = fn;
     rt_fpcr_sync(c);   // guest code may start here on a host thread or fiber that has not run it
+    void *ht = host_depth_enter(c);
     rt_dispatch(c);
+    host_depth_leave(ht);
     c->x[30] = lr;
     c->pc = pc;
     return c->x[0];
@@ -265,7 +288,9 @@ uint64_t rt_original(Cpu *c) {
     uint64_t lr = c->x[30], pc = c->pc;
     c->x[30] = RT_RET_HOST;
     c->pc = slots[i].original;
+    void *ht = host_depth_enter(c);
     rt_dispatch(c);
+    host_depth_leave(ht);
     c->x[30] = lr;
     c->pc = pc;
     return c->x[0];

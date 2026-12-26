@@ -232,7 +232,7 @@ int vk_fix_zero(void) {
 static void index_put(PoolRec *r) {
     __atomic_add_fetch(&pool_gen, 1, __ATOMIC_RELEASE);
     pidx_ent e = {.lo = r->lo, .hi = r->lo + r->size, .base = r->lo, .buf = r, .gpu = r->lo, .key = r->key};
-    pidx_remove(&pool_index, r->key, NULL);   // an object initialized again without Finalize
+    pidx_remove_mem(&pool_index, (uintptr_t)r->lo, r->key, NULL);   // an object initialized again without Finalize
     if (!pidx_insert(&pool_index, &e)) rt_fatal("vk: out of memory for the pool index");
 }
 
@@ -313,7 +313,7 @@ void vk_pool_fini(pool_t *p) {
     if (!c) return;
     pidx_ent e;
     plat_mutex_lock(&pool_lock);
-    int had = pidx_remove(&pool_index, p, &e);
+    int had = pidx_remove_mem(&pool_index, (uintptr_t)p->mem, p, &e);
     __atomic_add_fetch(&pool_gen, 1, __ATOMIC_RELEASE);
     PoolRec *r = had ? e.buf : NULL;
     if (r && r->mstate == MS_ON) mirror_forget(r);

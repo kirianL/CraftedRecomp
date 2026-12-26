@@ -18,10 +18,24 @@
         nvn_impl_##n(c);                                                                                             \
     }                                                                                                                \
     static void nvn_impl_##n(Cpu *c)
-void nvn_called(uint8_t *seen, const char *name);          // the counting prologue of NVN_API
+extern volatile int nvn_count_flag;                        // -1: not probed yet, 0: counters off, 1: counters on
+void nvn_called_init(void);
+void nvn_called_count(void);
+void nvn_called_first(uint8_t *seen, const char *name);
+static inline void nvn_called(uint8_t *seen, const char *name) {   // the counting prologue of NVN_API
+    if (__builtin_expect(nvn_count_flag < 0, 0)) nvn_called_init();
+    if (__builtin_expect(__atomic_load_n(seen, __ATOMIC_RELAXED) != 0, 1)) {
+        if (__builtin_expect(nvn_count_flag > 0, 0)) nvn_called_count();
+        return;
+    }
+    nvn_called_first(seen, name);
+}
 #define NVN_LOG(...) do { if (rt_trace & RT_TRACE_GFX) rt_log("nvn: " __VA_ARGS__); } while (0)   // CRAFTED_TRACE=gfx
+typedef struct { int away; void *thread; int tracked; } nvn_blocking_t;
+nvn_blocking_t nvn_blocking_begin(Cpu *c);
+void nvn_blocking_end(nvn_blocking_t *b);
 // A wait for the GPU, the display or another thread gives the virtual core up until the end of the enclosing scope.
-#define NVN_BLOCKING() __attribute__((cleanup(kern_core_back))) int nvn_away_ = kern_core_away()
+#define NVN_BLOCKING() __attribute__((cleanup(nvn_blocking_end))) nvn_blocking_t nvn_blocking_ = nvn_blocking_begin(kern_cpu())
 static inline int nvn_arg_bool(const Cpu *c, int i) { return (int)(arg_x(c, i) & 0xff); }   // NVNboolean: low 8 bits only
 
 #define NVN_POOL_MAGIC MAGIC('P', 'O', 'O', 'L')           // pool_t.magic of an initialized pool

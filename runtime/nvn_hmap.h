@@ -78,3 +78,66 @@ static inline void nvn_hm_clear(nvn_hmap *m, void (*rel)(void *)) {
     for (uint32_t i = 0; i < m->cap; i++) if (m->vals[i]) { if (rel) rel(m->vals[i]); m->vals[i] = NULL; }
     m->n = 0;
 }
+
+// Specialized 64-bit key -> pointer map: interleaved entries, integer key compare (no memcmp), load factor <= 1/2.
+// values must not be NULL (NULL marks an empty slot). Same locking/ownership contract as nvn_hmap.
+typedef struct { uint64_t k; void *v; } nvn_hm64_ent;
+typedef struct { nvn_hm64_ent *e; uint32_t cap, n; } nvn_hm64;
+
+static inline uint64_t nvn_hm64_hash(uint64_t k) {
+    k ^= k >> 30; k *= 0xbf58476d1ce4e5b9ull;
+    k ^= k >> 27; k *= 0x94d049bb133111ebull;
+    k ^= k >> 31;
+    return k;
+}
+static inline void nvn_hm64_init(nvn_hm64 *m) { memset(m, 0, sizeof *m); }
+static inline void *nvn_hm64_get(const nvn_hm64 *m, uint64_t k) {
+    if (!m->cap) return NULL;
+    uint32_t mask = m->cap - 1;
+    for (uint32_t i = (uint32_t)nvn_hm64_hash(k) & mask;; i = (i + 1) & mask) {
+        if (!m->e[i].v) return NULL;
+        if (m->e[i].k == k) return m->e[i].v;
+    }
+}
+static inline void *nvn_hm64_put(nvn_hm64 *m, uint64_t k, void *v);
+static inline void nvn_hm64_grow(nvn_hm64 *m) {
+    nvn_hm64 o = *m;
+    m->cap = o.cap ? o.cap * 2 : 64; m->n = 0;
+    m->e = calloc(m->cap, sizeof *m->e);
+    if (!m->e) abort();
+    for (uint32_t i = 0; i < o.cap; i++) if (o.e[i].v) nvn_hm64_put(m, o.e[i].k, o.e[i].v);
+    free(o.e);
+}
+// v must not be NULL; returns the old value for the same key (NULL if none)
+static inline void *nvn_hm64_put(nvn_hm64 *m, uint64_t k, void *v) {
+    if ((m->n + 1) * 2 > m->cap) nvn_hm64_grow(m);   // Load factor <= 1/2
+    uint32_t mask = m->cap - 1;
+    for (uint32_t i = (uint32_t)nvn_hm64_hash(k) & mask;; i = (i + 1) & mask) {
+        if (!m->e[i].v) { m->e[i].k = k; m->e[i].v = v; m->n++; return NULL; }
+        if (m->e[i].k == k) { void *old = m->e[i].v; m->e[i].v = v; return old; }
+    }
+}
+static inline void *nvn_hm64_del(nvn_hm64 *m, uint64_t k) {
+    if (!m->n) return NULL;
+    uint32_t mask = m->cap - 1, i = (uint32_t)nvn_hm64_hash(k) & mask;
+    for (;; i = (i + 1) & mask) {
+        if (!m->e[i].v) return NULL;
+        if (m->e[i].k == k) break;
+    }
+    void *old = m->e[i].v;
+    for (uint32_t j = i;;) {
+        m->e[i].v = NULL;
+        for (;;) {
+            j = (j + 1) & mask;
+            if (!m->e[j].v) { m->n--; return old; }
+            uint32_t h = (uint32_t)nvn_hm64_hash(m->e[j].k) & mask;
+            if (i <= j ? (i < h && h <= j) : (i < h || h <= j)) continue;   // Ideal position is within (i, j]: cannot move forward
+            break;
+        }
+        m->e[i] = m->e[j]; i = j;
+    }
+}
+static inline void nvn_hm64_clear(nvn_hm64 *m, void (*rel)(void *)) {
+    for (uint32_t i = 0; i < m->cap; i++) if (m->e[i].v) { if (rel) rel(m->e[i].v); m->e[i].v = NULL; }
+    m->n = 0;
+}
