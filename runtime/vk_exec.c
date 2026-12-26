@@ -133,6 +133,9 @@ static void state_reset(VkExec *ex) {
     memset(ex, 0, sizeof *ex);
     ex->st_vmask[0] = ex->st_vmask[1] = ex->st_wmask[0] = ex->st_wmask[1] = 0xff;
     ex->depth_range[1] = 1.0f;
+    ex->depth_bounds_en = 0;
+    ex->depth_bounds[0] = 0.0f;
+    ex->depth_bounds[1] = 1.0f;
     vk_pipe_state_defaults(&ex->pipe);
     ex->barrier_at = -1;
     ex->oq_open = -1;
@@ -971,6 +974,38 @@ static int state_op(VkExec *ex, uint32_t op, const void *a) {
         const p_depth_range *r = a;
         ex->depth_range[0] = r->n, ex->depth_range[1] = r->f;
         ex->dirty |= VK_EXEC_DIRTY_VIEWPORT;
+        break;
+    }
+    case OP_DEPTH_BOUNDS: {
+        const p_depth_bounds *r = a;
+        uint8_t en = r->enable != 0;
+        float lo = r->lo, hi = r->hi;
+        if (!(lo == lo) || !(hi == hi)) {
+            en = 0, lo = 0.0f, hi = 1.0f;
+        } else {
+            if (lo < 0.0f) lo = 0.0f;
+            if (lo > 1.0f) lo = 1.0f;
+            if (hi < 0.0f) hi = 0.0f;
+            if (hi > 1.0f) hi = 1.0f;
+        }
+        // lo > hi is kept: Vulkan and NVN reject every fragment when min > max.
+        if (en && (lo > 0.0f || hi < 1.0f)) {
+            static int nlog;
+            static float prev[4][2];
+            int i;
+            for (i = 0; i < nlog; i++)
+                if (prev[i][0] == lo && prev[i][1] == hi) break;
+            if (i == nlog && nlog < 4) {
+                prev[nlog][0] = lo, prev[nlog][1] = hi, nlog++;
+                rt_log("vk_exec: SetDepthBounds [%g, %g] applied dynamically", lo, hi);
+            }
+        }
+        if (ex->depth_bounds_en != en || ex->depth_bounds[0] != lo || ex->depth_bounds[1] != hi) {
+            ex->depth_bounds_en = en;
+            ex->depth_bounds[0] = lo;
+            ex->depth_bounds[1] = hi;
+            ex->dirty |= VK_EXEC_DIRTY_DEPTH_BOUNDS;
+        }
         break;
     }
     case OP_STENCIL: {

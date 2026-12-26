@@ -2947,6 +2947,11 @@ static void record_fixed(VkExec *ex) {
             ex->recorded += 3;
         }
     }
+    if ((ex->dirty & VK_EXEC_DIRTY_DEPTH_BOUNDS) && vk_ctx()->has_depth_bounds) {
+        vkCmdSetDepthBoundsTestEnable(cb, ex->depth_bounds_en != 0);
+        vkCmdSetDepthBounds(cb, ex->depth_bounds[0], ex->depth_bounds[1]);
+        ex->recorded += 2;
+    }
     ex->dirty = 0;
 }
 

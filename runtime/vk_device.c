@@ -278,6 +278,8 @@ typedef struct {
     VkPhysicalDeviceTransformFeedbackFeaturesEXT xfb;
     VkPhysicalDeviceProvokingVertexFeaturesEXT pv;
     VkPhysicalDeviceRobustness2FeaturesEXT rob2;
+    VkPhysicalDeviceIndexTypeUint8FeaturesKHR idx8;
+    VkPhysicalDeviceMemoryPriorityFeaturesEXT mprio;
     VkPhysicalDeviceFaultFeaturesEXT fault;
     VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT fsi;
     VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT gpl;
@@ -317,6 +319,8 @@ static int create_device(void) {
     OPTIONAL_EXT(has_transform_feedback, VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME, xfb, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT);
     OPTIONAL_EXT(has_provoking_vertex, VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME, pv, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT);
     OPTIONAL_EXT(has_robustness2, VK_EXT_ROBUSTNESS_2_EXTENSION_NAME, rob2, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT);
+    OPTIONAL_EXT(has_index_uint8, VK_KHR_INDEX_TYPE_UINT8_EXTENSION_NAME, idx8, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INDEX_TYPE_UINT8_FEATURES_KHR);
+    OPTIONAL_EXT(has_memory_priority, VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME, mprio, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PRIORITY_FEATURES_EXT);
     OPTIONAL_EXT(has_device_fault, VK_EXT_DEVICE_FAULT_EXTENSION_NAME, fault, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT);
     // Ryujinx's SPIR-V declares fragment shader interlock whenever the host reports it (vk_pipeline.c spirv_fixup).
     OPTIONAL_EXT(has_fragment_shader_interlock, VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME, fsi,
@@ -384,6 +388,15 @@ static int create_device(void) {
         if (!vk_caps_gpl(&c->gpl, &gp)) { *gpl_link = NULL; n_ext -= 2; }
     }
     const VkPhysicalDeviceFeatures *h = &c->f2.features;
+    // Robustness2 buffer and image bounds checks off (nullDescriptor stays as reported); core robustBufferAccess stays on.
+    c->rob2.robustBufferAccess2 = VK_FALSE;
+    c->rob2.robustImageAccess2 = VK_FALSE;
+    g_vk.has_depth_bounds = h->depthBounds != 0;
+    g_vk.has_index_uint8 = g_vk.has_index_uint8 && c->idx8.indexTypeUint8;
+    g_vk.has_memory_priority = g_vk.has_memory_priority && c->mprio.memoryPriority;
+    rt_log("vk: robustness2 buffer/image off (nullDescriptor %d), depthBounds %d, indexUint8 %d, memoryPriority %d",
+           g_vk.has_robustness2 && c->rob2.nullDescriptor, g_vk.has_depth_bounds, g_vk.has_index_uint8,
+           g_vk.has_memory_priority);
     const char *miss = NULL;
     if (!c->f12.timelineSemaphore) miss = "timelineSemaphore";
     else if (!c->f13.dynamicRendering) miss = "dynamicRendering";
@@ -459,7 +472,8 @@ static int create_device(void) {
     VmaAllocatorCreateInfo ai = {.physicalDevice = g_vk.phys, .device = g_vk.device, .instance = g_vk.instance,
                                  .vulkanApiVersion = VK_API_VERSION_1_3, .preferredLargeHeapBlockSize = g_vk.vma_block,
                                  .flags = (g_vk.has_buffer_device_address ? VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT : 0) |
-                                          (g_vk.has_memory_budget ? VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT : 0)};
+                                          (g_vk.has_memory_budget ? VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT : 0) |
+                                          (g_vk.has_memory_priority ? VMA_ALLOCATOR_CREATE_EXT_MEMORY_PRIORITY_BIT : 0)};
     if ((r = vmaCreateAllocator(&ai, &g_vk.vma)) != VK_SUCCESS) { rt_log("vk: vmaCreateAllocator failed (%d)", (int)r); return 0; }
 
     VkSemaphoreTypeCreateInfo st = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,

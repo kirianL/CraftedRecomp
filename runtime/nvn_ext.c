@@ -397,13 +397,6 @@ NVN_API(nvnCommandBufferSetSampleMask) {
 // void nvnCommandBufferSetAlphaRef(NVNcommandBuffer *cmd, float ref): used only with the alpha test, which the replay
 // reports
 NVN_API(nvnCommandBufferSetAlphaRef) { (void)c; }
-// void nvnCommandBufferSetDepthBounds(NVNcommandBuffer *cmd, NVNboolean enable, float min, float max): disabling is
-// exact; an enabled range is drawn without the test and reported
-NVN_API(nvnCommandBufferSetDepthBounds) {
-    float lo = arg_s(c, 0), hi = arg_s(c, 1);
-    if (nvn_arg_bool(c, 1) && (lo > 0.0f || hi < 1.0f))
-        ONCE("SetDepthBounds [%g, %g]: depth-bounds test not applied (fragments outside the range are kept)", lo, hi);
-}
 // void nvnCommandBufferSetProvokingVertexMode(NVNcommandBuffer *cmd, int mode) (NVN 55): the NVN default is the last
 // vertex (GL convention); only the default is accepted
 NVN_API(nvnCommandBufferSetProvokingVertexMode) {
