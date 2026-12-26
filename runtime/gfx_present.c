@@ -33,7 +33,7 @@
 #include "platform/platform.h"
 #include "vk.h"
 
-#define FRAMES 2
+#define FRAMES 3
 #define MAX_IMAGES 16
 #define VSYNC_NS 1000000000ull
 #define VSYNC_HZ 60
@@ -515,11 +515,12 @@ static int build_swapchain(void) {
     VkSurfaceFormatKHR sf = fmts[0];
     int found = 0;
     for (uint32_t i = 0; i < nf && !found; i++)
-        if (fmts[i].format == VK_FORMAT_B8G8R8A8_UNORM && fmts[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) { sf = fmts[i]; found = 1; }
-    for (uint32_t i = 0; i < nf && !found; i++)
         if (fmts[i].format == VK_FORMAT_R8G8B8A8_UNORM && fmts[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) { sf = fmts[i]; found = 1; }
+    for (uint32_t i = 0; i < nf && !found; i++)
+        if (fmts[i].format == VK_FORMAT_B8G8R8A8_UNORM && fmts[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) { sf = fmts[i]; found = 1; }
     uint32_t count = caps.minImageCount + 1;
     if (caps.maxImageCount && count > caps.maxImageCount) count = caps.maxImageCount;
+    if (count < FRAMES && (!caps.maxImageCount || FRAMES <= caps.maxImageCount)) count = FRAMES;
     if (count > 8) count = 8;
 
     shown_attach(VK_NULL_HANDLE);   // the old swapchain is retired by the create below
@@ -932,9 +933,12 @@ void gfx_fit_rect(int cw, int ch, int dw, int dh, int out[4]) {
 static char g_shot_path[1024];
 
 // Blits the crop of src into the next swapchain image; defer 0 presents it at once, 1 leaves the present waiting for
-// vk_present_flip. Returns 1 when the blit was submitted.
-static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4], int defer) {
+// vk_present_flip. Returns 1 when the blit was submitted. out_fence, when non-NULL, receives the timeline value of the
+// present submission (0 before submit; a timeline-only value when the frame is skipped).
+static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4], int defer,
+                         uint64_t *out_fence) {
     int general = layout == VK_IMAGE_LAYOUT_GENERAL, done = 0;
+    if (out_fence) *out_fence = 0;
     gfx_window_start();
     VkCtx *c = vk_ctx();
     plat_rmutex_lock(&g_pl);
@@ -992,16 +996,24 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
     if (general)   // a GENERAL source (vk_texture.c images): earlier submissions' writes become visible to the blit here
         sync_barrier(cb, src, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
                      VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
-    VkImageBlit region = {
-        .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
-        .srcOffsets = {{rect[0], rect[1], 0}, {rect[0] + cw, rect[1] + ch, 1}},
-        .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstOffsets = {{to[0], to[1], 0}, {to[0] + to[2], to[1] + to[3], 1}}};
-    vkCmdBlitImage(cb, src, general ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst,
-                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region, VK_FILTER_LINEAR);
+    VkImageLayout src_layout = general ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    if (cw == to[2] && ch == to[3] && fmt == g_sc_fmt) {
+        VkImageCopy copy = {
+            .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .srcOffset = {rect[0], rect[1], 0},
+            .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstOffset = {to[0], to[1], 0},
+            .extent = {(uint32_t)cw, (uint32_t)ch, 1}};
+        vkCmdCopyImage(cb, src, src_layout, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+    } else {
+        VkImageBlit region = {
+            .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+            .srcOffsets = {{rect[0], rect[1], 0}, {rect[0] + cw, rect[1] + ch, 1}},
+            .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+            .dstOffsets = {{to[0], to[1], 0}, {to[0] + to[2], to[1] + to[3], 1}}};
+        vkCmdBlitImage(cb, src, src_layout, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region, VK_FILTER_LINEAR);
+    }
     if (general)   // later submissions that write the source wait for the blit's read
         sync_barrier(cb, src, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT, 0,
                      VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0);
-    (void)fmt;
     calibrate(cb, dst, slot);
     draw_menu(cb, dst, slot);
     // last: the image's layout, and the stage and access of its last write, as each step leaves it
@@ -1021,17 +1033,21 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
     sync_barrier(cb, dst, last, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, last_stage, last_write, VK_PIPELINE_STAGE_2_NONE, 0);
     vkEndCommandBuffer(cb);
 
-    VkSemaphoreSubmitInfo wait = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = g_acquire[slot],
-                                  .stageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT};
-    VkSemaphoreSubmitInfo sig = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = g_render_done[idx],
-                                 .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
-    VkCommandBufferSubmitInfo cbi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = cb};
-    VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .waitSemaphoreInfoCount = 1, .pWaitSemaphoreInfos = &wait,
-                        .commandBufferInfoCount = 1, .pCommandBufferInfos = &cbi, .signalSemaphoreInfoCount = 1,
-                        .pSignalSemaphoreInfos = &sig};
-    vk_queue_lock();
-    r = vkQueueSubmit2(c->gfx_queue, 1, &si, g_fence[slot]);
-    vk_queue_unlock();
+    if (out_fence) {
+        *out_fence = vk_sync_submit_present(cb, g_acquire[slot], g_render_done[idx], g_fence[slot], &r);
+    } else {
+        VkSemaphoreSubmitInfo wait = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = g_acquire[slot],
+                                      .stageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT};
+        VkSemaphoreSubmitInfo sig = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = g_render_done[idx],
+                                     .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
+        VkCommandBufferSubmitInfo cbi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = cb};
+        VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .waitSemaphoreInfoCount = 1, .pWaitSemaphoreInfos = &wait,
+                            .commandBufferInfoCount = 1, .pCommandBufferInfos = &cbi, .signalSemaphoreInfoCount = 1,
+                            .pSignalSemaphoreInfos = &sig};
+        vk_queue_lock();
+        r = vkQueueSubmit2(c->gfx_queue, 1, &si, g_fence[slot]);
+        vk_queue_unlock();
+    }
     if (r == VK_SUCCESS) {
         g_flip_idx = idx, g_flip_n = 1;
         done = 1;
@@ -1051,15 +1067,23 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
     }
 out:
     plat_rmutex_unlock(&g_pl);
+    if (out_fence && !*out_fence)
+        *out_fence = vk_sync_submit_present(VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, NULL);
     return done;
 }
 
 void vk_present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4]) {
-    present_image(src, layout, fmt, w, h, crop, 0);
+    present_image(src, layout, fmt, w, h, crop, 0, NULL);
 }
 
 void vk_present_blit(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4]) {
-    present_image(src, layout, fmt, w, h, crop, 1);
+    present_image(src, layout, fmt, w, h, crop, 1, NULL);
+}
+
+uint64_t vk_present_blit_sync(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4]) {
+    uint64_t f = 0;
+    present_image(src, layout, fmt, w, h, crop, 1, &f);
+    return f;
 }
 
 void gfx_present_shot(const char *path) {
@@ -1150,5 +1174,4 @@ void gfx_window_start(void) {
                g_sc_ext.height, (int)g_sc_fmt);
     }
     plat_rmutex_unlock(&g_start_lock);
-    vsync_ensure();
 }

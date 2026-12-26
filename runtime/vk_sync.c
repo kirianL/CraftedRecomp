@@ -497,6 +497,57 @@ uint64_t vk_sync_submit(const uint64_t *handles, int n) {
     return fence;
 }
 
+uint64_t vk_sync_submit_present(VkCommandBuffer cb, VkSemaphore wait_sem, VkSemaphore sig_sem, VkFence fence_obj,
+                                VkResult *out_res) {
+    vk_sync_start();
+    VkCtx *c = vk_ctx();
+    plat_mutex_lock(&sub_lock);
+    uint64_t fence = __atomic_load_n(&issued, __ATOMIC_ACQUIRE) + 1;
+    cur_fence = fence;
+    vk_mem_note_fence(fence);
+    VkResult r = VK_ERROR_UNKNOWN;
+    if (cb != VK_NULL_HANDLE) {
+        VkSemaphoreSubmitInfo wait = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = wait_sem,
+                                      .stageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT};
+        VkSemaphoreSubmitInfo sigs[2] = {
+            {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = sig_sem,
+             .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT},
+            {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = c->timeline, .value = fence,
+             .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT}};
+        VkCommandBufferSubmitInfo cbi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = cb};
+        VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
+                            .waitSemaphoreInfoCount = wait_sem != VK_NULL_HANDLE ? 1u : 0u,
+                            .pWaitSemaphoreInfos = wait_sem != VK_NULL_HANDLE ? &wait : NULL,
+                            .commandBufferInfoCount = 1, .pCommandBufferInfos = &cbi,
+                            .signalSemaphoreInfoCount = sig_sem != VK_NULL_HANDLE ? 2u : 1u,
+                            .pSignalSemaphoreInfos = sig_sem != VK_NULL_HANDLE ? sigs : sigs + 1};
+        vk_queue_lock();
+        r = vkQueueSubmit2(c->gfx_queue, 1, &si, fence_obj);
+        vk_queue_unlock();
+    }
+    if (out_res) *out_res = r;
+    if (cb == VK_NULL_HANDLE || r != VK_SUCCESS) {
+        VkSemaphoreSubmitInfo sig = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = c->timeline,
+                                     .value = fence, .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
+        VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .signalSemaphoreInfoCount = 1,
+                            .pSignalSemaphoreInfos = &sig};
+        vk_queue_lock();
+        VkResult fr = vkQueueSubmit2(c->gfx_queue, 1, &si, fence_obj);
+        vk_queue_unlock();
+        if (fr != VK_SUCCESS) {
+            vk_device_fault_report(fr);
+            rt_fatal("vk: vkQueueSubmit2 of present value %llu failed (%d, fallback %d)", (unsigned long long)fence,
+                     (int)r, (int)fr);
+        }
+    }
+    plat_mutex_lock(&st_lock);
+    __atomic_store_n(&issued, fence, __ATOMIC_RELEASE);
+    plat_cond_broadcast(&cv_work);
+    plat_mutex_unlock(&st_lock);
+    plat_mutex_unlock(&sub_lock);
+    return fence;
+}
+
 static _Thread_local VkDeferred *deferred;
 
 void vk_completion_defer(VkDeferred *d) { deferred = d; }

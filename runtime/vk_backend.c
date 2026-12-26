@@ -40,18 +40,25 @@ static PlatMutex pl = PLAT_MUTEX_INIT;
 static PlatCond pcv = PLAT_COND_INIT;   // job queued, job taken, job submitted
 static PresentJob job;
 static int pending, busy, present_thread;
+static volatile int32_t present_active;
 
 // Sleeps on a high-resolution timer to 1 ms before at, then yields until at: the timer alone wakes up to ~0.5 ms late.
 static void wait_until(uint64_t at) {
+    if (!at) return;
     uint64_t now = kern_now_ns();
-    if (at > now + 1500000) plat_wait_ns(at - now - 1000000);
-    while (kern_now_ns() < at) plat_yield();
+    if (at <= now) return;
+    if (at > now + 500000) plat_wait_ns(at - now - 350000);
+    uint32_t it = 0;
+    while (1) {
+        if ((it++ & 15u) == 0 && kern_now_ns() >= at) break;
+        plat_pause();
+    }
 }
 
 static void present_main(void *arg) {
     (void)arg;
     perf_core_thread(PCORE_PRESENT);
-    uint64_t last = 0, last_queued = 0;
+    uint64_t last = 0, last_queued = 0, last_at = 0;
     plat_mutex_lock(&pl);
     for (;;) {
         while (!pending) plat_cond_wait(&pcv, &pl);
@@ -60,17 +67,27 @@ static void present_main(void *arg) {
         busy = 1;
         plat_cond_broadcast(&pcv);
         plat_mutex_unlock(&pl);
-        vk_present_blit(j.image, VK_IMAGE_LAYOUT_GENERAL, j.format, j.w, j.h, j.has_crop ? j.crop : NULL);
-        uint64_t f = vk_sync_submit(NULL, 0);   // a timeline value after the blit: deferred destruction waits for the blit too
+        uint64_t f = vk_present_blit_sync(j.image, VK_IMAGE_LAYOUT_GENERAL, j.format, j.w, j.h, j.has_crop ? j.crop : NULL);
         if (j.value && f != j.value)
             rt_fatal("vk: the present of frame %llu signalled %llu, queued as %llu", (unsigned long long)j.frame,
                      (unsigned long long)f, (unsigned long long)j.value);
         plat_mutex_lock(&pl);
         busy = 0;
+        if (!pending) __atomic_store_n(&present_active, 0, __ATOMIC_RELEASE);
         plat_cond_broadcast(&pcv);
         plat_mutex_unlock(&pl);
         uint64_t t0 = kern_now_ns();
-        wait_until(j.at);
+        uint64_t step = (last_at && j.at > last_at) ? (j.at - last_at) : 0;
+        last_at = j.at;
+        int relax = 0;
+        if (!strcmp(gfx_window_present_mode(), "fifo")) {
+            double ref = gfx_window_refresh_hz();
+            if (ref >= 20.0 && step > 0) {
+                double period = 1e9 / ref;
+                if (fabs((double)step - period) / period < 0.03) relax = 1;
+            }
+        }
+        if (!relax) wait_until(j.at);
         uint64_t t1 = kern_now_ns();
         vk_present_flip();
         // CRAFTED_TRACE=present: one line per present: the host present's interval, the interval of the game's present
@@ -89,6 +106,7 @@ static void present_main(void *arg) {
 }
 
 void vk_present_drain(void) {
+    if (!__atomic_load_n(&present_active, __ATOMIC_ACQUIRE)) return;
     uint64_t p0 = perf_begin();
     plat_mutex_lock(&pl);
     while (pending || busy) plat_cond_wait(&pcv, &pl);
@@ -132,6 +150,7 @@ static void present_image(const tex_t *t, const int crop[4], uint64_t at_ns, uin
     }
     while (pending) plat_cond_wait(&pcv, &pl);   // one present in waiting at most
     job = j;
+    __atomic_store_n(&present_active, 1, __ATOMIC_RELEASE);
     pending = 1;
     plat_cond_broadcast(&pcv);
     plat_mutex_unlock(&pl);
@@ -217,7 +236,7 @@ static void replay_main(void *arg) {
                          (unsigned long long)it.value);
             free(it.h);
         } else if (it.kind == RI_RELEASE) {
-            vk_present_drain();
+            if (it.tex && (it.tex->d.flags & NVN_TEXTURE_FLAGS_DISPLAY)) vk_present_drain();
             vk_texture_release(it.tex);
             free((void *)it.tex);
         } else {
@@ -227,7 +246,7 @@ static void replay_main(void *arg) {
         plat_mutex_lock(&rl);
 
         if (it.kind == RI_SUBMIT) r_submit_done = it.submit_no;
-        else r_presents_done++;
+        else if (it.kind == RI_PRESENT) r_presents_done++;
         r_busy = 0;
         plat_cond_broadcast(&rcv);
     }
@@ -379,7 +398,7 @@ static void vk_be_sampler_register(int id, const samp_par *s) { vk_sync_start();
 static void vk_be_texture_release(const tex_t *t) {
     vk_sync_start();
     if (!gfx_replay_async()) {
-        vk_present_drain();
+        if (t && (t->d.flags & NVN_TEXTURE_FLAGS_DISPLAY)) vk_present_drain();
         vk_texture_release(t);
         return;
     }

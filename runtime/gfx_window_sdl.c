@@ -36,6 +36,15 @@ static int g_video_ok;
 static PlatOnce g_thread_once = PLAT_ONCE_INIT;
 static uint32_t g_window_tid;            // the window thread, which runs the video calls
 static volatile int32_t g_density_milli = 1000;   // pixels per window unit, x1000
+static volatile int32_t g_client_w, g_client_h;
+
+static void client_size_update(void) {
+    if (!g_win) return;
+    int w = 0, h = 0;
+    SDL_GetWindowSizeInPixels(g_win, &w, &h);
+    __atomic_store_n(&g_client_w, w, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_client_h, h, __ATOMIC_RELEASE);
+}
 
 // ---- work on the window thread
 typedef struct {
@@ -125,7 +134,9 @@ failed:
 static bool set_mode(int mode) {
     int w, h;
     gfx_cfg_window_size(&w, &h);
-    return set_mode_size(mode, w, h);
+    bool ok = set_mode_size(mode, w, h);
+    if (ok) client_size_update();
+    return ok;
 }
 
 // Preview without publishing the new settings. A crash or forced exit restarts with the last saved mode.
@@ -208,12 +219,14 @@ static void handle(const SDL_Event *e) {
     case SDL_EVENT_WINDOW_RESIZED:
     case SDL_EVENT_WINDOW_RESTORED:
         density_update();
+        client_size_update();
         gfx_window_mark_dirty();
         break;
     case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
     case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
     case SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED:
         density_update();
+        client_size_update();
         refresh_rate_update();
         gfx_window_mark_dirty();
         break;
@@ -302,6 +315,7 @@ static void open_window(void *arg) {
     int mode = gfx_cfg_window_mode();
     if (mode != WINDOW_MODE_WINDOWED) set_mode(mode);
     SDL_SyncWindow(g_win);
+    client_size_update();
     open_ok = 1;
 }
 
@@ -328,8 +342,12 @@ VkSurfaceKHR wsys_surface(VkInstance inst) {
 }
 
 void wsys_client_size(int *w, int *h) {
-    *w = *h = 0;
-    if (g_win) SDL_GetWindowSizeInPixels(g_win, w, h);
+    if (!__atomic_load_n(&g_win, __ATOMIC_ACQUIRE)) {
+        *w = *h = 0;
+        return;
+    }
+    *w = __atomic_load_n(&g_client_w, __ATOMIC_ACQUIRE);
+    *h = __atomic_load_n(&g_client_h, __ATOMIC_ACQUIRE);
 }
 
 int wsys_minimized(void) { return g_win && (SDL_GetWindowFlags(g_win) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN)); }
@@ -338,6 +356,7 @@ static void resize_window(void *arg) {
     const int *wh = arg;
     set_pixel_size(wh[0], wh[1]);
     SDL_SyncWindow(g_win);
+    client_size_update();
 }
 
 void wsys_resize(int w, int h) {
