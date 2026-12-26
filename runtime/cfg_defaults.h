@@ -8,7 +8,7 @@
 #include "game_profile.h"
 
 static const struct { const char *name, *def; } cfg_defaults[] = {
-    {"CRAFTED_ASYNC_PREEMPT", "1"},     // kernel.c: interrupt a core holder that runs game code too long
+    {"CRAFTED_ASYNC_PREEMPT", "2"},     // kernel.c: priority inheritance and disable only (no thread interruption)
     {"CRAFTED_FREE_CORES", "0"},        // kernel.c: 1 lifts the virtual core gate (experiments only)
     {"CRAFTED_TIMER_1MS", "1"},         // main.c: 1 ms system timer resolution
     {"CRAFTED_OPERATION_MODE", "docked"},   // ov_system.c: nn::oe::GetOperationMode
