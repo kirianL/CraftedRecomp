@@ -296,6 +296,12 @@ int plat_file_replace(const char *from, const char *to);  // rename, replacing t
 // Writes path.<pid>.<tid>.tmp, flushes it to the disk and renames it over path: a crash leaves the old file or the new
 // one, never a torn or zero-filled one. 1 on success.
 int plat_file_write_atomic(const char *path, const void *data, size_t n);
+// Caches of derived files only (gfx_shader.c), never a source of truth: same as plat_file_write_atomic and
+// plat_file_replace, but without FlushFileBuffers / MOVEFILE_WRITE_THROUGH on Windows and without fsync or the
+// directory sync on Linux. A crash can leave the old file, the new one, or a torn one the cache reader must treat as
+// a miss and rebuild. plat_file_write_atomic_fast returns 1 on success; plat_file_replace_fast renames from over to.
+int plat_file_write_atomic_fast(const char *path, const void *data, size_t n);
+int plat_file_replace_fast(const char *from, const char *to);
 int plat_file_flush(const char *path);                   // flushes a written file's data to the disk; 1 on success
 int plat_file_sync(FILE *f);                              // fflush, then the file's data to the disk; 1 on success
 // fseek and ftell with 64-bit offsets (a long is 32 bits on Windows).
@@ -332,7 +338,10 @@ int64_t plat_file_pread(PlatFile *f, void *buf, uint32_t n, uint64_t off);
 // status change) times in the OS's units. 0 on failure.
 typedef struct { uint64_t volume, file_id, size, write_time, create_time; } PlatFileId;
 int plat_file_id(PlatFile *f, PlatFileId *out);
-const void *plat_file_map(PlatFile *f);                   // a read-only view of the whole file, kept until exit; NULL
+const void *plat_file_map(PlatFile *f);                   // a read-only view of the whole file; NULL on failure
+// Releases a view from plat_file_map, which stays valid after plat_file_close until here. Windows ignores size
+// (UnmapViewOfFile); Linux munmaps size bytes.
+void plat_file_unmap(const void *p, uint64_t size);
 
 // ---- the host file system under the game's save data (fs_host.c). Calls that can fail return PLAT_FS_OK (0) or the
 // reason; other processes may open the same files meanwhile.

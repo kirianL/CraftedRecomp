@@ -44,6 +44,7 @@
 #include "gfx.h"
 #include "host.h"
 #include "platform/platform.h"
+#include "sha256.h"
 
 #define CONTROL_SIZE 0x880
 #define CODE_SKIP 0x30                                     // graphics code starts after the first 0x30 bytes of the program
@@ -619,14 +620,17 @@ const GfxShader *gfx_shader_own(const uint32_t *spirv, uint64_t words, const cha
         return NULL;
     GfxShader *s = calloc(1, sizeof *s);
     if (!s) return NULL;
-    size_t rn = strlen(res_json);
-    uint8_t *buf = malloc(words * 4 + rn);
-    s->spirv = malloc(words * 4), s->reflection = malloc(rn + 1);
-    if (!buf || !s->spirv || !s->reflection) rt_fatal("gfx_shader: out of memory");
-    memcpy(buf, spirv, words * 4), memcpy(buf + words * 4, res_json, rn);
-    rt_sha256(buf, words * 4 + rn, s->key);
-    free(buf);
-    memcpy(s->spirv, spirv, words * 4), memcpy(s->reflection, res_json, rn + 1);
+    size_t rn = strlen(res_json), spv_bytes = (size_t)words * 4;
+    s->spirv = malloc(spv_bytes), s->reflection = malloc(rn + 1);
+    if (!s->spirv || !s->reflection) rt_fatal("gfx_shader: out of memory");
+    // Hash the two byte ranges in order without joining them in a temporary buffer (the key format is unchanged).
+    Sha256 h;
+    sha256_init(&h);
+    sha256_update(&h, spirv, spv_bytes);
+    sha256_update(&h, res_json, rn);
+    sha256_final(&h, s->key);
+    memset(&h, 0, sizeof h);
+    memcpy(s->spirv, spirv, spv_bytes), memcpy(s->reflection, res_json, rn + 1);
     s->words = words, s->reflection_size = rn;
     reflect(s);
     return s;
@@ -1090,7 +1094,7 @@ static void use_store(const uint8_t h[32], const UseMask *m) {
     char p[PATH_CAP + 80];
     use_path(h, p);
     uint32_t f[5] = {USE_MAGIC, USE_VERSION, m->slots, m->attrs, m->fouts};
-    plat_file_write_atomic(p, f, sizeof f);
+    plat_file_write_atomic_fast(p, f, sizeof f);   // cache: whole in this process is enough, no durability needed
     plat_mutex_lock(&cache_lock);
     use_put(h, 1, m);
     plat_mutex_unlock(&cache_lock);
@@ -1116,17 +1120,18 @@ static size_t pack_answers(uint8_t *o, const GfxShaderAnswers *a) {
 
 static int build_code_hash(int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size,
                            const uint8_t *c1, uint32_t c1_len, uint8_t hash[32]) {
-    size_t total = 4 + CONTROL_SIZE + 8 + (size_t)code_size + 4 + c1_len;
-    uint8_t *buf = malloc(total), *p = buf;
-    if (!buf) return 0;
-    put_u32(&p, (uint32_t)stage);
-    memcpy(p, control, CONTROL_SIZE), p += CONTROL_SIZE;
-    memcpy(p, &code_size, 8), p += 8;
-    memcpy(p, code, (size_t)code_size), p += code_size;
-    put_u32(&p, c1_len);
-    if (c1_len) memcpy(p, c1, c1_len);
-    rt_sha256(buf, total, hash);
-    free(buf);
+    // Streaming hash: same bytes in the same order (little-endian u32/u64, as put_u32/memcpy wrote them), no copy of code.
+    Sha256 h;
+    uint32_t st = (uint32_t)stage;
+    sha256_init(&h);
+    sha256_update(&h, &st, sizeof st);
+    sha256_update(&h, control, CONTROL_SIZE);
+    sha256_update(&h, &code_size, sizeof code_size);
+    if (code_size) sha256_update(&h, code, (size_t)code_size);
+    sha256_update(&h, &c1_len, sizeof c1_len);
+    if (c1_len) sha256_update(&h, c1, c1_len);
+    sha256_final(&h, hash);
+    memset(&h, 0, sizeof h);
     return 1;
 }
 
@@ -1317,6 +1322,8 @@ static const GfxShader *translate(const Req *r, int stage, const uint8_t *contro
 static const GfxShader *get_async_one(Req r, int stage, const uint8_t *control, const uint8_t *code,
                                       const GfxShaderAnswers *a, int *pending);
 
+// Synchronous get (gfx_shader_get and the stored-input paths): a final-key disk hit may be loaded here because these
+// callers cannot return pending and want the shader now; the async path hands disk hits to the translation workers too.
 static const GfxShader *get_one(const Req *r, int stage, const uint8_t *control, const uint8_t *code,
                                 const GfxShaderAnswers *a) {
     GfxShader *s = mem_find(r->key);
@@ -1373,7 +1380,7 @@ static void in_store(const uint8_t iid[32], int stage, const uint8_t *control, c
     if (r->c1_len) memcpy(o, r->c1, r->c1_len);
     snprintf(tmp, PATH_CAP + 120, "%s/in", cache_dir);
     mkdir_p(tmp);
-    plat_file_write_atomic(p, buf, n);
+    plat_file_write_atomic_fast(p, buf, n);        // cache: whole in this process is enough, no durability needed
     free(buf);
 }
 
@@ -1433,7 +1440,8 @@ static const GfxShader *translate_one(const Req *r, int stage, const uint8_t *co
         plat_file_delete(spv_path), plat_file_delete(res_path);
         return fail(reply, hex);
     }
-    plat_file_flush(spv_path), plat_file_flush(res_path);   // the translator wrote them; on disk before use or rename
+    // The shader cache has no durability requirement: files only need to appear whole within this process (written by
+    // the translator, then renamed atomically), so no FlushFileBuffers on the hot translation path.
     if (!(s = disk_load(key, r->iid))) return fail("translator output missing or malformed", hex);
     if (!r->final) {                                       // name the files after the cache key, remember the mask
         m = use_of(s);
@@ -1441,9 +1449,9 @@ static const GfxShader *translate_one(const Req *r, int stage, const uint8_t *co
         char mhex[65], to[PATH_CAP + 80];
         key_hex(mk, mhex);
         snprintf(to, PATH_CAP + 80, "%s/%s.spv", cache_dir, mhex);
-        int moved = plat_file_replace(spv_path, to);
+        int moved = plat_file_replace_fast(spv_path, to);
         snprintf(to, PATH_CAP + 80, "%s/%s.res.json", cache_dir, mhex);
-        moved = moved && plat_file_replace(res_path, to);
+        moved = moved && plat_file_replace_fast(res_path, to);
         if (moved) {
             use_store(r->code_hash, &m);
         } else {                                           // keep the mask for this run only
@@ -1547,7 +1555,10 @@ static const GfxShader *get_async_one(Req r, int stage, const uint8_t *control, 
     if (w) return *pending = !failed, NULL;
     paths();
     if (!cache_dir[0]) return fail("no cache directory", NULL);
-    if (r.final && (s = disk_load(r.key, r.iid))) return plat_inc64(&n_hits), mem_insert(s);
+    // No disk_load on the caller thread here, even when r.final: the job is queued like any other and the worker's
+    // translate_one() loads the disk hit (or translates on a miss). The control/code copies remain necessary because
+    // the worker may need them after the guest rewrites or frees its program. Without workers or on out of memory the
+    // synchronous fallback below translates (and loads the disk cache) on this thread.
 
     XJob *j = calloc(1, sizeof *j);
     XWait *e = calloc(1, sizeof *e);

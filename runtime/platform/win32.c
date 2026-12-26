@@ -608,6 +608,28 @@ int plat_file_write_atomic(const char *path, const void *data, size_t n) {
     return 0;
 }
 
+// Caches only: no FlushFileBuffers and no MOVEFILE_WRITE_THROUGH (platform.h).
+int plat_file_replace_fast(const char *from, const char *to) {
+    wchar_t a[WPATH], b[WPATH];
+    if (!widen(from, a, WPATH) || !widen(to, b, WPATH)) return 0;
+    return MoveFileExW(a, b, MOVEFILE_REPLACE_EXISTING) != 0;
+}
+
+int plat_file_write_atomic_fast(const char *path, const void *data, size_t n) {
+    char tmp[WPATH + 48];
+    wchar_t a[WPATH], b[WPATH];
+    int len = snprintf(tmp, sizeof tmp, "%s.%u.%u.tmp", path, (unsigned)GetCurrentProcessId(), (unsigned)GetCurrentThreadId());
+    if (len < 0 || len >= (int)sizeof tmp || !widen(tmp, a, WPATH) || !widen(path, b, WPATH)) return 0;
+    HANDLE h = CreateFileW(a, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    DWORD put = 0;
+    int ok = WriteFile(h, data, (DWORD)n, &put, NULL) && put == n;
+    CloseHandle(h);
+    if (ok && MoveFileExW(a, b, MOVEFILE_REPLACE_EXISTING)) return 1;
+    DeleteFileW(a);
+    return 0;
+}
+
 int plat_file_flush(const char *path) {
     wchar_t w[WPATH];
     if (!widen(path, w, WPATH)) return 0;
@@ -1152,6 +1174,11 @@ const void *plat_file_map(PlatFile *f) {
     const void *v = map ? MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0) : NULL;
     if (map) CloseHandle(map);   // the view keeps the mapping alive
     return v;
+}
+
+void plat_file_unmap(const void *p, uint64_t size) {
+    (void)size;
+    if (p) UnmapViewOfFile(p);
 }
 
 static __thread DWORD fs_last_error;

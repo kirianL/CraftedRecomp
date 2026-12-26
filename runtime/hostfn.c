@@ -116,6 +116,39 @@ static void hostfn_entry(Cpu *c);
 
 static uint64_t slot_addr(int i) { return RT_HOSTFN_BASE + 16ull * (uint64_t)i; }
 
+// nn::fs calls that wait for storage (the S_* overrides of fs_host.c, plus their variants such as
+// MountSaveDataReadOnly and DeleteDirectoryRecursively): only these give the virtual core up. The mangled name after
+// "_ZN2nn2fs" is "<length><function>E..."; a heavy name has to start the function name, so the light
+// QueryMountRomCacheSize does not match MountRom. Metadata queries and no-op overrides stay on the calling core
+// (GetFileSize, GetEntryType, GetDirectoryEntryCount, IsSaveDataExisting, SetPriorityOnCurrentThread,
+// EnableGlobalFileDataCache, SetAllocator, InitializeForApplication, QueryMountRomCacheSize, EnsureSaveData,
+// ExtendSaveData, QueryMountAddOnContentCacheSize, ...).
+static int fs_blocking_name(const char *name) {
+    static const char *const heavy[] = {
+        "OpenFile", "ReadFile", "WriteFile", "CloseFile", "FlushFile", "CreateFile", "DeleteFile", "RenameFile",
+        "SetFileSize", "OpenDirectory", "ReadDirectory", "CloseDirectory", "CreateDirectory", "DeleteDirectory",
+        "MountSaveData", "MountTemporaryStorage", "MountCacheStorage", "MountRom", "Unmount", "Commit",
+        "CommitSaveData", "CreateCacheStorage", "DeleteCacheStorage", "OpenCacheStorageList", "ReadCacheStorageList",
+        "CloseCacheStorageList",
+    };
+    if (!name || strncmp(name, "_ZN2nn2fs", 9)) return 0;
+    const char *p = name + 9;
+    size_t n = 0;
+    int digits = 0;
+    while (*p >= '0' && *p <= '9') {
+        n = n * 10 + (size_t)(*p - '0');
+        p++;
+        digits = 1;
+    }
+    size_t rest = strlen(p);
+    if (!digits || !n || n >= rest || p[n] != 'E') return 0;
+    for (size_t i = 0; i < sizeof heavy / sizeof *heavy; i++) {
+        size_t k = strlen(heavy[i]);
+        if (k <= n && !memcmp(p, heavy[i], k)) return 1;
+    }
+    return 0;
+}
+
 uint64_t hostfn_register(const char *name, GuestFn fn) {
     if (sealed) rt_fatal("hostfn_register(%s) after hostfn_seal", name);
     if (!name || !fn) rt_fatal("hostfn_register: empty entry");
@@ -124,7 +157,7 @@ uint64_t hostfn_register(const char *name, GuestFn fn) {
     if (nslots == MAX_HOSTFN) rt_fatal("hostfn_register: more than %d host functions", MAX_HOSTFN);
     uint64_t a = slot_addr(nslots);
     if (a >= RT_RET_HOST) rt_fatal("hostfn_register: host-function window full");
-    slots[nslots] = (Slot){.name = name, .fn = fn, .blocking = !strncmp(name, "_ZN2nn2fs", 9)};
+    slots[nslots] = (Slot){.name = name, .fn = fn, .blocking = fs_blocking_name(name)};
     rt_register_host(a, hostfn_entry);
     nslots++;
     return a;
@@ -187,9 +220,11 @@ void nvn_blocking_end(nvn_blocking_t *b) {
     kern_core_back(&b->away);
 }
 
-// nn::fs: the call waits for the disk and the OS, and on the Switch it is an IPC request that blocks its thread, so
-// the thread gives its virtual core up for it. CRAFTED_CORE_DIAG found the game's loader threads (priority 58) holding
-// a core through CloseFile and CreateCacheStorage while job workers and better threads waited 2-6 ms for it.
+// nn::fs heavy calls (fs_blocking_name): the call waits for the disk and the OS, and on the Switch it is an IPC
+// request that blocks its thread, so the thread gives its virtual core up for it. Only the heavy file, directory,
+// mount, commit and cache-storage calls do; metadata queries and no-op overrides return at once and keep the core.
+// CRAFTED_CORE_DIAG found the game's loader threads (priority 58) holding a core through CloseFile and
+// CreateCacheStorage while job workers and better threads waited 2-6 ms for it.
 __attribute__((noinline)) static void hostfn_blocking(Cpu *c, GuestFn fn) {
     nvn_blocking_t b = nvn_blocking_begin(c);
     fn(c);

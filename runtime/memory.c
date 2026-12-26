@@ -71,14 +71,23 @@ static int reserve_at(uint64_t at, uint64_t size, int watch) { return plat_mem_r
 // read) fails on a read-only page instead of faulting, so file reads thaw their buffer first (mem_thaw), and so does
 // every commit, decommit and protection change here. A region stays thawed for FRZ_HOLD_MS after a mem_thaw: a file
 // read still in flight writes its buffer later. frz_lock is a leaf lock: nothing writes guest memory under it.
+// mem_thaw takes it only when a region is frozen (or races a freeze): while nothing is frozen it just records the
+// thaw time and re-reads frz, with a SEQ_CST handshake against mem_freeze (see mem_thaw and mem_freeze).
 #define FRZ_SHIFT 21
 #define FRZ_SIZE (1ull << FRZ_SHIFT)
 #define FRZ_HOLD_MS 5000u
 static volatile uint8_t frz[RT_ADDRESS_LIMIT >> FRZ_SHIFT];
-static uint32_t thaw_ms[RT_ADDRESS_LIMIT >> FRZ_SHIFT];   // frz_lock: GetTickCount of the last thaw request, 0 never
+// Last thaw request (low bit set, so nonzero), 0 never. Written atomically by the lock-free mem_thaw and by
+// thaw_locked, read atomically by mem_freeze: frz_lock does not cover the fast path.
+static uint32_t thaw_ms[RT_ADDRESS_LIMIT >> FRZ_SHIFT];
 static volatile int32_t nfrz;
 static PlatMutex frz_lock = PLAT_MUTEX_INIT;
 static volatile int64_t frz_count[4];   // freezes; thaws by a write fault, by mem_thaw, by a mapping change
+
+// A recorded thaw time still holds the region thawed. Bit 0 is set, so the time may be a millisecond ahead of now.
+static int thaw_recent(uint32_t t) {
+    return t && (int32_t)((uint32_t)plat_now_ms() - t) < (int32_t)FRZ_HOLD_MS;
+}
 
 static int watched(uint64_t addr, uint64_t size) {
     const RtGuestLayout *g = &L;
@@ -88,7 +97,7 @@ static int watched(uint64_t addr, uint64_t size) {
 
 // frz_lock held exclusively. why: 1 a write fault, 2 mem_thaw (holds the region thawed), 3 a mapping change here.
 static void thaw_locked(uint64_t r, int why) {
-    if (why == 2) thaw_ms[r] = (uint32_t)plat_now_ms() | 1;
+    if (why == 2) __atomic_store_n(&thaw_ms[r], (uint32_t)plat_now_ms() | 1u, __ATOMIC_SEQ_CST);
     if (!frz[r]) return;
     // The read-only runs only: freeze_locked left reserved holes (heap pages given back) as they were. Every committed
     // page of a frozen region was read-write at the freeze, and mapping changes thaw before they run, so these are all
@@ -110,7 +119,21 @@ static void thaw_range_locked(uint64_t a, uint64_t n, int why) {
 }
 
 void mem_thaw(uint64_t a, uint64_t n) {
-    plat_mutex_lock(&frz_lock);   // also when nothing is frozen: the hold keeps a read's buffer writable
+    if (!n || a >= RT_ADDRESS_LIMIT) return;
+    uint64_t r0 = a >> FRZ_SHIFT, r1 = (a + n - 1 < RT_ADDRESS_LIMIT ? a + n - 1 : RT_ADDRESS_LIMIT - 1) >> FRZ_SHIFT;
+    // Fast path: nothing is frozen, the pages are already writable and the hold timestamp is all a read needs. Every
+    // fast-path store to thaw_ms and the re-read of frz are SEQ_CST, and mem_freeze publishes frz and then reads
+    // thaw_ms with SEQ_CST: either this re-read sees the freeze and takes frz_lock below, or mem_freeze sees this
+    // thaw time and thaws the region back before returning 0.
+    int frozen = 0;
+    for (uint64_t r = r0; r <= r1 && !frozen; r++) frozen = __atomic_load_n(&frz[r], __ATOMIC_ACQUIRE) != 0;
+    if (!frozen) {
+        uint32_t now = (uint32_t)plat_now_ms() | 1u;
+        for (uint64_t r = r0; r <= r1; r++) __atomic_store_n(&thaw_ms[r], now, __ATOMIC_SEQ_CST);
+        for (uint64_t r = r0; r <= r1 && !frozen; r++) frozen = __atomic_load_n(&frz[r], __ATOMIC_SEQ_CST) != 0;
+        if (!frozen) return;
+    }
+    plat_mutex_lock(&frz_lock);
     thaw_range_locked(a, n, 2);
     plat_mutex_unlock(&frz_lock);
 }
@@ -141,12 +164,19 @@ int mem_freeze(uint64_t a) {
     int ok = 0;
     plat_mutex_lock(&frz_lock);
     if (frz[r]) ok = 1;
-    else if (thaw_ms[r] && (int32_t)((uint32_t)plat_now_ms() - thaw_ms[r]) < (int32_t)FRZ_HOLD_MS) ok = 0;   // |1 may be ahead
+    else if (thaw_recent(__atomic_load_n(&thaw_ms[r], __ATOMIC_SEQ_CST))) ok = 0;
     else if (freeze_locked(r)) {
-        __atomic_store_n(&frz[r], 1, __ATOMIC_RELEASE);
+        // SEQ_CST publish of frz, paired with mem_thaw's SEQ_CST thaw_ms store and re-read: a lock-free thaw that
+        // stored thaw_ms after this freeze's hold check above is seen here and undoes the freeze.
+        __atomic_store_n(&frz[r], 1, __ATOMIC_SEQ_CST);
         plat_inc32(&nfrz);
         plat_inc64(&frz_count[0]);
-        ok = 1;
+        if (thaw_recent(__atomic_load_n(&thaw_ms[r], __ATOMIC_SEQ_CST))) {
+            thaw_locked(r, 2);
+            ok = 0;
+        } else {
+            ok = 1;
+        }
     }
     plat_mutex_unlock(&frz_lock);
     return ok;

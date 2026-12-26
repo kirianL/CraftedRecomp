@@ -765,6 +765,24 @@ int plat_file_write_atomic(const char *path, const void *data, size_t n) {
     return 0;
 }
 
+// Caches only: no fsync, no directory sync and no read-only check (platform.h).
+int plat_file_replace_fast(const char *from, const char *to) {
+    return rename(from, to) == 0;
+}
+
+int plat_file_write_atomic_fast(const char *path, const void *data, size_t n) {
+    char tmp[PATH_MAX + 48];
+    int len = snprintf(tmp, sizeof tmp, "%s.%u.%u.tmp", path, plat_process_id(), plat_thread_id());
+    if (len < 0 || len >= (int)sizeof tmp) return 0;
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return 0;
+    int ok = write_all(fd, data, n);
+    ok = close(fd) == 0 && ok;
+    if (ok && !rename(tmp, path)) return 1;
+    unlink(tmp);
+    return 0;
+}
+
 int plat_file_flush(const char *path) {
     int fd = open(path, O_WRONLY | O_CLOEXEC);
     if (fd < 0) return 0;
@@ -1072,6 +1090,10 @@ const void *plat_file_map(PlatFile *f) {
     if (fstat(fd_of(f), &st) || !st.st_size) return NULL;
     void *v = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_SHARED, fd_of(f), 0);
     return v == MAP_FAILED ? NULL : v;
+}
+
+void plat_file_unmap(const void *p, uint64_t size) {
+    if (p && size) munmap((void *)p, (size_t)size);
 }
 
 int plat_fs_os_error(void) { return errno; }

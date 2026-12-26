@@ -16,8 +16,23 @@ static PlatMutex lock;
 static PlatOnce init_once;
 static char root[PLAT_PATH_MAX];
 static char mount_name[32];
-static PlatFile *handles[MAX_HANDLES];
-static uint64_t handle_size[MAX_HANDLES];
+// A handle holds either an open file (the pread path) or, for a .pak over 64 KiB, a whole-file view of it: the
+// game reads its pak files in small pieces, and the view serves them from memory without a host read per piece.
+typedef struct {
+    PlatFile *f;
+    const uint8_t *map;
+    uint64_t size;
+} RomHandle;
+static RomHandle handles[MAX_HANDLES];
+
+#define ROMFS_MAP_MIN (64u << 10)
+
+static int pak_name(const char *path) {
+    size_t n = strlen(path);
+    if (n < 4 || path[n - 4] != '.') return 0;
+    char a = path[n - 3], b = path[n - 2], c = path[n - 1];
+    return (a == 'p' || a == 'P') && (b == 'a' || b == 'A') && (c == 'k' || c == 'K');
+}
 
 static void init_root(void *arg) {
     (void)arg;
@@ -39,7 +54,9 @@ int romfs_owns(const char *path) {
 }
 
 int romfs_handle(uint64_t h) {
-    return h >= ROMFS_HANDLE_BASE && h < ROMFS_HANDLE_BASE + MAX_HANDLES && handles[h - ROMFS_HANDLE_BASE];
+    if (h < ROMFS_HANDLE_BASE || h >= ROMFS_HANDLE_BASE + MAX_HANDLES) return 0;
+    const RomHandle *r = &handles[h - ROMFS_HANDLE_BASE];
+    return r->f != NULL || r->map != NULL;
 }
 
 uint32_t romfs_mount(const char *name) {
@@ -68,30 +85,51 @@ uint32_t romfs_open(uint64_t *out, const char *path, int mode) {
     if (!out) return FS_R_INVALID;
     if (mode != FS_OPEN_READ) return FS_R_UNSUPPORTED_OPEN;
     char p[PLAT_PATH_MAX];
-    if (!romfs_host_path(path, p, sizeof p) || !plat_file_exists(p)) {
+    if (!romfs_host_path(path, p, sizeof p)) {
         fs_trace("missing", path);
         return FS_R_PATH_NOT_FOUND;
     }
+    // One open, no separate existence check: the handle itself gives the size.
     PlatFile *f = plat_file_open(p);
-    if (!f) return FS_R_PATH_NOT_FOUND;
-    int64_t size = plat_file_size(p);
+    if (!f) {
+        fs_trace("missing", path);
+        return FS_R_PATH_NOT_FOUND;
+    }
+    PlatFileId id;
+    if (!plat_file_id(f, &id)) {
+        plat_file_close(f);
+        return FS_R_PATH_NOT_FOUND;
+    }
+    uint64_t size = id.size;
+    const uint8_t *map = NULL;
+    if (size > ROMFS_MAP_MIN && pak_name(p)) {
+        map = plat_file_map(f);
+        if (map) {   // the view outlives the handle: Windows and Linux both keep it after the file is closed
+            plat_file_close(f);
+            f = NULL;
+        }
+    }
     fs_trace("read", path);
     plat_mutex_lock(&lock);
     for (int i = 0; i < MAX_HANDLES; i++)
-        if (!handles[i]) {
-            handles[i] = f;
-            handle_size[i] = size < 0 ? 0 : (uint64_t)size;
+        if (!handles[i].f && !handles[i].map) {
+            handles[i] = (RomHandle){f, map, size};
             plat_mutex_unlock(&lock);
             *out = ROMFS_HANDLE_BASE + (uint64_t)i;
             return 0;
         }
     plat_mutex_unlock(&lock);
+    if (map) plat_file_unmap(map, size);
+    if (f) plat_file_close(f);
     rt_fatal("RomFS: file handle table full (%d)", MAX_HANDLES);
 }
 
 uint32_t romfs_read(uint64_t *out, uint64_t h, int64_t offset, void *buffer, uint64_t size) {
     if (!romfs_handle(h) || offset < 0 || (!buffer && size)) return FS_R_INVALID;
-    uint64_t j = h - ROMFS_HANDLE_BASE, total = handle_size[j];
+    const RomHandle *r = &handles[h - ROMFS_HANDLE_BASE];
+    PlatFile *f = r->f;
+    const uint8_t *map = r->map;
+    uint64_t total = r->size;
     if ((uint64_t)offset > total) return FS_R_INVALID;
     if (size > total - (uint64_t)offset) size = total - (uint64_t)offset;
     if (rt_trace & RT_TRACE_FS)
@@ -104,7 +142,12 @@ uint32_t romfs_read(uint64_t *out, uint64_t h, int64_t offset, void *buffer, uin
         // host_read_at does. The Vulkan back end freezes idle regions, so without this the first RomFS read into one
         // after the title (a pak read into a buffer that had not been written for a while) was fatal.
         mem_thaw((uintptr_t)buffer + done, chunk);
-        int64_t got = plat_file_pread(handles[j], (uint8_t *)buffer + done, (uint32_t)chunk, (uint64_t)offset + done);
+        if (map) {
+            memcpy((uint8_t *)buffer + done, map + (uint64_t)offset + done, (size_t)chunk);
+            done += chunk;
+            continue;
+        }
+        int64_t got = plat_file_pread(f, (uint8_t *)buffer + done, (uint32_t)chunk, (uint64_t)offset + done);
         if (got <= 0) rt_fatal("RomFS: read of handle %#llx at %#llx failed", (unsigned long long)h,
                                (unsigned long long)(offset + done));
         done += (uint64_t)got;
@@ -115,17 +158,18 @@ uint32_t romfs_read(uint64_t *out, uint64_t h, int64_t offset, void *buffer, uin
 
 uint32_t romfs_size(int64_t *out, uint64_t h) {
     if (!out || !romfs_handle(h)) return FS_R_INVALID;
-    *out = (int64_t)handle_size[h - ROMFS_HANDLE_BASE];
+    *out = (int64_t)handles[h - ROMFS_HANDLE_BASE].size;
     return 0;
 }
 
 void romfs_close(uint64_t h) {
     if (!romfs_handle(h)) rt_fatal("RomFS: close of invalid file handle %#llx", (unsigned long long)h);
     plat_mutex_lock(&lock);
-    PlatFile *f = handles[h - ROMFS_HANDLE_BASE];
-    handles[h - ROMFS_HANDLE_BASE] = NULL;
+    RomHandle r = handles[h - ROMFS_HANDLE_BASE];
+    handles[h - ROMFS_HANDLE_BASE] = (RomHandle){NULL, NULL, 0};
     plat_mutex_unlock(&lock);
-    plat_file_close(f);
+    if (r.map) plat_file_unmap(r.map, r.size);
+    if (r.f) plat_file_close(r.f);
 }
 
 uint32_t romfs_entry_type(int *out, const char *path) {
