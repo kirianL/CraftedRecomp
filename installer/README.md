@@ -29,11 +29,11 @@ You do not need Python or a compiler installed when a matching toolchain archive
 5. Press **Play**.
 
 On startup the launcher quietly checks GitHub Releases for a newer version. Offline or API errors are only written to
-`logs/launcher.log`; when a newer release exists the window shows **Update Available** / **Install Update** and applies
-it in place (or updates the launcher and version bundle before the first install and relaunches). Updates reuse the
-extracted game files, the toolchain when its id is unchanged, generated chunks whose inputs did not change and
-incremental Ninja builds; a new shader translator identity automatically clears obsolete shader caches while keeping
-stored shader inputs and pipeline keys.
+`logs/launcher.log`; when a newer release exists the window shows **Update Available** / **Install Update**, blocks
+**Play** until the update is installed, and applies it in place (or updates the launcher and version bundle before
+the first install and relaunches). Updates reuse the extracted game files, the toolchain when its id is unchanged,
+generated chunks whose inputs did not change and incremental Ninja builds; a new shader translator identity
+automatically clears obsolete shader caches while keeping stored shader inputs and pipeline keys.
 
 The window works with mouse, keyboard (arrows, Enter, Escape, Q and E for tabs) or a gamepad (d-pad or left stick,
 A, B, shoulder buttons for tabs).

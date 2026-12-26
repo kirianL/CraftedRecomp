@@ -532,6 +532,7 @@ static int quick_card(SDL_FRect r, const char *badge, const char *title, int ico
 
 static void page_home(const Status *st, const Settings *se) {
     int busy = st->running != TASK_NONE, installed = tasks_installed();
+    int update_pending = installed && st->update_available;
 
     // ---- Hero column (left) matching the reference layout
     const float hx = 114;
@@ -574,10 +575,13 @@ static void page_home(const Status *st, const Settings *se) {
     // Primary white pill PLAY button + secondary ghost action
     float by = after_logo_y + 88;
     SDL_FRect pr = {hx, by, 174, 52};
-    const char *play_label = st->running == TASK_PLAY ? "PLAYING" : busy ? "WORKING..." : installed ? "PLAY"
+    const char *play_label = st->running == TASK_PLAY ? "PLAYING"
+                           : busy ? "WORKING..."
+                           : installed ? (update_pending ? "UPDATE FIRST" : "PLAY")
                            : files_chosen(se) ? "INSTALL" : "SET UP";
-    int play_icon = installed || busy ? ICON_PLAY : files_chosen(se) ? ICON_DOWNLOAD : ICON_SPROUT;
-    if (button(pr, play_label, play_icon, BTN_PRIMARY, !busy)) {
+    int play_icon = installed && update_pending ? ICON_DOWNLOAD
+                    : installed || busy ? ICON_PLAY : files_chosen(se) ? ICON_DOWNLOAD : ICON_SPROUT;
+    if (button(pr, play_label, play_icon, BTN_PRIMARY, !busy && !update_pending)) {
         if (installed) task_start(TASK_PLAY);
         else if (files_chosen(se)) task_start(TASK_INSTALL);
         else go(PAGE_FILES);
@@ -590,11 +594,15 @@ static void page_home(const Status *st, const Settings *se) {
                installed ? ICON_GEAR : ICON_CART, BTN_GLASS, 1)) {
         go(installed ? PAGE_SETTINGS : PAGE_FILES);
     }
+    if (update_pending)
+        text_draw(hx + 2, text_base(by + 66, 13), 13, C_GOLD, "Install the update before playing.");
 
     // ---- Right stack of frosted glass quick cards (matching the reference)
     float rx = 972, rw = 282, ry = 132;
     if (quick_card((SDL_FRect){rx, ry, rw, 64}, installed ? "Installed" : "Pending",
-                   installed ? "Ready to Play" : "Set up game", ICON_PLAY, g_ic_play, installed ? C_LEAF : C_GOLD, !busy)) {
+                   installed ? (update_pending ? "Update required" : "Ready to Play") : "Set up game",
+                   ICON_PLAY, g_ic_play, installed ? (update_pending ? C_GOLD : C_LEAF) : C_GOLD,
+                   !busy && !update_pending)) {
         if (installed) task_start(TASK_PLAY);
         else go(PAGE_FILES);
     }

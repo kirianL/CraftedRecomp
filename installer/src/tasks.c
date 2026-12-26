@@ -1060,7 +1060,7 @@ static int check_latest_url(const char *url, char *ver, size_t cap, Json **relea
     g_status.update_available = available;
     // Startup check: show the notice only if the player has not started anything and there is no notice yet.
     if (quiet && available && g_status.running == TASK_NONE && !g_status.failed && !g_status.notice[0])
-        snprintf(g_status.notice, sizeof g_status.notice, "Version %s is available.", ver);
+        snprintf(g_status.notice, sizeof g_status.notice, "Version %s is available. Install it before playing.", ver);
     SDL_UnlockMutex(g_status.mu);
     if (quiet) {
         if (available) launcher_log("update check: version %s is available (using %s)", ver, g_version);
@@ -1089,7 +1089,8 @@ static int SDLCALL auto_check_thread(void *arg) {
 
 // Called from the window once at startup: asks GitHub for the latest release without showing a task, progress or
 // error. Offline or an API failure only writes a line to logs/launcher.log; a newer tag lights up the usual
-// Update Available badge, Install Update card and "Version X is available." notice.
+// Update Available badge, Install Update card and "Version X is available. Install it before playing." notice, and
+// blocks Play until the update is installed.
 void task_check_auto(void) {
     static int started;
     if (started) return;
@@ -1114,7 +1115,8 @@ static int do_check(void) {
     if (check_latest(ver, sizeof ver, &rel)) return -1;
     json_free(rel);
     SDL_LockMutex(g_status.mu);
-    if (g_status.update_available) snprintf(g_status.notice, sizeof g_status.notice, "Version %s is out.", ver);
+    if (g_status.update_available)
+        snprintf(g_status.notice, sizeof g_status.notice, "Version %s is available. Install it before playing.", ver);
     else snprintf(g_status.notice, sizeof g_status.notice, "Up to date (%s).", g_version);
     SDL_UnlockMutex(g_status.mu);
     return 0;
@@ -1265,9 +1267,18 @@ static int do_update(void) {
 // ---- play
 
 static int do_play(void) {
+    step(1, 1, "Playing");
+    SDL_LockMutex(g_status.mu);
+    int pending = g_status.update_available;
+    char latest[64];
+    str_copy(latest, sizeof latest, g_status.latest);
+    SDL_UnlockMutex(g_status.mu);
+    if (pending) {
+        if (latest[0]) return fail("version %s is available: install the update before playing", latest);
+        return fail("an update is available: install it before playing");
+    }
     Game g;
     if (read_game(g_version, &g)) return -1;
-    step(1, 1, "Playing");
     if (!tasks_installed()) return fail("the game is not installed yet: press Install");
     const char *args[48];
     int n = 0;

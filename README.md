@@ -140,8 +140,8 @@ Tested CraftedRecomp on another PC? Open a Pull Request or Issue with your full 
 5. Click **Play**.
 
 The launcher checks GitHub Releases quietly when it opens: when a newer SemVer tag exists it shows **Update Available**
-/ **Install Update** (updates an installed game in place, or swaps the launcher and version bundle before the first
-install), and offline/API errors only go to `logs/launcher.log`.
+/ **Install Update**, blocks **Play** until the update is installed (updates an installed game in place, or swaps the
+launcher and version bundle before the first install), and offline/API errors only go to `logs/launcher.log`.
 
 See [`installer/README.md`](installer/README.md) for launcher details.
 
