@@ -74,3 +74,6 @@ __pycache__/
 Thumbs.db
 desktop.ini
 .DS_Store
+
+# Private research notes (kept outside the public repo)
+docs/research/
