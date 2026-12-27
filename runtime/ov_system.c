@@ -252,7 +252,8 @@ static void ov_launch_parameter(Cpu *c) {
     ret_x(c, 0);
 }
 
-// bool TryPopNotificationMessage(Message *out)
+// bool TryPopNotificationMessage(Message *out): called once per game frame before the engine ticks; also the
+// per-frame point for fixed-step clock correction (frame_rate.c).
 static void ov_try_pop(Cpu *c) {
     uint32_t *out = arg_p(c, 0);
     plat_mutex_lock(&lock);
@@ -262,6 +263,7 @@ static void ov_try_pop(Cpu *c) {
         if (out) *out = m;
     }
     plat_mutex_unlock(&lock);
+    frame_rate_tick();
     ret_x(c, (uint64_t)ok);
 }
 

@@ -871,7 +871,11 @@ void input_frame(uint64_t n) {
             char path[1024];
             snprintf(path, sizeof path, "%s%s%s.png", dir ? dir : "", dir ? "/" : "", l->shot);
             if (gfx_present_shot_pending()) rt_log("input: script shot %s skipped: the last one is not saved yet", path);
-            else gfx_present_shot(path);
+            else {
+                rt_log("input: script shot %s at present %llu t_ns %llu", path, (unsigned long long)n,
+                       (unsigned long long)plat_now_ns());
+                gfx_present_shot(path);
+            }
         }
     }
 }

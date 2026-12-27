@@ -1134,3 +1134,140 @@ because of startup shader/pipeline and loading stalls; e.g. v0.1.3 full-run `sho
     `SHA256SUMS`: `225 B`, SHA-256 `6ed307bb41e3ee73953c640f53bf1174d6c9b204bd559145819c7bc1a24ed105`.
   - Launcher `CraftedRecomp.exe`: `1,057,792 B`, 0 warnings, embedded `.rsrc` icon, SHA-256
     `dd0d0e6812cd03c9e87eb27f509808ef5a6e4e5934e5bb865bd30eb68fccb4c9`.
+
+## Phase 1 results (2026-12-27, v0.3.0 work in progress)
+
+Objective: high frame rates (fixed engine step at 60/120/144/165/240/Display, Unlimited kept as advanced
+variable-delta), clock correction capped at 1/30 s, precise limiter verification, timer audit, and the Gate 1 timing
+checks. Research notes from Phase 0 live outside the repo (`C:\research\notes\rival-notes.md`); no rival code was used.
+
+### Symbols found in 1.0.1 (main+ offsets) and how
+
+All in `main` (1.0.1, v65536). Addresses were located from the lifted C (`generated/<build>/main/main_0252.c`) and
+verified at runtime by logging the engine fields at presents 1800+.
+
+| Item | Offset / slot | Native value | Use |
+|---|---|---|---|
+| `GEngine` slot | `main+0x6036b38` -> `main+0x6916bc0` -> `UEngine*` | pointer | engine fields below |
+| `UEngine::UpdateTimeAndHandleMaxTickRate` | `main+0x24b9d30` (`f_70024b9d30`) | - | read in lifted C: fixed/new-FRC branches, FApp stores |
+| `bUseFixedFrameRate` / `bSmoothFrameRate` | byte `+0x750`, bits `0x40` / `0x20` | 0 / 1 | kept clear in fixed mode |
+| `FixedFrameRate` | float `+0x754` | 60 | left at 60; game setter does not write it |
+| `SmoothedFrameRateRange` | `+0x758`/`+0x75c` lower, `+0x760`/`+0x764` upper | 60..200 (type 2) | upper bound written to `max(hz, 200)` |
+| `bUseNewFrameRateCtrl` | byte `+0x768`, bit `0x01` | 1 | set in fixed mode |
+| `FrameCtrlIdealFPS` | float `+0x76c` | 60 | written every tick/present as `1 / step` |
+| `FrameCtrlAverageFrameTimeBlendRate` | float `+0x770` | 0.1 | set to 1.0 in fixed mode (see clock below) |
+| `FrameCtrlThresholdFPS60` / `MinFPS60` | `+0x774` / `+0x778` | 57 / 30 | untouched |
+| `FrameCtrlThresholdFPS30` / `MinFPS30` | `+0x77c` / `+0x780` | 28.5 / 20 | untouched |
+| `FApp::FixedDeltaTime` | slot `0x6036bb8` -> `main+0x5b6b228` | 1/30 | follows `FApp::DeltaTime` in fixed/unlimited |
+| `FApp::DeltaTime` | slot `0x6036c38` -> `main+0x5b6b230` | 1/60 | read every fixed tick as the engine's real clock |
+| `FApp::bIsBenchmarking` / `bUseFixedTimeStep` | slots `0x6036a38` / `0x6036a40` | 0 / 0 | gate writing `FixedDeltaTime` |
+| 30/60 mode setter | `main+0x61c61c` (`f_700061c61c`, wrapper `main+0x61c510`) | - | not patched; documented as writing only the new-FRC fields |
+| Per-frame poll | `nn::oe::TryPopNotificationMessage` | - | `runtime/ov_system.c` `ov_try_pop` calls `frame_rate_tick()` |
+
+The lifted tick showed that with `bUseNewFrameRateCtrl=1` and `bUseFixedFrameRate=0` the engine computes the frame
+delta from `FrameCtrlIdealFPS` via the frame-rate-control fields instead of the fixed-rate branch. The 30/60 mode
+setter only writes the smoothing range, the new-FRC fields and its own time fields; it never touches
+`bUseFixedFrameRate`/`FixedFrameRate`. Fixed mode re-asserts the flag bits, ideal FPS, blend rate and upper bound on
+every `ov_try_pop` tick and every present, so title (30), map and levels (60) stay on the chosen step without
+patching the setter.
+
+### Implemented pacing and clock correction (`runtime/frame_rate.c`)
+
+- Native 60 (default) and Unlimited behave as before (Unlimited is the old variable-delta path; no fixed step).
+- Fixed modes (every finite limit other than 60, including 120/144/165/240/Display/custom):
+  - Flags: `bUseFixedFrameRate=0`, `bSmoothFrameRate=0`, `bUseNewFrameRateCtrl=1`.
+  - `FrameCtrlIdealFPS = 1/step`; `FrameCtrlAverageFrameTimeBlendRate = 1.0`; upper smoothing bound `max(hz, 200)`.
+  - `FApp::FixedDeltaTime` follows `FApp::DeltaTime` clamped to 1/30 s.
+  - Clock debt: base step `1/hz`; `avail = debt + real_dt`; up to 1.5 base steps the step stays at base (jitter
+    absorbed); beyond that `step = avail - 0.5*base`, capped at 1/30 s. The debt is clamped to `0.5*base`, so time
+    lost on a frame slower than 1/30 s is dropped and never paid back as fast-forward: the game runs at real speed
+    up to the cap and never faster than real time. Reset to base on first tick, unfocused window, or real dt > 0.1 s.
+  - Debug found two things that were fixed in this phase: (1) the default blend rate 0.1 made the engine deliver
+    deltas above the requested step for several frames after a slow loading frame; with blend 1.0 the engine clock
+    (sum of `FApp::DeltaTime`) tracks real time within ~0.1% in steady state; (2) paying back capped time made the
+    opening cutscene play up to ~2% short at 144/240; clamping the debt removed the fast-forward.
+- Per-600-frame log line: `frame rate: fixed <hz> fps, game clock X% (engine Y%) of real time ... resets, cap hits,
+  step now`. `game clock` is the commanded step sum, `engine` is the sum of `FApp::DeltaTime` read each tick.
+- Limiter audit: `plat_wait_ns` (`runtime/platform/win32.c`) already uses
+  `CreateWaitableTimerExW(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)` + `WaitForSingleObject` with a 350 us spin
+  (`nvn_api_obj.c sleep_until`); kept. `runtime/perf.c` now reports p99, stddev and max in addition to mean/1% low
+  and accepts `CRAFTED_FT_RANGE=start-end` to summarise only a window of presents.
+
+### Timer audit (what was checked)
+
+- Engine time source: `UEngine::UpdateTimeAndHandleMaxTickRate` + `FApp::DeltaTime`/`FixedDeltaTime` (fixed above).
+- Game 30/60 requests: `main+0x61c61c` (title/map 30, levels 60); bypassed in fixed mode via the re-asserted fields.
+- Per-frame heartbeat: `nn::oe::TryPopNotificationMessage` (called once per game frame before the engine tick;
+  `CRAFTED_FR_DEBUG=1` logs every poll's real dt, commanded step and actual engine delta to verify the call rate).
+- Loading/cutscene pre-roll: C compares show the level-loading frame gate/cutscene pre-roll still advances with
+  present count (the tube-wipe phase of the opening cutscene is ~3.5% shorter at 144/240 than at 60; see Gate 1).
+  This is the known class of frame-counted game logic noted in Phase 6C and is not patched in Phase 1.
+- Audio: `audout.c` releases buffers on the host clock and SDL device pulls on real time; no frame-rate scaling
+  found. `CRAFTED_AUDIO_DUMP` writes the postmix WAV; this phase adds `audio: dump wav t0_ns <ns>` so audio events can
+  be placed on the same `plat_now_ns()` timeline as shots.
+- Test instrumentation added (all env-gated): `CRAFTED_FR_DEBUG` (per-tick dt/step/engine delta), `CRAFTED_FT_RANGE`,
+  `CRAFTED_SHOT_RAW` (raw BGRA capture, adds `t_ns` to the `input: script shot ...` log line), audio dump `t0_ns`.
+
+### Gate 1: timing at 60 / 144 / 240 (GTX 1650, 640x360 raw captures, warm profiles)
+
+Boundaries were read from raw frames: jump takeoff/landing by Yoshi's green silhouette bottom row; cutscene start =
+first tube-wipe frame after the loading card, end = camera settled in gameplay; audio events from WAV dumps.
+Present granularity: 60 fps = 16.7 ms, 144 step-2 = 13.9 ms, 240 step-2 = 8.3 ms (some runs used 1-present shots).
+
+| Check | 60 | 144 | 240 | Verdict |
+|---|---|---|---|---|
+| Jump takeoff -> landing (tap A) | 0.583 s (35 frames) | 0.583 s (+0.15%) | 0.575 s (-1.2%, sampling +-14 ms) | pass within sampling |
+| Full flutter (hold A, takeoff -> landing) | 1.906-1.933 s | 1.929 s (+0.2% vs 1.933) | 1.877 s (-1.5 to -2.9%) | fail at 240 (~-3%) |
+| Opening cutscene start -> end | 2.269 s | 2.247-2.251 s (-0.8 to -1.0%) | 2.239 s (-1.3%) | borderline, outside at 240 |
+| Audio vs cutscene visuals | blip -0.520 s, cutscene audio +0.603 s vs visual start | -0.485 s (+35 ms vs 60), +0.616 s (+13 ms) | -0.482 s (+38 ms), +0.599 s (-4 ms) | cutscene audio within 13 ms; blip offset ~35 ms unexplained |
+
+Detailed phase split of the cutscene (start -> outdoor wipe, outdoor wipe -> settle): 60 1.566 s + 0.702 s;
+144 1.542 s + 0.705 s; 240 1.526 s + 0.713 s. The difference is concentrated in the loading-to-cutscene tube phase;
+144 and 240 agree with each other. Run-to-run loading timing shifts the cutscene start by +-10-15 presents, so the
+total figures carry ~+-0.7% boundary quantization.
+
+Result: Gate 1 is **not fully within 1%** (flutter at 240 and cutscene at 240; blip audio offset at 60 vs >60).
+Therefore the **"experimental" label above 60 fps is kept** in `runtime/settings_schema.c`,
+`runtime/menu_locale.h` (Spanish) and `installer/README.md`; Gate 4 (label removal) is not applied.
+
+### Gate 2: slow-PC test (240 target, 3840x2160 window, mailbox, FSR 1 80)
+
+`CRAFTED_WINDOW_SIZE=3840x2160 CRAFTED_FPS_LIMIT=240`, GTX 1650, 4500 presents (log: `gfx: window 3840x2160`).
+- Loading/cutscene windows: 600 frames in 13.5 s / 23.5 s real, 278 / 599 frames hit the 1/30 s cap, step 33.3 ms,
+  game clock 91.5% / 85.1% (slow motion only once the frame exceeds the 1/30 s cap).
+- Gameplay at ~50 fps (18-20 ms frames, below the cap): 600-frame windows report game clock 99.98-100.00% and engine
+  100.00-100.20%, step 17.9-20.0 ms, cap hits 0-1. Later windows: 100.00% (engine 100.00%), 0 cap hits.
+- Result: PASS (game speed correct and never slower than real time until 1/30 s).
+
+### Gate 3: benchmarks (1080p, FSR 1 sharpness 80, GTX 1650, 2404-frame Rail-Yard Run window)
+
+| Config | Build | Mean | 1% low | p99 | stddev | max | >25 / 50 / 100 ms |
+|---|---|---|---|---|---|---|---|
+| 1080p 60 FIFO | Phase 1 | 60.0 fps | 54.1 fps | 18.50 ms | 0.73 ms | 19.42 ms | 0 / 0 / 0 |
+| 1080p 60 FIFO | v0.2.3 baseline | 58.4 fps | 39.6 fps | 25.25 ms | 2.55 ms | 44.36 ms | 26 / - / - |
+| 1080p 144 mailbox | Phase 1 | 144.0 fps | 108.1 fps | 9.25 ms | 0.88 ms | 9.78 ms | 0 / 0 / 0 |
+| 1080p 240 immediate | Phase 1 | 151.7 fps | 114.3 fps | 8.75 ms | 0.70 ms | 9.59 ms | 0 / 0 / 0 |
+| 1080p 144 mailbox | v0.2.3 baseline | not comparable | - | - | - | - | - |
+
+Notes: the v0.2.3 baseline at 144 with scaled input ran 69.6 fps in the window because the old mode could not hold
+144 and the scripted input desynchronised (3m22 s run, `range mean 69.6 fps`); it is not a valid gameplay comparison,
+so 144/240 baseline numbers are left open. On this 144 Hz laptop display, mailbox presents cap around 144-160 fps
+(the 240 mailbox run measured 144.0 fps max), so the 240 cap was measured with `CRAFTED_VK_PRESENT=immediate`.
+Engine clock during the 144 and 240 benchmark windows: 99.95-100.02% (engine 99.99-100.01%), 0 cap hits.
+Per-frame f1800/f2400 marks were not collected in this pass (the range summary reports aggregate stats only).
+
+### Known issues
+
+- Flutter at 240 is ~1.5-3% shorter than at 60; opening cutscene is ~1.0-1.3% shorter at 144/240, concentrated in
+  the first loading-to-cutscene phase (frame-counted loading gate/pre-roll suspected). Both are Gate 1 failures.
+- Audio loading blip lands ~35-38 ms earlier relative to the visual cutscene start at 144/240 than at 60; the
+  cutscene audio onset itself aligns within 13 ms. Postmix buffer chunking or a frame-timed sound trigger needs a
+  closer look.
+- 240 mailbox on a 144 Hz display is release-limited; use `immediate` for true >144 measurements (and check for
+  tearing).
+- Large loading hitches during menu transitions produce cap hits (expected) and briefly keep engine clock slightly
+  above commanded step (e.g. 103% over a 600-frame window that spans loading) even with blend 1.0.
+- Baseline v0.2.3 144/240 comparison is invalid with present-scaled input scripts; a time-based input script or
+  save-state comparison is needed later.
+- `README.md` still describes >60 pacing as variable DeltaTime in the PC Enhancements row; updated there to mention
+  fixed-step + experimental, wording otherwise unchanged.

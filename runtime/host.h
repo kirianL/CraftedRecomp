@@ -309,7 +309,8 @@ void frame_rate_install(void);                             // after hostfn_seal:
 int frame_display_limit(void);                           // effective FPS when Display is selected
 int game_native_hz(void);                                 // Yoshi's native gameplay rate (60 Hz)
 double frame_limit_hz(void);                               // CRAFTED_FPS_LIMIT in Hz; 0 for the game's own rate
-void frame_rate_present(void);                             // each present: the engine's fixed rate follows the limit
+void frame_rate_tick(void);                                // per game frame: fixed-step clock correction
+void frame_rate_present(void);                             // each present: re-assert engine fields, DOF toggle
 // Modes of yoshi_game.exe. main.c has run mem_init and parsed the paths; each mode calls ldr_load itself if it needs the
 // modules, registers its host functions, then seals (hostfn_seal, or implicitly at the first rt_call). Return the
 // process exit code.

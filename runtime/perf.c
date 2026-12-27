@@ -2,6 +2,7 @@
 // recorder, the performance overlay, the A/B blocks, the CPU placement switch and the sampling profiler.
 // Frame timing (CRAFTED_TRACE=perf) and the frame-time summary: the graphics back end marks the render thread's waits
 // (perf_begin / perf_end) and counts events (perf_count); perf_present logs them every 60 presents.
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -97,7 +98,8 @@ void perf_count(int kind) {
 #define FT_PERIOD_NS 60000000000ull
 typedef struct { uint64_t frame, ns, wait[PERF_N], replay; } FtWorst;
 static struct {
-    uint64_t t0, frames, sum, over25, over50, over100;
+    uint64_t t0, frames, sum, over25, over50, over100, max_ns;
+    double sumsq;
     uint32_t hist[FT_BINS];
     FtWorst worst[FT_WORST];   // slowest first
     int nworst;
@@ -111,9 +113,13 @@ static void ft_report(uint64_t now, const char *tag) {
             acc += ft.hist[b];
             if (acc >= cut) { low = (uint64_t)(b + 1) * 250000ull; break; }   // upper edge of the bin
         }
-        rt_log("frametime: %s: %llu frames in %.1f s, mean %.1f fps, 1%% low %.1f fps, over 25 ms %llu, 50 ms %llu, 100 ms %llu",
+        double mean_ns = (double)ft.sum / (double)ft.frames;
+        double var = ft.sumsq / (double)ft.frames - mean_ns * mean_ns;
+        double stddev_ms = var > 0.0 ? sqrt(var) / 1e6 : 0.0;
+        rt_log("frametime: %s: %llu frames in %.1f s, mean %.1f fps, 1%% low %.1f fps, p99 %.2f ms, stddev %.2f ms, max %.2f ms, over 25 ms %llu, 50 ms %llu, 100 ms %llu",
                tag, (unsigned long long)ft.frames, (now - ft.t0) / 1e9, ft.frames * 1e9 / ft.sum, low ? 1e9 / low : 0.0,
-               (unsigned long long)ft.over25, (unsigned long long)ft.over50, (unsigned long long)ft.over100);
+               low / 1e6, stddev_ms, ft.max_ns / 1e6, (unsigned long long)ft.over25, (unsigned long long)ft.over50,
+               (unsigned long long)ft.over100);
         for (int i = 0; i < ft.nworst; i++) {
             const FtWorst *w = &ft.worst[i];
             rt_log("frametime:   worst frame %llu: %.1f ms; shader translation %.1f, pipeline build %.1f, texture upload %.1f (astc %.1f), replay %.1f, fence/present wait %.1f, pacing %.1f",
@@ -128,24 +134,41 @@ static void ft_report(uint64_t now, const char *tag) {
 
 __attribute__((weak)) void gfx_exit_log(void) {}
 
+static int ft_from = -1, ft_to;
+
 void perf_summary_flush(void) {   // at exit (prof_write)
     if (summary_t0) {
-        ft_report(kern_now_ns(), "exit");
+        ft_report(kern_now_ns(), ft_from > 0 || ft_to ? "range" : "exit");
         gfx_exit_log();
     }
     summary_t0 = 0;
 }
 
+static void ft_range_init(void) {
+    if (ft_from >= 0) return;
+    ft_from = 0;
+    const char *e = cfg_get("CRAFTED_FT_RANGE");
+    if (e && *e) sscanf(e, "%d-%d", &ft_from, &ft_to);
+}
+
 // Returns the replay time since the previous present.
 static uint64_t ft_frame(uint64_t frame, uint64_t now, uint64_t d) {
     int64_t rep = plat_xchg64(&frame_replay_ns, 0);
+    ft_range_init();
+    if (ft_from > 0 && ((long long)frame < ft_from || (ft_to && (long long)frame > ft_to))) {
+        if (!summary_t0) summary_t0 = now;
+        return (uint64_t)rep;
+    }
     if (!summary_t0) {   // the first present starts the period; there is no interval yet
         summary_t0 = now;
         ft.t0 = now;
         return (uint64_t)rep;
     }
+    if (!ft.frames) ft.t0 = now;   // first frame inside a CRAFTED_FT_RANGE window
     ft.frames++;
     ft.sum += d;
+    ft.sumsq += (double)d * (double)d;
+    if (d > ft.max_ns) ft.max_ns = d;
     uint64_t b = d / 250000ull;
     ft.hist[b < FT_BINS ? b : FT_BINS - 1]++;
     if (d > 25000000ull) ft.over25++;
@@ -159,7 +182,7 @@ static uint64_t ft_frame(uint64_t frame, uint64_t now, uint64_t d) {
         memcpy(ft.worst[i].wait, frame_ns, sizeof frame_ns);
         ft.worst[i].replay = (uint64_t)rep;
     }
-    if (now - summary_t0 >= FT_PERIOD_NS) {
+    if (!ft_from && now - summary_t0 >= FT_PERIOD_NS) {
         ft_report(now, "60 s");
         summary_t0 = now;
     }

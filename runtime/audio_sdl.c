@@ -316,6 +316,7 @@ void audio_dump_write(const void *samples, uint32_t bytes, int format, unsigned 
     if (D.f && !D.rate) {   // the first writer sets the format
         D.format = format, D.channels = channels, D.rate = rate;
         write_header();
+        rt_log("audio: dump wav t0_ns %llu", (unsigned long long)plat_now_ns());
     }
     if (D.f && D.format == format && D.channels == channels && D.rate == rate) {
         fwrite(samples, 1, bytes, D.f);
