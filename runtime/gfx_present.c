@@ -277,10 +277,29 @@ static const char *present_mode_name(VkPresentModeKHR m) {
     }
 }
 
-static VkPresentModeKHR pick_present_mode(VkPhysicalDevice pd) {
+// NVIDIA's Windows Vulkan driver fixes the present path of a surface at the first swapchain created on it: a
+// surface born IMMEDIATE (CRAFTED_VK_PRESENT=immediate) takes the display over like an exclusive flip swapchain,
+// and a later display mode change (SDL_SetWindowFullscreenMode -> ChangeDisplaySettingsExW for another
+// fullscreen resolution) can hard-hang the whole system: the log stops after "gfx: fullscreen display mode ...",
+// frames keep rendering for about a minute, then the machine freezes. Seen 2026-12-26 on the GTX 1650 (driver
+// 610.74) with CRAFTED_VK_PRESENT=immediate; a surface first created with mailbox switched fullscreen modes
+// fine. A surface born FIFO stays on the composited path even after its swapchain is rebuilt immediate, which
+// still runs uncapped. So the first swapchain of a surface is seeded with FIFO and replaced at once by the
+// configured mode. That replacement destroys the seed first and creates with no oldSwapchain: NVIDIA's Windows
+// driver also mishandles a present mode change handed through oldSwapchain (stretched frames after resizes,
+// reported on driver 610.88). g_pl guards g_present_seeded and g_seed_replace.
+static int g_present_seeded;   // the surface has had its first swapchain
+static int g_seed_replace;     // the next swapchain replaces the seed: destroy it first, no oldSwapchain
+
+static VkPresentModeKHR pick_present_mode(VkPhysicalDevice pd, int seed, int *rebuild) {
     const char *e = cfg_value("CRAFTED_VK_PRESENT");
-    VkPresentModeKHR want = !strcmp(e, "mailbox") ? VK_PRESENT_MODE_MAILBOX_KHR
-                          : !strcmp(e, "immediate") ? VK_PRESENT_MODE_IMMEDIATE_KHR : VK_PRESENT_MODE_FIFO_KHR;
+    VkPresentModeKHR cfg = !strcmp(e, "mailbox") ? VK_PRESENT_MODE_MAILBOX_KHR
+                         : !strcmp(e, "immediate") ? VK_PRESENT_MODE_IMMEDIATE_KHR : VK_PRESENT_MODE_FIFO_KHR;
+    VkPresentModeKHR want = cfg;
+    *rebuild = 0;
+#ifdef _WIN32
+    if (seed && want == VK_PRESENT_MODE_IMMEDIATE_KHR) want = VK_PRESENT_MODE_FIFO_KHR;
+#endif
     uint32_t n = 0;
     vkGetPhysicalDeviceSurfacePresentModesKHR(pd, g_surface, &n, NULL);
     VkPresentModeKHR m[16];
@@ -318,12 +337,14 @@ static VkPresentModeKHR pick_present_mode(VkPhysicalDevice pd) {
     if (want == VK_PRESENT_MODE_MAILBOX_KHR && !has[VK_PRESENT_MODE_MAILBOX_KHR] && has[7] && vk_ctx()->has_fifo_latest_ready)
         got = VK_PRESENT_MODE_FIFO_LATEST_READY_EXT;
 #endif
+    *rebuild = want != cfg && got == want;
     const char *name = present_mode_name(got);
     __atomic_store_n(&g_present_got, name, __ATOMIC_RELEASE);
     static int logged = -1;   // the mode last logged
     if ((int)got != logged) {
         logged = (int)got;
-        rt_log("gfx: present mode %s (CRAFTED_VK_PRESENT=%s)", name, e);
+        rt_log("gfx: present mode %s%s (CRAFTED_VK_PRESENT=%s)", name,
+               *rebuild ? " to seed the surface; the next swapchain uses the configured mode" : "", e);
     }
     return got;
 }
@@ -523,17 +544,30 @@ static int build_swapchain(void) {
     if (count < FRAMES && (!caps.maxImageCount || FRAMES <= caps.maxImageCount)) count = FRAMES;
     if (count > 8) count = 8;
 
+    int seed = 0, rebuild = 0;
+#ifdef _WIN32
+    seed = !g_present_seeded;   // the first swapchain of a surface: see g_present_seeded
+#endif
     shown_attach(VK_NULL_HANDLE);   // the old swapchain is retired by the create below
     vk_queue_lock();
     vkDeviceWaitIdle(c->device);
+    VkPresentModeKHR pm = pick_present_mode(c->phys, seed, &rebuild);
     VkSwapchainKHR old = g_sc;
+#ifdef _WIN32
+    if (old && g_seed_replace) {
+        // The seed was never presented: destroy it before the configured swapchain replaces it.
+        vkDestroySwapchainKHR(c->device, old, NULL);
+        g_sc = old = VK_NULL_HANDLE;
+        g_seed_replace = 0;
+    }
+#endif
     VkSwapchainCreateInfoKHR ci = {
         .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
         .surface = g_surface, .minImageCount = count,
         .imageFormat = sf.format, .imageColorSpace = sf.colorSpace, .imageExtent = ext, .imageArrayLayers = 1,
         .imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,   // blit target, capture source
         .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE, .preTransform = caps.currentTransform,
-        .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, .presentMode = pick_present_mode(c->phys), .clipped = VK_TRUE,
+        .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, .presentMode = pm, .clipped = VK_TRUE,
         .oldSwapchain = old};
     VkResult r = vkCreateSwapchainKHR(c->device, &ci, NULL, &g_sc);
     if (r != VK_SUCCESS) {
@@ -553,6 +587,15 @@ static int build_swapchain(void) {
     for (uint32_t i = 0; i < g_sc_n; i++) vkCreateSemaphore(c->device, &semi, NULL, &g_render_done[i]);
     free_capture();
     vk_queue_unlock();
+#ifdef _WIN32
+    g_present_seeded = 1;
+    // The seeded FIFO swapchain is only there to pick the surface's present path: the next present replaces it
+    // without an oldSwapchain and the configured mode still runs without waiting for the display.
+    if (rebuild) {
+        g_seed_replace = 1;
+        plat_xchg32(&g_dirty, 1);
+    }
+#endif
     return 1;
 }
 
@@ -1150,6 +1193,8 @@ void gfx_window_start(void) {
         if (!opened && !(opened = wsys_open())) rt_fatal("gfx: window creation failed");
         g_surface = wsys_surface(c->instance);
         if (!g_surface) rt_fatal("gfx: no Vulkan surface for the window");
+        g_present_seeded = 0;   // a new surface takes its present path from its own first swapchain
+        g_seed_replace = 0;
 
         VkCommandPoolCreateInfo pci = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
                                        .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, .queueFamilyIndex = c->gfx_family};
