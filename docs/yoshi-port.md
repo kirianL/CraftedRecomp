@@ -1087,3 +1087,23 @@ because of startup shader/pipeline and loading stalls; e.g. v0.1.3 full-run `sho
   `releases/tags/v0.2.0`, so publication must attach the unchanged toolchain zip and `release.json`/`SHA256SUMS`
   alongside the new launcher zip. Old `v0.1.2` and `v0.1.3` zips remain byte-identical; nothing was pushed or
   published.
+
+### Patch 0.2.2 (`33eb493`, `fec25e5`, `7e95587`)
+
+- `33eb493` (`runtime/gfx_present.c`): Windows FIFO swapchain seed before recreating the configured present mode,
+  fixing full system freezes when entering Fullscreen or changing resolution in Fullscreen under NVIDIA Vulkan
+  `immediate` present. Verified live across Borderless 1440p, Fullscreen 1080p/1440p @ 180 Hz, and Windowed 1440p.
+- `7e95587`: single-row `CRAFTED_DOF` setting in F1 PC Settings, launcher Settings, and `settings.ini` (`off` default
+  / alias `0`, `native` / alias `half`, `full` / aliases `on`/`1`), live `r.DepthOfFieldQuality` toggle in
+  `runtime/frame_rate.c`, UE4 4.18 `RGBA16F` intermediate DoF target scaling (`w/h ~= 0.5*g` Gaussian and
+  `w/(h-40) ~= 0.5*g` Bokeh) with hot-rescaling (`rs_gen`) in `runtime/vk_texture.c`, Spanish locale entries and
+  `T()`-translated Apply-error modal body in `runtime/menu.c`.
+- Release `0.2.2` assets (`github-release/`):
+  - `CraftedRecomp-0.2.2-windows-x64.zip`: `7,328,939 B` (`6.99 MiB`), SHA-256
+    `f70c185252510e9e49e8f4b61729205c21c4932e6bf97f0aa9b749955d1f0d4b` (`297` entries, `0` content-guard issues).
+  - `CraftedRecomp-toolchain-f22d119354ffc45c-windows-x64.zip`: reused unchanged, `190,528,271 B`, SHA-256
+    `58cc23bcfe8590c9f6485e796698d9ba6e58e924a582158fc83869090d04b07a`.
+  - `release.json`: `465 B`, SHA-256 `ecee142d73c6222e541b3f14b43e77c4b486e8b056e7743fa51749fb6b883b95`;
+    `SHA256SUMS`: `225 B`, SHA-256 `8357880e8ec05a3c8a3096f71df3aadaf4e9c290ce07da16452b08e7ec16037b`.
+  - Launcher `CraftedRecomp.exe`: `1,056,256 B`, 0 warnings, embedded `.rsrc` icon, SHA-256
+    `89b12776203901a2058d211c3f59e412de60a8d6da78e8a9f7a3e4fac446d406`.

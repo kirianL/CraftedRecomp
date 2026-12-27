@@ -5,7 +5,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Windows%20x64-0078D4" alt="Platform: Windows x64">
   <img src="https://img.shields.io/badge/renderer-Vulkan%201.3%2B-AC162C" alt="Backend: Vulkan 1.3+">
-  <img src="https://img.shields.io/badge/status-Playable%20Alpha%20v0.2.1-E69F00" alt="Status: Playable Alpha v0.2.1">
+  <img src="https://img.shields.io/badge/status-Playable%20Alpha%20v0.2.2-E69F00" alt="Status: Playable Alpha v0.2.2">
   <img src="https://img.shields.io/badge/license-MIT-3DA639" alt="License: MIT">
 </p>
 
@@ -90,7 +90,7 @@ ThinLTO (`--lto thin`, 4 ThinLTO jobs) while leaving generated code native, and 
 ### Resolution & Upscaler Scaling (Stage 1: *Rail-Yard Run*, 16:9, pre-0.1.0 measurements)
 
 These historical measurements come from the pre-0.1.0 Phase 6C/7 port builds and the Phase A optimization pass
-(`5c173e5`, including the `118.6-124.1 fps` unlimited row); they are not v0.2.0/v0.2.1 results. Current v0.2.0
+(`5c173e5`, including the `118.6-124.1 fps` unlimited row); they are not v0.2.x results. Current v0.2.0
 benchmark results are in the comparison table above and in [`docs/yoshi-port.md`](docs/yoshi-port.md).
 
 | Output | Upscaler | FPS Cap | 3D View -> Output | Mean FPS | GPU / Frame Time | VRAM Used |
@@ -144,7 +144,7 @@ Tested CraftedRecomp on another PC? Open a Pull Request or Issue with your full 
 
 ## Quick Start (Windows Release)
 
-1. Download `CraftedRecomp-0.2.1-windows-x64.zip` from
+1. Download `CraftedRecomp-0.2.2-windows-x64.zip` from
    [Releases](https://github.com/kirianL/CraftedRecomp/releases) and extract it to a short path (for example
    `C:\CraftedRecomp`).
 2. Launch `CraftedRecomp.exe`.
@@ -176,6 +176,7 @@ Set via environment variables or `profile/settings.ini` (keys without the `CRAFT
 - `CRAFTED_FPS_LIMIT` (default `60`; presets up to `240`, `display`, `unlimited`)
 - `CRAFTED_UPSCALER` (`fsr`, `fsr3`, `dlss`, `game`) and `CRAFTED_FSR_SHARPNESS` (`0..100`, default `80`)
 - `CRAFTED_SCENE_SCALE` (`50..120`, default `100`) and `CRAFTED_DYNAMIC_RES` (`0` / `1`)
+- `CRAFTED_DOF` (`off` default / alias `0`, `native` / alias `half`, `full` / aliases `on`/`1`)
 - `CRAFTED_LANG` (`auto` or any of the 14 NACP `0x7bff` language codes)
 
 ## Building from Source
@@ -248,8 +249,12 @@ build\01006000040C2800-v65536\yoshi_game.exe --selftest --exefs ..\game_files\ex
 build\01006000040C2800-v65536\yoshi_game.exe --probe-loader --exefs ..\game_files\exefs --romfs ..\game_files\romfs
 ```
 
-Release `0.2.1` is a launcher and documentation patch with no runtime or game-code changes versus `0.2.0`; the
-runtime QA below remains current. Release `0.2.0` local QA: `--selftest` and `--probe-loader` passed `0 failures`; the 600-frame
+Release `0.2.2` adds the Windows FIFO swapchain seed fix (`33eb493`, verified live in 1080p/1440p 180 Hz
+Fullscreen, Borderless and Windowed mode switches) and the `CRAFTED_DOF` setting (`7e95587`, default `off`, with
+`native` and resolution-scaled `full` modes, verified with `--selftest`, `--probe-loader`, `prefs_test.py`,
+`nvn_tex_test.py`, Blood `25/25`, live F1 switching, `CRAFTED_DESWIZZLE=check` `0 differ`,
+`CRAFTED_BIND_INC=check` `0 mismatches`, and default-off boot `0` DoF passes / `0` errors). Release `0.2.0` full QA
+baseline: `--selftest` and `--probe-loader` passed `0 failures`; the 600-frame
 `CRAFTED_VK_VALIDATION=1` run reported `0` runtime validation errors (the local toolchain does not ship
 `VK_LAYER_KHRONOS_validation`, so explicit layer checks were unavailable, as in 4C); `CRAFTED_DESWIZZLE=check`
 compared `17,408` regions with `0 differ`; `CRAFTED_BIND_INC=check` reported `0 mismatches`; the 1920x1080 frame-2100
