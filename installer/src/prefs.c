@@ -66,7 +66,11 @@ static const char *window_mode(void) {
     return !strcmp(value_of("CRAFTED_FULLSCREEN"), "1") ? "borderless" : "windowed";
 }
 
-static const char *current(const Row *r) { return r->choices == window_mode_choices ? window_mode() : value_of(r->key); }
+static const char *current(const Row *r) {
+    if (r->choices == window_mode_choices) return window_mode();
+    if (r->choices == dof_choices) return cfg_dof_canonical(value_of(r->key));
+    return value_of(r->key);
+}
 
 static const char *shown(int t, int r) { return pend[t][r][0] ? pend[t][r] : current(row(t, r)); }
 

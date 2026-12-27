@@ -39,7 +39,7 @@ int settings_tab_count(void);           // the groups shown: Debug, the last of 
 // The choice lists the model and the pages tell apart (row values shown with live state, typed frame limits, ...)
 extern const Choice fps_choices[], window_mode_choices[], device_choices[], upscaler_choices[], vsync_choices[],
     overlay_choices[], volume_choices[], dead_choices[], sharpness_choices[], scene_choices[], gain_choices[],
-    saturation_choices[], color_choices[];
+    saturation_choices[], color_choices[], dof_choices[];
 extern const int fps_choice_count;
 extern const Action settings_map_act;   // the Controls tab's Map controls row
 

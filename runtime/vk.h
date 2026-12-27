@@ -398,6 +398,7 @@ const VkTexImage *vk_texture_get(const tex_t *t);   // created and made current;
 // Render scale (vk_texture.c): the window images are made `out` times the game's size on each side, the other
 // screen-sized render targets out * scene. Images in use follow on their next use, their content blitted over.
 void vk_texture_set_render_scale(float out, float scene);
+void vk_texture_set_dof_scale(int on);
 void vk_texture_render_scale(float *out, float *scene);
 int vk_texture_scaled_any(void);                    // an image was made at a render scale other than 1
 // A render-scaled image a shader stores into, or whose texels the CPU reads, goes back to the game's size, and its

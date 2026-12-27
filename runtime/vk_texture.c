@@ -470,6 +470,7 @@ static int shadow_scale(void) {
 // (vk_texture_read_host). The scales change at run time (the PC Settings page, dynamic resolution): each entry compares its
 // scale on its next use (rescale_check) and gets a new image with its content blitted over.
 static float rs_out = 1, rs_scene = 1;   // tex_lock
+static int rs_dof_scale = 0;             // tex_lock: 1 = scale intermediate DoF targets (CRAFTED_DOF=full), 0 = 1.0x
 static uint32_t rs_gen = 1;              // bumped when a scale or the demoted kinds change
 static volatile int32_t rs_scaled;       // an image was ever made at a scale other than 1 (vk_texture_scaled_any)
 #define RS_BLACK_MAX 64
@@ -484,6 +485,22 @@ static int rs_kind_black(const nvn_texdesc *d) {
     return 0;
 }
 
+// UE4 4.18 intermediate DoF targets (RGBA16F):
+// - Gaussian DoF horizontal blur: (W/4) x (H/2), aspect ~= 0.5 * g (396x446, 317x358, 320x360)
+// - Bokeh DoF stacked scatter accumulator: (W/2) x (H + 40), w / (h - 40) ~= 0.5 * g (792x932, 634x756, 640x760)
+static int is_dof_target(const nvn_texdesc *d, double g) {
+    if (d->format != NVN_FORMAT_RGBA16F || d->width < 256 || d->height < 256) return 0;
+    double half_g = 0.5 * (g > 16.0 / 9.0 ? g : 16.0 / 9.0);
+    double lo = half_g * 0.97, hi = half_g * 1.03;
+    double r = (double)d->width / d->height;
+    if (r >= lo && r <= hi) return 1;
+    if (d->height > 296) {
+        double rb = (double)d->width / (double)(d->height - 40);
+        if (rb >= lo && rb <= hi) return 1;
+    }
+    return 0;
+}
+
 // The render scale of a texture: 0 when it is not a screen-sized render target.
 static float render_scale_of(const nvn_texdesc *d, const TexVkFormat *f, int mirrored) {
     if (mirrored || d->target != NVN_TEXTURE_TARGET_2D) return 0;
@@ -494,9 +511,13 @@ static float render_scale_of(const nvn_texdesc *d, const TexVkFormat *f, int mir
     if (d->width < 256 || d->height < 72) return 0;
     // 16:9, or the wider shape the game renders at (CRAFTED_GAME_ASPECT, gfx_res.c rt_game_width)
     double r = (double)d->width / d->height, g = gfx_game_shape();
-    if ((r < 1.70 || r > 1.86) && (g < 1.86f || r < g * 0.96 || r > g * 1.04)) return 0;
+    int dof_target = 0;
+    if ((r < 1.70 || r > 1.86) && (g < 1.86f || r < g * 0.96 || r > g * 1.04)) {
+        if (!is_dof_target(d, g)) return 0;
+        dof_target = 1;
+    }
     if (!f->depth && !f->stencil && !(features_of(f->vk) & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) return 0;
-    if (rs_kind_black(d)) return 1;
+    if (rs_kind_black(d) || (dof_target && !rs_dof_scale)) return 1;
     float s = d->flags & NVN_TEXTURE_FLAGS_DISPLAY ? rs_out : rs_out * rs_scene;
     uint32_t most = vk_ctx()->props.limits.maxImageDimension2D;
     while (s > 1 && (d->width * s > most || d->height * s > most)) s *= 0.5f;
@@ -3023,6 +3044,17 @@ void vk_texture_set_render_scale(float out, float scene) {
     if (out != rs_out || scene != rs_scene) {
         rt_log("vk: render scale: game resolution x%g, 3D x%g", out, scene);
         rs_out = out, rs_scene = scene;
+        rs_gen++;
+    }
+    unlock();
+}
+
+void vk_texture_set_dof_scale(int on) {
+    int want = on != 0;
+    lock();
+    if (want != rs_dof_scale) {
+        rt_log("vk: DoF target scaling %s", want ? "on (full)" : "off (native)");
+        rs_dof_scale = want;
         rs_gen++;
     }
     unlock();

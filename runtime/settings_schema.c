@@ -51,6 +51,8 @@ const Choice upscaler_choices[] = {
 const Choice sharpness_choices[] = {
     {"0", "0 (off)"}, {"20", "20"}, {"40", "40"}, {"60", "60"}, {"80", "80"}, {"100", "100"},
 };
+// CRAFTED_DOF (frame_rate.c, gfx_res.c, vk_texture.c): depth of field mode and intermediate target scaling
+const Choice dof_choices[] = {{"off", "Off"}, {"native", "Native"}, {"full", "Full"}};
 const Choice window_mode_choices[] = {
     {"windowed", "Windowed"}, {"borderless", "Borderless"}, {"fullscreen", "Fullscreen"},
 };
@@ -132,6 +134,9 @@ static const Row graphics_rows[] = {
      "Adjusts the final picture. 100% keeps the original brightness." ON_APPLY, 0},
     {"CRAFTED_SATURATION", "Saturation", saturation_choices, N(saturation_choices),
      "Adjusts the colours' intensity. 0% is grey, 100% keeps the original colours." ON_APPLY, 0},
+    {"CRAFTED_DOF", "Depth of field", dof_choices, N(dof_choices),
+     "Off disables depth of field for a sharper image and better performance. Native keeps the Switch blur scale. "
+     "Full scales depth-of-field blur with resolution." ON_APPLY, 0, gfx_res_apply},
     RESTORE_DEFAULTS,
 };
 

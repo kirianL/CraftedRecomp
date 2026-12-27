@@ -251,6 +251,8 @@ int cfg_bool(const char *name) {
     return *v != 0 && strcmp(v, "0") != 0;
 }
 int cfg_int(const char *name) { return atoi(cfg_value(name)); }
+const char *cfg_dof_normalize(const char *v) { return cfg_dof_canonical(v); }
+int cfg_dof(void) { return cfg_dof_mode(cfg_value("CRAFTED_DOF")); }
 
 int rt_knob(const char *name, const char *def) {
     char key[64];

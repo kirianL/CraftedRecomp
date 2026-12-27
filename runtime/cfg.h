@@ -30,3 +30,10 @@ const char *cfg_default(const char *name);
 // cfg_value parsed: "0" is false, anything else true; an int that does not parse gives 0.
 int cfg_bool(const char *name);
 int cfg_int(const char *name);
+// CRAFTED_DOF parsed with aliases (full/on/1 -> CFG_DOF_FULL, native/half -> CFG_DOF_NATIVE, off/0 -> CFG_DOF_OFF).
+#ifndef CFG_DOF_ENUM_DEFINED
+#define CFG_DOF_ENUM_DEFINED
+enum { CFG_DOF_OFF = 0, CFG_DOF_NATIVE = 1, CFG_DOF_FULL = 2 };
+#endif
+const char *cfg_dof_normalize(const char *v);
+int cfg_dof(void);

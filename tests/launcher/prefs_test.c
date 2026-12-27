@@ -49,6 +49,43 @@ int main(int argc, char **argv) {
     CHECK(!strcmp(prefs_value(0, fps, b, sizeof b), "60 FPS") && !strcmp(prefs_value(0, mode, b + 64, 64), "Windowed"));
     prefs_discard();
     CHECK(prefs_pending_count() == 0);
+    // CRAFTED_DOF: default off, stepping off -> native -> full -> wrap off, apply, and all aliases
+    int dof = find(1, "Depth of field");
+    CHECK(dof >= 0);
+    int pos = -1, cnt = 0;
+    prefs_position(1, dof, &pos, &cnt);
+    CHECK(pos == 0 && cnt == 3 && !strcmp(prefs_value(1, dof, b, sizeof b), "Off"));
+    prefs_step(1, dof, 1, 0);
+    CHECK(!strcmp(prefs_value(1, dof, b, sizeof b), "Native"));
+    prefs_step(1, dof, 1, 0);
+    CHECK(!strcmp(prefs_value(1, dof, b, sizeof b), "Full"));
+    prefs_step(1, dof, 1, 1);   // wrap back to Off: matches current -> nothing pending
+    CHECK(!strcmp(prefs_value(1, dof, b, sizeof b), "Off") && !prefs_pending(1, dof));
+    prefs_step(1, dof, 1, 0);   // Off -> Native and apply
+    CHECK(prefs_apply() == 1);
+    free(txt);
+    txt = read_file(p, NULL);
+    CHECK(txt && strstr(txt, "dof = native") && strstr(txt, "# my comment"));
+    static const struct { const char *alias, *label; int idx; } dof_cases[] = {
+        {"off", "Off", 0}, {"OFF", "Off", 0}, {"0", "Off", 0},
+        {"native", "Native", 1}, {"half", "Native", 1}, {"HALF", "Native", 1},
+        {"full", "Full", 2}, {"on", "Full", 2}, {"ON", "Full", 2}, {"1", "Full", 2},
+    };
+    for (unsigned i = 0; i < sizeof dof_cases / sizeof *dof_cases; i++) {
+        char ini[128];
+        int len = snprintf(ini, sizeof ini, "# alias check\ndof = %s\n", dof_cases[i].alias);
+        CHECK(!write_file_atomic(p, ini, (size_t)len));
+        prefs_load();
+        prefs_position(1, dof, &pos, &cnt);
+        CHECK(pos == dof_cases[i].idx && cnt == 3 && !strcmp(prefs_value(1, dof, b, sizeof b), dof_cases[i].label));
+    }
+    prefs_reset_tab(1);   // Graphics defaults: Depth of field -> Off
+    CHECK(!strcmp(prefs_value(1, dof, b, sizeof b), "Off"));
+    CHECK(prefs_apply() == 1);
+    free(txt);
+    txt = read_file(p, NULL);
+    CHECK(txt && strstr(txt, "dof = off"));
+    free(txt);
     printf(fails ? "%d failed\n" : "Launcher settings tests passed\n", fails);
     return fails != 0;
 }

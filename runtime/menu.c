@@ -1071,10 +1071,10 @@ static void paint_prompt(const Canvas *cv) {
         for (int i = 0; i < LEAVE_COUNT; i++) box_button(cv, i, LEAVE_COUNT, leave_text[i], i == ld(&g_prompt_sel));
     } else {
         box(cv, "Could not apply");
-        text_wrap(cv, BOX_X + 8, BOX_Y + 24, BOX_W - 16, 3, ld(&settings_save_failed) == 2 ?
+        text_wrap(cv, BOX_X + 8, BOX_Y + 24, BOX_W - 16, 3, T(ld(&settings_save_failed) == 2 ?
                   "The window could not switch modes. Try another mode or size. Your changes are still waiting." :
                   "Could not save settings.ini. Check the profile folder and its permissions, then apply again. "
-                  "Your changes are still waiting.", UI_WARN);
+                  "Your changes are still waiting."), UI_WARN);
         box_button(cv, 0, 1, "OK", 1);
     }
 }

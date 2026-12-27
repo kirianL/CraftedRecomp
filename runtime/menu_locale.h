@@ -26,7 +26,8 @@ static inline const char *menu_label(const char *name) {
         {"VSync", "Sincronización vertical"}, {"Dynamic resolution", "Resolución dinámica"},
         {"Upscaler", "Reescalado"}, {"FSR sharpness", "Nitidez FSR"},
         {"Anisotropic filtering", "Filtro anisotrópico"}, {"3D render scale", "Escala 3D"},
-        {"Brightness", "Brillo"}, {"Saturation", "Saturación"}, {"Master volume", "Volumen general"},
+        {"Brightness", "Brillo"}, {"Saturation", "Saturación"}, {"Depth of field", "Profundidad de campo"},
+        {"Master volume", "Volumen general"},
         {"Mute in background", "Silencio al salir"}, {"Game mix", "Audio del juego"}, {"Music", "Música"},
         {"Voices", "Voces"}, {"Effects", "Efectos"}, {"Movie mix", "Audio de videos"},
         {"Output device", "Salida de audio"}, {"Rumble", "Vibración"},
@@ -46,7 +47,8 @@ static inline const char *menu_label(const char *name) {
          "Your changes are still waiting.",
          "No se pudo guardar settings.ini. Revisa la carpeta del perfil y sus permisos y vuelve a aplicar. "
          "Tus cambios siguen pendientes."},
-        {"Open", "Abrir"}, {"On", "Sí"}, {"Off", "No"}, {"Muted", "Silencio"}, {"Auto", "Auto"},
+        {"Open", "Abrir"}, {"On", "Sí"}, {"Off", "No"}, {"Full", "Completa"}, {"Native", "Nativa"},
+        {"Muted", "Silencio"}, {"Auto", "Auto"},
         {"Windowed", "Ventana"}, {"Borderless", "Sin bordes"}, {"Fullscreen", "Pantalla completa"},
         {"Fit", "Ajustar"}, {"Stretch", "Estirar"}, {"Fast", "Rápida"}, {"Unlimited", "Sin límite"},
         {"Handheld", "Portátil"}, {"Docked", "Base"}, {"Low", "Baja"}, {"Normal", "Normal"}, {"Strong", "Fuerte"},
@@ -169,6 +171,8 @@ static inline const char *menu_help(const char *key, const char *fallback) {
         {"SCENE_SCALE", "Ajusta la resolución 3D sin cambiar la interfaz. Es el límite superior de la resolución "
                         "dinámica."},
         {"BRIGHTNESS", "El brillo original es 100%."}, {"SATURATION", "Cero elimina el color. El original es 100%."},
+        {"DOF", "No desactiva el desenfoque para una imagen más nítida y más rendimiento. Nativa mantiene la escala "
+                "de Switch. Completa escala el desenfoque con la resolución."},
         {"VOLUME", "Ajusta todo el sonido del juego."}, {"BACKGROUND_MUTE", "Silencia al cambiar de ventana."},
         {"MUSIC_VOLUME", "Ajusta la música del juego. Los videos tienen su propio volumen."},
         {"VOICE_VOLUME", "Ajusta los diálogos. Los sonidos de criaturas se controlan en Efectos."},

@@ -37,6 +37,7 @@ static const struct { const char *name, *def; } cfg_defaults[] = {
     {"CRAFTED_RENDER_SCALE", "100"}, {"CRAFTED_DYNAMIC_RES", "0"},
     {"CRAFTED_UPSCALER", "fsr"}, {"CRAFTED_FSR_SHARPNESS", "80"},   // vk_fsr.c
     {"CRAFTED_DLSS_PRESET", "default"},   // vk_dlss.c
+    {"CRAFTED_DOF", "off"},               // frame_rate.c, gfx_res.c, vk_texture.c: off, native, full
     // Vulkan device and memory (vk_device.c, vk_caps.c, vk_memory.c)
     {"CRAFTED_VK_VALIDATION", "0"}, {"CRAFTED_VK_SUBGROUP_PIN", "1"}, {"CRAFTED_MEMORY", "auto"},
     {"CRAFTED_VMA_BLOCK_MIB", "64"}, {"CRAFTED_TEX_BLOCK_MIB", "64"}, {"CRAFTED_FIX_ZERO", "1"},
@@ -111,4 +112,36 @@ static inline const char *cfg_default_of(const char *name) {
     for (unsigned i = 0; i < sizeof cfg_defaults / sizeof *cfg_defaults; i++)
         if (!strcmp(cfg_defaults[i].name, name)) return cfg_defaults[i].def;
     return "";
+}
+
+#ifndef CFG_DOF_ENUM_DEFINED
+#define CFG_DOF_ENUM_DEFINED
+enum { CFG_DOF_OFF = 0, CFG_DOF_NATIVE = 1, CFG_DOF_FULL = 2 };
+#endif
+
+static inline int cfg_ieq(const char *a, const char *b) {
+    for (; *a && *b; a++, b++) {
+        unsigned char ca = (unsigned char)*a, cb = (unsigned char)*b;
+        if (ca >= 'A' && ca <= 'Z') ca += 'a' - 'A';
+        if (cb >= 'A' && cb <= 'Z') cb += 'a' - 'A';
+        if (ca != cb) return 0;
+    }
+    return *a == 0 && *b == 0;
+}
+
+// Canonical value for CRAFTED_DOF aliases: off/0 -> "off", native/half -> "native", full/on/1 -> "full".
+// Unrecognized non-empty values pass through unchanged for UI display while cfg_dof_mode falls back to CFG_DOF_OFF.
+static inline const char *cfg_dof_canonical(const char *v) {
+    if (!v || !*v) return "off";
+    if (cfg_ieq(v, "off") || !strcmp(v, "0")) return "off";
+    if (cfg_ieq(v, "native") || cfg_ieq(v, "half")) return "native";
+    if (cfg_ieq(v, "full") || cfg_ieq(v, "on") || !strcmp(v, "1")) return "full";
+    return v;
+}
+
+static inline int cfg_dof_mode(const char *v) {
+    const char *c = cfg_dof_canonical(v);
+    if (!strcmp(c, "full")) return CFG_DOF_FULL;
+    if (!strcmp(c, "native")) return CFG_DOF_NATIVE;
+    return CFG_DOF_OFF;
 }

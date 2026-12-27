@@ -32,12 +32,17 @@
 #define APP_DT_SLOT 0x6036c38u
 #define APP_BENCHMARKING_SLOT 0x6036a38u
 #define APP_FIXED_STEP_SLOT 0x6036a40u
+#define CVAR_DOF_DATA_SLOT 0x6098d50u // CVarDepthOfFieldQuality.Data (TConsoleVariableData<int32>*, UE4 4.18.3)
+#define CVAR_DOF_EXPECT_NATIVE 2
 #define GAME_NATIVE_HZ CRAFTED_NATIVE_HZ
 #define LIMIT_MIN_HZ 20
 #define LIMIT_MAX_HZ 240
 
 static uint64_t engine_slot;
 static int engine_state;       // 0 not checked yet, 1 matched, -1 left alone
+static uint64_t dof_cvar_slot, dof_data_ptr;
+static int dof_state;          // 0 waiting for UE4 init, 1 matched, -1 left alone
+static int32_t dof_orig = CVAR_DOF_EXPECT_NATIVE;
 static uint64_t app_fixed_dt_addr, app_dt_addr, app_bench_addr, app_step_addr;
 static int app_state;
 static double app_fixed_dt;
@@ -100,6 +105,7 @@ void frame_rate_install(void) {
         }
     }
     app_fixed_dt_addr = p[0], app_dt_addr = p[1], app_bench_addr = p[2], app_step_addr = p[3];
+    if (CVAR_DOF_DATA_SLOT + 8 <= m->size) dof_cvar_slot = m->base + CVAR_DOF_DATA_SLOT;
 }
 
 int game_native_hz(void) { return GAME_NATIVE_HZ; }
@@ -121,7 +127,43 @@ double frame_limit_hz(void) {
     return hz;
 }
 
+// Toggle UE4's r.DepthOfFieldQuality (GameThread + RenderThread values) live from CRAFTED_DOF.
+static void dof_present(void) {
+    if (!dof_cvar_slot || dof_state < 0) return;
+    uint64_t dp = __atomic_load_n((const volatile uint64_t *)(uintptr_t)dof_cvar_slot, __ATOMIC_ACQUIRE);
+    if (!dp || (dp & 3) || dp >= RT_ADDRESS_LIMIT) return;
+    if (dp != dof_data_ptr) {
+        if (!mem_guest_readable(dp, 8)) return;
+        dof_data_ptr = dp;
+    }
+    volatile int32_t *v = (volatile int32_t *)(uintptr_t)dp;
+    if (!dof_state) {
+        int32_t gt = __atomic_load_n(&v[0], __ATOMIC_ACQUIRE);
+        int32_t rt = __atomic_load_n(&v[1], __ATOMIC_ACQUIRE);
+        if (gt == 0 && rt == 0) return;   // wait for UE4's console variable init before latching
+        if (gt != CVAR_DOF_EXPECT_NATIVE || rt != CVAR_DOF_EXPECT_NATIVE) {
+            rt_log("dof: r.DepthOfFieldQuality reads gt=%d rt=%d (expected %d); left alone",
+                   gt, rt, CVAR_DOF_EXPECT_NATIVE);
+            dof_state = -1;
+            return;
+        }
+        dof_orig = gt;
+        dof_state = 1;
+    }
+    int want_off = cfg_dof() == CFG_DOF_OFF;
+    int32_t want = want_off ? 0 : dof_orig;
+    int32_t gt = __atomic_load_n(&v[0], __ATOMIC_RELAXED);
+    int32_t rt = __atomic_load_n(&v[1], __ATOMIC_RELAXED);
+    if (gt != want || rt != want) {
+        __atomic_store_n(&v[0], want, __ATOMIC_RELEASE);
+        __atomic_store_n(&v[1], want, __ATOMIC_RELEASE);
+        rt_log("dof: r.DepthOfFieldQuality set to %d (%s) at present %llu",
+               want, want_off ? "off" : "on", (unsigned long long)rt_presents());
+    }
+}
+
 void frame_rate_present(void) {
+    dof_present();
     if (!engine_slot || engine_state < 0) return;
     uint64_t e = *(volatile uint64_t *)(uintptr_t)engine_slot;
     if (!e) return;

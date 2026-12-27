@@ -75,6 +75,7 @@ void gfx_res_apply(void) {
     if (!dyn || max != cur_max || !dyn_on) cur_scene = max;
     dyn_on = dyn, cur_out = out, cur_max = max;
     vk_texture_set_render_scale(cur_out, cur_scene);
+    vk_texture_set_dof_scale(cfg_dof() == CFG_DOF_FULL);
     plat_mutex_unlock(&res_lock);
 }
 
