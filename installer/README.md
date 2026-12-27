@@ -19,7 +19,7 @@ You do not need Python or a compiler installed when a matching toolchain archive
 
 ## Install
 
-1. Download `CraftedRecomp-0.2.2-windows-x64.zip` and unzip it into an empty folder (for example
+1. Download `CraftedRecomp-0.2.3-windows-x64.zip` and unzip it into an empty folder (for example
    `C:\CraftedRecomp`).
 2. Run `CraftedRecomp.exe`.
 3. Open **Game files** in the sidebar, press **Choose** next to *Base game*, *Update 1.0.1* and *Keys* and select your
@@ -38,7 +38,9 @@ automatically clears obsolete shader caches while keeping stored shader inputs a
 The window works with mouse, keyboard (arrows, Enter, Escape, Q and E for tabs) or a gamepad (d-pad or left stick,
 A, B, shoulder buttons for tabs).
 
-If a step fails, the window shows which step failed and why. The full log is saved in `logs/task.log`.
+If a step fails, the window shows which step failed and why. Downloads are retried up to three times on transient
+network or server errors (the retries only add a line to the log); if every attempt fails, the window shows one short
+message with the details in `logs/task.log`. The full log is saved in `logs/task.log`.
 
 ## Play
 

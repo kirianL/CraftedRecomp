@@ -34,6 +34,8 @@ renderer.
    `releases/latest` quietly in the background at startup (offline or API errors only go to `logs/launcher.log`),
    shows Update Available / Install Update when a newer SemVer tag exists, keeps Play disabled until that update is
    installed, updates an installed game in place via `update.journal`, and before the first install swaps the launcher
-   and `versions/<new>` in place and relaunches.
+   and `versions/<new>` in place and relaunches. On GitHub.com, the toolchain asset uses the release's direct
+   `releases/download/...` URL (no anonymous API lookup); downloads are retried up to three times on transient
+   network or server errors, and only a final failure after the retries is reported in the window.
 6. **Optional Blood tools (`blood/`):** Companion tools in Blood `0.0.22` (`save-editor`, `cli`, `verify`,
    `launcher`, `c-abi`) that do not affect C builds or runtime execution.

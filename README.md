@@ -5,7 +5,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Windows%20x64-0078D4" alt="Platform: Windows x64">
   <img src="https://img.shields.io/badge/renderer-Vulkan%201.3%2B-AC162C" alt="Backend: Vulkan 1.3+">
-  <img src="https://img.shields.io/badge/status-Playable%20Alpha%20v0.2.2-E69F00" alt="Status: Playable Alpha v0.2.2">
+  <img src="https://img.shields.io/badge/status-Playable%20Alpha%20v0.2.3-E69F00" alt="Status: Playable Alpha v0.2.3">
   <img src="https://img.shields.io/badge/license-MIT-3DA639" alt="License: MIT">
   <a href="https://github.com/sponsors/kirianL"><img src="https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-EA4AAA" alt="Sponsor CraftedRecomp on GitHub Sponsors"></a>
 </p>
@@ -145,7 +145,7 @@ Tested CraftedRecomp on another PC? Open a Pull Request or Issue with your full 
 
 ## Quick Start (Windows Release)
 
-1. Download `CraftedRecomp-0.2.2-windows-x64.zip` from
+1. Download `CraftedRecomp-0.2.3-windows-x64.zip` from
    [Releases](https://github.com/kirianL/CraftedRecomp/releases) and extract it to a short path (for example
    `C:\CraftedRecomp`).
 2. Launch `CraftedRecomp.exe`.
@@ -250,7 +250,11 @@ build\01006000040C2800-v65536\yoshi_game.exe --selftest --exefs ..\game_files\ex
 build\01006000040C2800-v65536\yoshi_game.exe --probe-loader --exefs ..\game_files\exefs --romfs ..\game_files\romfs
 ```
 
-Release `0.2.2` adds the Windows FIFO swapchain seed fix (`33eb493`, verified live in 1080p/1440p 180 Hz
+Release `0.2.3` is a launcher-only patch: on GitHub.com the toolchain is fetched through the release's direct
+download URL instead of an anonymous API lookup, and downloads are retried up to three times on transient network or
+server errors. Retries only add a short log line; if all attempts fail, the window shows one concise message with the
+details in `logs/task.log`. The pinned toolchain, game runtime, saves, settings and extracted files are unchanged from
+`0.2.2`. Release `0.2.2` adds the Windows FIFO swapchain seed fix (`33eb493`, verified live in 1080p/1440p 180 Hz
 Fullscreen, Borderless and Windowed mode switches) and the `CRAFTED_DOF` setting (`7e95587`, default `off`, with
 `native` and resolution-scaled `full` modes, verified with `--selftest`, `--probe-loader`, `prefs_test.py`,
 `nvn_tex_test.py`, Blood `25/25`, live F1 switching, `CRAFTED_DESWIZZLE=check` `0 differ`,

@@ -1107,3 +1107,30 @@ because of startup shader/pipeline and loading stalls; e.g. v0.1.3 full-run `sho
     `SHA256SUMS`: `225 B`, SHA-256 `8357880e8ec05a3c8a3096f71df3aadaf4e9c290ce07da16452b08e7ec16037b`.
   - Launcher `CraftedRecomp.exe`: `1,056,256 B`, 0 warnings, embedded `.rsrc` icon, SHA-256
     `89b12776203901a2058d211c3f59e412de60a8d6da78e8a9f7a3e4fac446d406`.
+
+### Patch 0.2.3 (launcher-only download hardening)
+
+- `installer/src/tasks.c`: on GitHub.com the toolchain is downloaded from the release's direct
+  `releases/download/vX.Y.Z/<asset>` URL instead of looking it up through the anonymous `releases/tags/vX.Y.Z` API
+  (60 requests per hour per IP); custom `[update] api` endpoints keep the JSON lookup. All launcher downloads retry
+  up to three times with 1 s and 2 s pauses on network errors, HTTP errors or checksum mismatches; local disk errors
+  fail immediately. Retries only log a short line; a final failure shows one concise message and writes full detail
+  to `logs/launcher.log` and `logs/task.log`.
+- Launcher rebuilt as `0.2.3` (`1,057,792 B`, 0 warnings, `.rsrc` icon). No runtime, recompiler, translator,
+  toolchain or asset-format changes versus 0.2.2; existing installs keep game, saves, settings, extracted files,
+  toolchain and caches.
+- Verification: launcher build 0 warnings; `tests/launcher/prefs_test.py`, `tools/check_content.py` full/`--staged`
+  and `tests/check_content_test.py` passed. Local mock server: two HTTP 500 then success retried and unpacked; HTTP
+  500 always failed after exactly 3 attempts with the concise message. Clean-profile direct URL test against the
+  real `v0.2.2` release skipped `releases/tags`, checked SHA-256 `58cc23bc...` and unpacked the toolchain. Real
+  `0.2.2` launcher updated to `0.2.3` through a local Releases API serving the final zip (`current.txt` `0.2.3`,
+  launcher binary replaced).
+- Release `0.2.3` assets (`github-release/`):
+  - `CraftedRecomp-0.2.3-windows-x64.zip`: `7,330,029 B` (`6.99 MiB`), SHA-256
+    `1eed258148c14aeb402a462929282ee294d97a77f49ac786ef1edfb7ceec4aab` (`297` entries, `0` content-guard issues).
+  - `CraftedRecomp-toolchain-f22d119354ffc45c-windows-x64.zip`: reused unchanged, `190,528,271 B`, SHA-256
+    `58cc23bcfe8590c9f6485e796698d9ba6e58e924a582158fc83869090d04b07a`.
+  - `release.json`: `465 B`, SHA-256 `95f6d9914377707b4410d541bab25718215e57225778bdc862e1d96d2264ac3b`;
+    `SHA256SUMS`: `225 B`, SHA-256 `6ed307bb41e3ee73953c640f53bf1174d6c9b204bd559145819c7bc1a24ed105`.
+  - Launcher `CraftedRecomp.exe`: `1,057,792 B`, 0 warnings, embedded `.rsrc` icon, SHA-256
+    `dd0d0e6812cd03c9e87eb27f509808ef5a6e4e5934e5bb865bd30eb68fccb4c9`.

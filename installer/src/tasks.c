@@ -399,36 +399,88 @@ static Json *get_json_ex(const char *url, int quiet) {
 
 static Json *get_json(const char *url) { return get_json_ex(url, 0); }
 
-// Downloads url to dest (through dest.part), checks the SHA-256 and size, then renames it into place.
-static int download(const char *url, const char *dest, const char *sha256, uint64_t size) {
-    char part[PATH_CAP + 8];
-    snprintf(part, sizeof part, "%s.part", dest);
+// One download attempt. Returns 0 on success, -1 when retrying may help (network, HTTP status, checksum) and -2 on a
+// local error (cannot write the file, cannot rename it into place). why is a short user-facing reason; detail goes to
+// the logs.
+static int download_once(const char *url, const char *part, const char *dest, const char *sha256, uint64_t size,
+                         char *hex_out, char *why, size_t whycap, char *detail, size_t detailcap) {
+    why[0] = 0;
+    detail[0] = 0;
     Sink s = {0};
     sha256_init(&s.sha);
     s.file = SDL_IOFromFile(part, "wb");
-    if (!s.file) return fail("cannot write %s: %s", part, SDL_GetError());
-    ui_log("downloading %s", url);
+    if (!s.file) {
+        snprintf(why, whycap, "cannot write the file to disk");
+        snprintf(detail, detailcap, "cannot write %s: %s", part, SDL_GetError());
+        return -2;
+    }
     char err[512] = "";
     int status = plat_http_get(url, "application/octet-stream", sink, &s, err, sizeof err);
     int closed = SDL_CloseIO(s.file);
     if (s.failed || !closed) {
         SDL_RemovePath(part);
-        return fail("out of disk space writing %s", part);
+        snprintf(why, whycap, "out of disk space writing the file");
+        snprintf(detail, detailcap, "out of disk space writing %s", part);
+        return -2;
     }
     if (status != 200) {
         SDL_RemovePath(part);
-        return status > 0 ? fail("%s answered HTTP %d", url, status) : fail("%s", err);
+        if (status > 0) {
+            snprintf(why, whycap, "the server answered HTTP %d", status);
+            snprintf(detail, detailcap, "%s answered HTTP %d", url, status);
+        } else {
+            snprintf(why, whycap, "the connection failed");
+            snprintf(detail, detailcap, "%s: %s", url, err[0] ? err : "download failed");
+        }
+        return -1;
     }
     char hex[65];
     sha256_hex(&s.sha, hex);
     if (strcmp(hex, sha256) || (size && s.got != size)) {
         SDL_RemovePath(part);
-        return fail("the download of %s does not match its SHA-256 (got %s, %llu bytes; expected %s, %llu bytes)", url,
-                    hex, (unsigned long long)s.got, sha256, (unsigned long long)size);
+        snprintf(why, whycap, "the downloaded file could not be verified");
+        snprintf(detail, detailcap,
+                 "the download of %s does not match its SHA-256 (got %s, %llu bytes; expected %s, %llu bytes)", url, hex,
+                 (unsigned long long)s.got, sha256, (unsigned long long)size);
+        return -1;
     }
-    if (plat_rename(part, dest)) return fail("cannot rename %s", part);
-    ui_log("checked %s: sha256 %s", dest, hex);
+    if (plat_rename(part, dest)) {
+        SDL_RemovePath(part);
+        snprintf(why, whycap, "the downloaded file could not be saved");
+        snprintf(detail, detailcap, "cannot rename %s", part);
+        return -2;
+    }
+    memcpy(hex_out, hex, 65);
     return 0;
+}
+
+// Downloads url to dest (through dest.part), checks the SHA-256 and size, then renames it into place. A transient
+// network or server failure is retried up to three times, with a short log line but no error in the window until all
+// attempts fail.
+static int download(const char *url, const char *dest, const char *sha256, uint64_t size) {
+    enum { DOWNLOAD_TRIES = 3 };
+    char part[PATH_CAP + 8];
+    snprintf(part, sizeof part, "%s.part", dest);
+    ui_log("downloading %s", url);
+    char hex[65] = "", why[160] = "", detail[640] = "";
+    for (int attempt = 1; attempt <= DOWNLOAD_TRIES; attempt++) {
+        int rc = download_once(url, part, dest, sha256, size, hex, why, sizeof why, detail, sizeof detail);
+        if (!rc) {
+            ui_log("checked %s: sha256 %s", dest, hex);
+            return 0;
+        }
+        launcher_log("download attempt %d of %d failed: %s", attempt, DOWNLOAD_TRIES, detail);
+        if (rc == -2) {
+            ui_log("download error: %s", detail);
+            return fail("%s", why);
+        }
+        if (attempt < DOWNLOAD_TRIES) {
+            ui_log("download attempt %d of %d failed: %s; retrying", attempt, DOWNLOAD_TRIES, why);
+            SDL_Delay((Uint32)attempt * 1000);
+        }
+    }
+    ui_log("download error: %s", detail);
+    return fail("could not download the file after %d attempts (%s). Try again.", DOWNLOAD_TRIES, why);
 }
 
 static void repo_url(char *out, size_t cap, const char *fmt, const char *arg) {
@@ -497,6 +549,19 @@ static void zip_progress(uint64_t done, uint64_t total) {
     if (total) set_frac((float)((double)done / (double)total));
 }
 
+// GitHub.com releases have a stable direct asset URL that needs no API request. Using it for the toolchain keeps the
+// anonymous API quota (60 requests an hour per shared IP) and an API hiccup out of the install. Custom API endpoints
+// (tests, mirrors) still look the asset up in the release JSON.
+static int direct_github_asset_url(char *out, size_t cap, const char *ver, const char *asset) {
+    static const char github_api[] = "https://api.github.com";
+    const char *api = g_settings.api;
+    size_t n = strlen(api);
+    while (n && api[n - 1] == '/') n--;
+    if (n != sizeof github_api - 1 || strncmp(api, github_api, n)) return 0;
+    int w = snprintf(out, cap, "https://github.com/%s/releases/download/v%s/%s", g_settings.repo, ver, asset);
+    return w > 0 && (size_t)w < cap;
+}
+
 static int ensure_toolchain(const char *ver, char *tc, size_t cap) {
     char *text = read_file(P("versions/%s/toolchain.json", ver), NULL);
     Json *j = text ? json_parse(text) : NULL;
@@ -530,17 +595,24 @@ static int ensure_toolchain(const char *ver, char *tc, size_t cap) {
     int rc = 0;
     if (!(file_exists(zip) && !sha256_file(zip, hex) && !strcmp(hex, sha))) {
         // The toolchain belongs to the release of this version.
-        char url[1024];
-        char tag[80];
+        char tag[80], url[1024], dl[1024];
         snprintf(tag, sizeof tag, "v%s", ver);
-        repo_url(url, sizeof url, "releases/tags/%s", tag);
-        ui_log("toolchain %.16s: looking for %s in release %s", id, asset, tag);
-        Json *rel = get_json(url);
-        const char *dl = rel ? asset_url(rel, asset) : NULL;
-        if (rel && !dl) rc = fail("release %s has no %s", tag, asset);
-        else if (!rel) rc = -1;
-        else rc = download(dl, zip, sha, size ? (uint64_t)size->num : 0);
-        json_free(rel);
+        if (direct_github_asset_url(dl, sizeof dl, ver, asset)) {
+            ui_log("toolchain %.16s: downloading %s from release %s", id, asset, tag);
+            rc = download(dl, zip, sha, size ? (uint64_t)size->num : 0);
+        } else {
+            repo_url(url, sizeof url, "releases/tags/%s", tag);
+            ui_log("toolchain %.16s: looking for %s in release %s", id, asset, tag);
+            Json *rel = get_json(url);
+            const char *found = rel ? asset_url(rel, asset) : NULL;
+            if (!rel) rc = -1;
+            else if (!found) rc = fail("release %s has no %s", tag, asset);
+            else {
+                str_copy(dl, sizeof dl, found);
+                rc = download(dl, zip, sha, size ? (uint64_t)size->num : 0);
+            }
+            json_free(rel);
+        }
     }
     if (!rc) {
         char partial[PATH_CAP], err[512];
