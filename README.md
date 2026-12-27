@@ -7,6 +7,7 @@
   <img src="https://img.shields.io/badge/renderer-Vulkan%201.3%2B-AC162C" alt="Backend: Vulkan 1.3+">
   <img src="https://img.shields.io/badge/status-Playable%20Alpha%20v0.2.2-E69F00" alt="Status: Playable Alpha v0.2.2">
   <img src="https://img.shields.io/badge/license-MIT-3DA639" alt="License: MIT">
+  <a href="https://github.com/sponsors/kirianL"><img src="https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-EA4AAA" alt="Sponsor CraftedRecomp on GitHub Sponsors"></a>
 </p>
 
 Native Windows x86-64 static recompilation of *Yoshi's Crafted World* (Nintendo Switch, ARM64, Unreal Engine 4.18.3,
@@ -262,6 +263,12 @@ capture matched 4C visually; Python tests passed (`runtime_profile_smoke.py` is 
 Blood `0.0.22` passed `25/25`; `load_save.txt` loaded `Slot00` and entered *Villa Locomotora*; the cache-identity
 test removed obsolete `.spv`, `.res.json`, `.use`, `shader-cache.pack` and `pipeline-cache.bin` while preserving
 `shader-cache/in/*.in` and `pipeline-keys.bin`; `tools/check_content.py` passed both full and `--staged`.
+
+## Sponsor
+
+CraftedRecomp is an independent, fan-made project maintained in spare time. If you find it useful, you can support its
+development through [GitHub Sponsors](https://github.com/sponsors/kirianL). Sponsoring is completely optional and helps
+with hardware testing, build tooling, and future optimization work.
 
 ## Legal Notice
 
