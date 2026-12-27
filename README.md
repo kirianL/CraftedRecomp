@@ -21,6 +21,16 @@ fps pacing, mapped RomFS archives, runtime ThinLTO and automatic shader-cache id
 > Update 1.0.1 NSP) and `prod.keys` extracted from your own console. `tools/check_content.py` enforces this rule in
 > CI and `.githooks/pre-commit`.
 
+## Presentation Video
+
+<p align="center">
+  <img src="docs/images/presentation.gif" alt="CraftedRecomp presentation video: Yoshi's Crafted World running natively on PC, locked 60 FPS, unlocked 152 FPS at 1080p and 84 FPS at 1440p on a GTX 1650 Laptop, speed and size comparisons, and the 14-language launcher" width="880">
+</p>
+
+24-second overview and comparison of the port: locked 60 FPS and unlocked framerate runs (on a GTX 1650 Laptop),
+speed and size comparisons, FSR 1 / FSR 3.1 / optional DLSS upscaling, 48 kHz audio and the 14-language launcher.
+Embedded as a silent looping GIF of the 1920x1080 60 fps recording so it plays directly in the README.
+
 ## Launcher Preview
 
 Screenshots captured directly from the standalone SDL3 launcher (`CraftedRecomp.exe`) with its bundled UI background,
