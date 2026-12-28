@@ -1657,3 +1657,76 @@ the glyph substitution itself.
   and cannot carry per-button colors.
 - Font atlas updates in non-switch styles upload one 1 MiB staged copy; one 25.57 ms frame appeared in the auto
   60 FIFO benchmark during an atlas update (table above).
+
+## Phase 10 results (2026-12-28, v0.3.0 work in progress)
+
+Objective: validate 1440p and 2160p outputs (including FSR 3.1 and DLSS fallback on non-RTX hardware), extend
+`CRAFTED_SCENE_SCALE` up to `200%` with device-limit and VRAM budget safety, and add GPU tier graphics presets
+in F1 and the launcher.
+
+### Render scale up to 200% and VRAM budget hardening
+
+- `runtime/gfx_res.c`: `scene_scale()` now uses `cfg_scene_scale()` (`50..200`, default `100`).
+- `runtime/vk_texture.c`: added `render_scale_cap()` and `fit_scale_to_limits()` to clamp render scale uniformly
+  against `maxImageDimension2D` and `maxViewportDimensions` for the active game aspect (preventing mixed-scale
+  attachments, e.g. 32:9 2160p 200% clamps uniformly from x6.033 to x4.267). `create_tex()` now runs
+  `oom_release()` + `vk_mem_collect()` synchronously on image-creation OOM before retrying, and adds an OOM-only
+  `drop_dead()` reclamation stage for released image-only entries.
+- `runtime/vk_scene.c` and `runtime/vk_smaa.c`: validate `maxImageDimension2D`, use dedicated VMA allocations for
+  targets >= 16 MiB (so large resize/upscaler/SMAA images return to the driver immediately), handle partial
+  allocation failures cleanly via `vk_oom_release()`, and track live/peak counts and bytes.
+- `runtime/vk_memory.c`: added session peak VRAM tracking (`vram_peak_used`, `vram_peak_budget`) and extended
+  `mem: vram frame ...` perf-trace lines with driver usage/budget, session peak, and SMAA/upscaler peaks.
+
+### GPU tier presets (`Low`, `Balanced`, `High`, `Ultra`, `Custom`)
+
+- Defined in `runtime/cfg_defaults.h` (`cfg_presets[]`, `cfg_preset_match()`, `cfg_preset_find()`), exposed as
+  the first row (`Graphics preset` / `Preajuste grafico`) in F1 `Graphics` (`ROWS_MAX` 13 -> 14) and the
+  launcher (`installer/src/prefs.c`), with Spanish strings in `runtime/menu_locale.h`.
+- Derived on load (never overwrites manual settings on startup). Selecting a preset stages all 7 dependent keys
+  and persists them to `settings.ini` on Apply/Save; editing any dependent row flips the selector to `Custom`:
+
+| Preset | `SCENE_SCALE` | `UPSCALER` | `AA` | `DOF` | `SHADOWS` | `BLOOM` | `DYNAMIC_RES` |
+|---|---|---|---|---|---|---|---|
+| `Low` | 75 | `fsr` | `off` | `off` | `off` | `off` | `1` |
+| `Balanced` | 100 | `fsr` | `fxaa` | `off` | `on` | `on` | `0` |
+| `High` | 125 | `fsr3` | `smaa` | `full` | `on` | `on` | `0` |
+| `Ultra` | 150 | `fsr3` | `smaa` | `full` | `on` | `on` | `0` |
+
+### Gate 10 visual, VRAM and benchmark results (GTX 1650 4 GB)
+
+- Visual capture gate (9 runs, 2220 frames, title + Rail-Yard Run + pause, 9 shots each): all 9 passed with
+  `rc=0`, `validation errors 0`, `shader failures 0`, `draws skipped 0`:
+  - `1440p` FSR 1 FXAA (peak VRAM 1865 / 3545 MiB, 53%), FSR 1 SMAA (1956 / 3545 MiB, 55%, SMAA peak 123.9 MiB),
+    FSR 3.1 (2328 / 3064 MiB, 76%, upscaler peak 55.0 MiB), DLSS fallback (2085 / 3547 MiB, 59%).
+  - `2160p` FSR 1 FXAA (2938 / 3327 MiB, 88%), FSR 1 SMAA (3417 / 3328 MiB, 103%, eviction kept 0 errors, SMAA
+    peak 269.5 MiB), FSR 3.1 (3164 / 3328 MiB, 95%, upscaler peak 116.6 MiB), DLSS fallback (2989 / 3328 MiB, 90%).
+  - `1080p` `CRAFTED_SCENE_SCALE=200` (2582 / 3346 MiB, 77%, 0 errors).
+- Benchmarks (GTX 1650, FSR sharpness 80, Rail-Yard Run 2404 frames, window 1800-2404, no `--shot`):
+
+| Run | Mean fps | 1% low | p99 ms | Max ms | GPU f1800 / f2400 ms | Peak VRAM MiB |
+|---|---|---|---|---|---|---|
+| `1080p` 60 FIFO FSR 1 (vs `6a4aced` 60.0) | 60.0 | 46.0 | 21.75 | 28.12 | 4.56 / 5.08 | 1537 / 3547 (43%) |
+| `1440p` 60 FIFO FSR 1 | 60.0 | 41.2 | 24.25 | 26.43 | 8.40 / 9.38 | 2078 / 3547 (59%) |
+| `1440p` unlimited FSR 1 | 88.8 | 54.8 | 18.25 | 26.41 | 8.61 / 9.99 | 2031 / 3547 (57%) |
+| `1440p` 60 FIFO FSR 3.1 | 58.6 | 29.0 | 34.50 | 39.27 | 14.45 / 15.26 | 2330 / 3547 (66%) |
+| `1440p` unlimited FSR 3.1 | 57.5 | 32.8 | 30.50 | 43.70 | 14.82 / 15.70 | 2277 / 3547 (64%) |
+| `2160p` unlimited FSR 1 | 40.6 | 31.7 | 31.50 | 58.94 | 19.30 / 23.06 | 2650 / 3377 (78%) |
+| `2160p` unlimited FSR 3.1 | 26.6 | 21.9 | 45.75 | 96.81 | 33.63 / 35.49 | 3137 / 3430 (91%) |
+| `1080p` unlimited `SCENE_SCALE=150` | 75.7 | 38.8 | 25.75 | 29.12 | 10.80 / 11.80 | 2168 / 3547 (61%) |
+| `1080p` unlimited `SCENE_SCALE=200` | 46.3 | 33.9 | 29.50 | 54.26 | 17.77 / 20.96 | 3143 / 3448 (91%) |
+
+- Integrity: `yoshi_game.exe` and `CraftedRecomp.exe` 0 warnings; `tools/build_shaders.py --check` RC 0;
+  `tools/build_glyphs.py --check` OK (85 masks); `--selftest` and `--probe-loader` 0 failures; `prefs_test.py`
+  and `nvn_tex_test.py` passed; `CRAFTED_DESWIZZLE=check` 0 differ; `CRAFTED_BIND_INC=check` 0 mismatches;
+  `tools/check_content.py` RC 0.
+
+### Phase 10 known issues and pending edges
+
+- DLSS hardware execution could not be tested on the GTX 1650 (no RTX Tensor cores); fallback to FSR/game upscale
+  at 1440p and 2160p was verified clean with 0 errors.
+- Above `100%` render scale (`150%`/`200%`), `vk_exec_draw.c` and `vk_scene_upscale()` bypass FSR 1 / FSR 3.1 /
+  DLSS because the 3D scene exceeds output dimensions; downsampling is handled by the game's bilinear pass (or
+  SMAA blit).
+- On 4 GB GPUs, `2160p` with SMAA briefly exceeds driver budget (103% peak, 3417 / 3328 MiB) before eviction
+  stabilizes; `2160p` `200%` with SMAA + DoF `full` is intended for 6-8 GB+ GPUs.

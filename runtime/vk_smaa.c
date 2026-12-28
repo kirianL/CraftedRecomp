@@ -3053,6 +3053,7 @@ typedef struct {
     VmaAllocation alloc;
     VkImageView view;
     uint32_t w, h;
+    uint64_t bytes;
 } SmaaImg;
 
 typedef struct {   // images of an old size, freed once the submission that last used them is done
@@ -3080,14 +3081,38 @@ static struct {
     int luts_uploaded;
     SmaaImg edges, weights, out;
     uint32_t log_bw, log_bh, log_sw, log_sh;
-    int logged;
+    int logged, fail_logged;
 } S;
+
+static volatile int64_t smaa_live_bytes, smaa_peak_bytes, smaa_live_imgs;
+
+static void smaa_added(uint64_t bytes) {
+    __atomic_add_fetch(&smaa_live_bytes, (int64_t)bytes, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&smaa_live_imgs, 1, __ATOMIC_RELAXED);
+    int64_t v = __atomic_load_n(&smaa_live_bytes, __ATOMIC_RELAXED);
+    int64_t pk = __atomic_load_n(&smaa_peak_bytes, __ATOMIC_RELAXED);
+    while (v > pk && !__atomic_compare_exchange_n(&smaa_peak_bytes, &pk, v, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
+}
+
+static void smaa_removed(uint64_t bytes) {
+    __atomic_sub_fetch(&smaa_live_bytes, (int64_t)bytes, __ATOMIC_RELAXED);
+    __atomic_sub_fetch(&smaa_live_imgs, 1, __ATOMIC_RELAXED);
+}
+
+void vk_smaa_mem_stats(uint64_t *bytes, uint64_t *peak, uint64_t *images) {
+    int64_t b = __atomic_load_n(&smaa_live_bytes, __ATOMIC_RELAXED);
+    if (bytes) *bytes = b > 0 ? (uint64_t)b : 0;
+    if (peak) *peak = (uint64_t)__atomic_load_n(&smaa_peak_bytes, __ATOMIC_RELAXED);
+    int64_t n = __atomic_load_n(&smaa_live_imgs, __ATOMIC_RELAXED);
+    if (images) *images = n > 0 ? (uint64_t)n : 0;
+}
 
 int vk_smaa_on(void) { return cfg_aa() == CFG_AA_SMAA; }   // cfg.h cfg_aa_canonical(): default fxaa, smaa/on/1 -> smaa
 
 static void img_free(VkCtx *c, SmaaImg *m) {
     if (m->view) vkDestroyImageView(c->device, m->view, NULL);
     if (m->img) vmaDestroyImage(c->vma, m->img, m->alloc);
+    if (m->img) smaa_removed(m->bytes);
     memset(m, 0, sizeof *m);
 }
 
@@ -3109,15 +3134,28 @@ static void staging_free(void *arg) {   // completion thread
 }
 
 static int img_create(VkCtx *c, SmaaImg *m, VkFormat fmt, uint32_t w, uint32_t h, VkImageUsageFlags usage) {
+    uint32_t most = c->props.limits.maxImageDimension2D;
+    if (!w || !h || w > most || h > most || fmt == VK_FORMAT_UNDEFINED) return 0;
     VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
                             .format = fmt, .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1,
-                            .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = usage};
+                            .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = usage,
+                            .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
     if (c->has_memory_priority) ai.priority = 0.9f;
+    VkDeviceImageMemoryRequirements q = {.sType = VK_STRUCTURE_TYPE_DEVICE_IMAGE_MEMORY_REQUIREMENTS, .pCreateInfo = &ci};
+    VkMemoryDedicatedRequirements dr = {.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS};
+    VkMemoryRequirements2 mr = {.sType = VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2, .pNext = &dr};
+    vkGetDeviceImageMemoryRequirements(c->device, &q, &mr);
+    if (dr.requiresDedicatedAllocation || dr.prefersDedicatedAllocation || mr.memoryRequirements.size >= (16ull << 20))
+        ai.flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
     if (vmaCreateImage(c->vma, &ci, &ai, &m->img, &m->alloc, NULL) != VK_SUCCESS) {
         memset(m, 0, sizeof *m);
         return 0;
     }
+    VmaAllocationInfo ainfo;
+    vmaGetAllocationInfo(c->vma, m->alloc, &ainfo);
+    m->bytes = ainfo.size;
+    smaa_added(m->bytes);
     VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = m->img,
                                 .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = fmt,
                                 .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
@@ -3296,7 +3334,9 @@ static int ensure_luts(VkCtx *c, VkCommandBuffer cb, uint64_t fence) {
 }
 
 // Keeps the intermediate images of the current sizes; a size change retires the old set to the completion thread.
+// New images are made aside and only kept when all three exist, so a failed allocation leaves no partial set.
 static int ensure_images(VkCtx *c, uint32_t bw, uint32_t bh, uint32_t sw, uint32_t sh, uint64_t fence) {
+    int changed = 0;
     if ((S.edges.img && (S.edges.w != bw || S.edges.h != bh)) ||
         (S.weights.img && (S.weights.w != bw || S.weights.h != bh)) ||
         (S.out.img && (S.out.w != sw || S.out.h != sh))) {
@@ -3307,12 +3347,32 @@ static int ensure_images(VkCtx *c, uint32_t bw, uint32_t bh, uint32_t sw, uint32
         memset(&S.weights, 0, sizeof S.weights);
         memset(&S.out, 0, sizeof S.out);
         vk_completion_add(fence, old_free, o);
+        changed = 1;
     }
     const VkImageUsageFlags mid = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-    if (!S.edges.img && !img_create(c, &S.edges, VK_FORMAT_R8G8B8A8_UNORM, bw, bh, mid)) return 0;
-    if (!S.weights.img && !img_create(c, &S.weights, VK_FORMAT_R8G8B8A8_UNORM, bw, bh, mid)) return 0;
-    if (!S.out.img && !img_create(c, &S.out, VK_FORMAT_R8G8B8A8_UNORM, sw, sh, mid | VK_IMAGE_USAGE_TRANSFER_SRC_BIT))
+    SmaaImg ne = {0}, nw = {0}, no = {0};
+    int need_e = !S.edges.img, need_w = !S.weights.img, need_o = !S.out.img;
+    int ok = (!need_e || img_create(c, &ne, VK_FORMAT_R8G8B8A8_UNORM, bw, bh, mid)) &&
+             (!need_w || img_create(c, &nw, VK_FORMAT_R8G8B8A8_UNORM, bw, bh, mid)) &&
+             (!need_o || img_create(c, &no, VK_FORMAT_R8G8B8A8_UNORM, sw, sh, mid | VK_IMAGE_USAGE_TRANSFER_SRC_BIT));
+    if (!ok) {
+        img_free(c, &ne);
+        img_free(c, &nw);
+        img_free(c, &no);
+        vk_oom_release();
+        if (S.fail_logged++ < 4)
+            rt_log("vk: SMAA images for a %ux%u picture in a %ux%u buffer could not be allocated (device limit %u)", bw,
+                   bh, sw, sh, c->props.limits.maxImageDimension2D);
         return 0;
+    }
+    if (need_e) S.edges = ne, changed = 1;
+    if (need_w) S.weights = nw, changed = 1;
+    if (need_o) S.out = no, changed = 1;
+    if (changed)
+        rt_log("vk: SMAA targets: picture %ux%u, edges and weights %.1f MiB, buffer %ux%u output %.1f MiB, total %.1f MiB",
+               bw, bh, (double)(S.edges.bytes + S.weights.bytes) / 1048576.0, sw, sh,
+               (double)S.out.bytes / 1048576.0,
+               (double)(S.edges.bytes + S.weights.bytes + S.out.bytes) / 1048576.0);
     return 1;
 }
 
@@ -3343,6 +3403,14 @@ int vk_smaa_apply(VkCommandBuffer cb, uint64_t fence, VkImage src, VkImageView s
     VkCtx *c = vk_ctx();
     plat_mutex_lock(&lock);
     if (!S.tried) init(c);
+    if (c->props.limits.maxImageDimension2D && (sw > c->props.limits.maxImageDimension2D ||
+                                                sh > c->props.limits.maxImageDimension2D)) {
+        if (!S.fail_logged++)
+            rt_log("vk: SMAA off: the %ux%u picture exceeds the device's %u pixel image limit", sw, sh,
+                   c->props.limits.maxImageDimension2D);
+        plat_mutex_unlock(&lock);
+        return 0;
+    }
     int ok = S.ok && ensure_images(c, bw, bh, sw, sh, fence) && ensure_luts(c, cb, fence);
     if (!ok) {
         if (!S.logged)

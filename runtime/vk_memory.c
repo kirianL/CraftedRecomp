@@ -794,6 +794,19 @@ static void host_cap(uint64_t used, uint64_t *budget) {
                "%.0f MiB (logged once)", used / 1048576.0, room / 1048576.0, room_reserve / 1048576.0);
 }
 
+// Session peaks of what vk_mem_vram saw, for the perf trace's vram line and the Phase 10 VRAM benchmarks.
+static volatile uint64_t vram_peak_used, vram_peak_budget;
+
+static void vram_peak_note(uint64_t used, uint64_t budget) {
+    uint64_t p = __atomic_load_n(&vram_peak_used, __ATOMIC_RELAXED);
+    while (used > p) {
+        if (__atomic_compare_exchange_n(&vram_peak_used, &p, used, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+            __atomic_store_n(&vram_peak_budget, budget, __ATOMIC_RELAXED);
+            break;
+        }
+    }
+}
+
 int vk_mem_vram(uint64_t *used, uint64_t *budget, int *exact) {
     VkCtx *c = vk_ctx();
     *used = *budget = 0, *exact = 0;
@@ -810,6 +823,7 @@ int vk_mem_vram(uint64_t *used, uint64_t *budget, int *exact) {
         *exact = 1;
         if (limit && *budget > limit) *budget = limit;
         if (*budget) host_cap(*used, budget);
+        if (*budget) vram_peak_note(*used, *budget);
         return *budget != 0;
     }
     VmaBudget vb[VK_MAX_MEMORY_HEAPS];
@@ -819,6 +833,7 @@ int vk_mem_vram(uint64_t *used, uint64_t *budget, int *exact) {
             *used += vb[h].statistics.blockBytes, *budget += mp->memoryHeaps[h].size;
     if (limit && *budget > limit) *budget = limit;
     if (*budget) host_cap(*used, budget);
+    if (*budget) vram_peak_note(*used, *budget);
     return *budget != 0;
 }
 
@@ -2664,6 +2679,9 @@ static void mirror_log(uint64_t frame) {
 // With CRAFTED_TRACE=perf every 600 frames: what holds device-local memory, to see what grows over a long session.
 // VMA's blocks and allocations on the device-local heaps, texture entries with their own memory, the VRAM mirrors and
 // the objects waiting for their last submission to retire.
+void vk_scene_mem_stats(uint64_t *bytes, uint64_t *peak, uint64_t *images);
+void vk_smaa_mem_stats(uint64_t *bytes, uint64_t *peak, uint64_t *images);
+
 static void vram_log(uint64_t frame) {
     VkCtx *c = vk_ctx();
     if (!c) return;
@@ -2676,13 +2694,24 @@ static void vram_log(uint64_t frame) {
                 allocs += vb[h].statistics.allocationCount, alloc_bytes += vb[h].statistics.allocationBytes;
     VkTexCensus t;
     vk_texture_census(&t);
+    uint64_t used = 0, budget = 0, peak = __atomic_load_n(&vram_peak_used, __ATOMIC_RELAXED);
+    uint64_t peak_budget = __atomic_load_n(&vram_peak_budget, __ATOMIC_RELAXED);
+    int exact = 0, have_vram = vk_mem_vram(&used, &budget, &exact);
+    uint64_t smaa_b = 0, smaa_p = 0, smaa_n = 0, scene_b = 0, scene_p = 0, scene_n = 0;
+    vk_smaa_mem_stats(&smaa_b, &smaa_p, &smaa_n);
+    vk_scene_mem_stats(&scene_b, &scene_p, &scene_n);
     const double M = 1048576.0;
-    rt_log("mem: vram frame %llu: vma %llu blocks %.0f MiB, %llu allocations %.0f MiB; textures live %llu (own memory %llu, "
-           "%.0f MiB), released %llu (own memory %llu, %.0f MiB); mirrors %lld %.0f MiB; releases pending %d",
-           (unsigned long long)frame, (unsigned long long)blocks, block_bytes / M, (unsigned long long)allocs,
-           alloc_bytes / M, (unsigned long long)t.live, (unsigned long long)t.own_live, t.bytes_live / M,
-           (unsigned long long)t.released, (unsigned long long)t.own_released, t.bytes_released / M, (long long)m_live_n,
-           m_live_bytes / M, dead_pending());
+    rt_log("mem: vram frame %llu: driver %s%.0f of %.0f MiB (%.0f%%), session peak %.0f of %.0f MiB (%.0f%%); SMAA %llu "
+           "images %.1f MiB (peak %.1f); upscaler %llu images %.1f MiB (peak %.1f); vma %llu blocks %.0f MiB, %llu "
+           "allocations %.0f MiB; textures live %llu (own memory %llu, %.0f MiB), released %llu (own memory %llu, %.0f "
+           "MiB); mirrors %lld %.0f MiB; releases pending %d",
+           (unsigned long long)frame, have_vram ? (exact ? "" : "own ") : "n/a ", used / M, budget / M, budget ? used * 100.0 / budget : 0.0,
+           peak / M, peak_budget / M, peak_budget ? peak * 100.0 / peak_budget : 0.0, (unsigned long long)smaa_n,
+           smaa_b / M, smaa_p / M, (unsigned long long)scene_n, scene_b / M, scene_p / M, (unsigned long long)blocks,
+           block_bytes / M, (unsigned long long)allocs, alloc_bytes / M, (unsigned long long)t.live,
+           (unsigned long long)t.own_live, t.bytes_live / M, (unsigned long long)t.released,
+           (unsigned long long)t.own_released, t.bytes_released / M, (long long)m_live_n, m_live_bytes / M,
+           dead_pending());
     vk_texture_released_log(frame);
 }
 

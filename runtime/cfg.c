@@ -253,6 +253,7 @@ int cfg_bool(const char *name) {
 int cfg_int(const char *name) { return atoi(cfg_value(name)); }
 const char *cfg_dof_normalize(const char *v) { return cfg_dof_canonical(v); }
 int cfg_dof(void) { return cfg_dof_mode(cfg_value("CRAFTED_DOF")); }
+int cfg_scene_scale(void) { return cfg_scene_scale_parse(cfg_value("CRAFTED_SCENE_SCALE")); }
 const char *cfg_aa_normalize(const char *v) { return cfg_aa_canonical(v); }
 int cfg_aa(void) { return cfg_aa_mode(cfg_value("CRAFTED_AA")); }
 const char *cfg_glyphs_normalize(const char *v) { return cfg_glyphs_canonical(v); }

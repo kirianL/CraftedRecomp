@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "cfg.h"
 #include "game_profile.h"
 
 static const struct { const char *name, *def; } cfg_defaults[] = {
@@ -148,4 +149,52 @@ static inline int cfg_dof_mode(const char *v) {
     if (!strcmp(c, "full")) return CFG_DOF_FULL;
     if (!strcmp(c, "native")) return CFG_DOF_NATIVE;
     return CFG_DOF_OFF;
+}
+
+// GPU tier presets: a named combination of the seven graphics settings below (CRAFTED_SCENE_SCALE, CRAFTED_UPSCALER,
+// CRAFTED_AA, CRAFTED_DOF, CRAFTED_SHADOWS, CRAFTED_BLOOM, CRAFTED_DYNAMIC_RES). The selector is derived, not stored:
+// it shows the preset whose seven values all match the settings shown, else Custom. Applying a preset stages those
+// seven settings, so settings.ini always holds the individual values. Balanced matches the defaults.
+typedef struct {
+    const char *name, *scene_scale, *upscaler, *aa, *dof, *shadows, *bloom, *dynamic_res;
+} CfgPreset;
+static const CfgPreset cfg_presets[] = {
+    {"low", "75", "fsr", "off", "off", "off", "off", "1"},
+    {"balanced", "100", "fsr", "fxaa", "off", "on", "on", "0"},
+    {"high", "125", "fsr3", "smaa", "full", "on", "on", "0"},
+    {"ultra", "150", "fsr3", "smaa", "full", "on", "on", "0"},
+};
+#define CFG_PRESET_COUNT ((int)(sizeof cfg_presets / sizeof *cfg_presets))
+
+// An on/off-like value as "1" or "0", matching cfg_bool.
+static inline const char *cfg_flag_canonical(const char *v) {
+    if (!v || !*v) return "0";
+    if (cfg_ieq(v, "0") || cfg_ieq(v, "off") || cfg_ieq(v, "false") || cfg_ieq(v, "no")) return "0";
+    return "1";
+}
+
+// The preset index (into cfg_presets) the seven graphics values match, or -1 for Custom.
+static inline int cfg_preset_match(const char *scene_scale, const char *upscaler, const char *aa, const char *dof,
+                                   const char *shadows, const char *bloom, const char *dynamic_res) {
+    int scale = cfg_scene_scale_parse(scene_scale);
+    const char *aa_c = cfg_aa_canonical(aa), *dof_c = cfg_dof_canonical(dof);
+    const char *sh_c = cfg_onoff_canonical(shadows), *bl_c = cfg_onoff_canonical(bloom);
+    const char *dyn_c = cfg_flag_canonical(dynamic_res);
+    const char *up_c = upscaler && *upscaler ? upscaler : "fsr";
+    for (int i = 0; i < CFG_PRESET_COUNT; i++) {
+        const CfgPreset *p = &cfg_presets[i];
+        if (scale == atoi(p->scene_scale) && cfg_ieq(up_c, p->upscaler) && cfg_ieq(aa_c, p->aa) &&
+            cfg_ieq(dof_c, p->dof) && cfg_ieq(sh_c, p->shadows) && cfg_ieq(bl_c, p->bloom) &&
+            !strcmp(dyn_c, p->dynamic_res))
+            return i;
+    }
+    return -1;
+}
+
+// The preset index for a canonical name (low, balanced, high, ultra), or -1 (custom or unknown).
+static inline int cfg_preset_find(const char *name) {
+    if (!name) return -1;
+    for (int i = 0; i < CFG_PRESET_COUNT; i++)
+        if (cfg_ieq(name, cfg_presets[i].name)) return i;
+    return -1;
 }

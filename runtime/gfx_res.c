@@ -96,10 +96,8 @@ static float out_scale_of(const char *res) {
 }
 
 static float scene_scale(void) {
-    if (!cfg_from_env("CRAFTED_RENDER_SCALE")) {
-        int pct = cfg_int("CRAFTED_SCENE_SCALE");
-        return (pct < 50 ? 50 : pct > 120 ? 120 : pct) / 100.0f;
-    }
+    if (!cfg_from_env("CRAFTED_RENDER_SCALE"))
+        return (float)cfg_scene_scale() / 100.0f;
     int p = atoi(cfg_value("CRAFTED_RENDER_SCALE"));
     if (p <= 0) p = 100;
     return (p < 25 ? 25 : p > 400 ? 400 : p) / 100.0f;

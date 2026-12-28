@@ -53,6 +53,7 @@ typedef struct {
     VmaAllocation alloc;
     VkImageView view;
     uint32_t w, h;
+    uint64_t bytes;
 } Img;
 
 typedef struct {   // what an old size's images free once the submission that last used them is done
@@ -93,7 +94,31 @@ static struct {
     VkImage depth_view_img;
     VkImageView depth_view;
     int logged;
+    int fail_logged;
 } S;
+
+static volatile int64_t scene_live_bytes, scene_peak_bytes, scene_live_imgs;
+
+static void img_added(uint64_t bytes) {
+    __atomic_add_fetch(&scene_live_bytes, (int64_t)bytes, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&scene_live_imgs, 1, __ATOMIC_RELAXED);
+    int64_t v = __atomic_load_n(&scene_live_bytes, __ATOMIC_RELAXED);
+    int64_t pk = __atomic_load_n(&scene_peak_bytes, __ATOMIC_RELAXED);
+    while (v > pk && !__atomic_compare_exchange_n(&scene_peak_bytes, &pk, v, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
+}
+
+static void img_removed(uint64_t bytes) {
+    __atomic_sub_fetch(&scene_live_bytes, (int64_t)bytes, __ATOMIC_RELAXED);
+    __atomic_sub_fetch(&scene_live_imgs, 1, __ATOMIC_RELAXED);
+}
+
+void vk_scene_mem_stats(uint64_t *bytes, uint64_t *peak, uint64_t *images) {
+    int64_t b = __atomic_load_n(&scene_live_bytes, __ATOMIC_RELAXED);
+    if (bytes) *bytes = b > 0 ? (uint64_t)b : 0;
+    if (peak) *peak = (uint64_t)__atomic_load_n(&scene_peak_bytes, __ATOMIC_RELAXED);
+    int64_t n = __atomic_load_n(&scene_live_imgs, __ATOMIC_RELAXED);
+    if (images) *images = n > 0 ? (uint64_t)n : 0;
+}
 
 enum { ENGINE_NONE, ENGINE_FSR3, ENGINE_DLSS };
 
@@ -252,6 +277,7 @@ static int init(VkCtx *c) {
 static void img_free(VkCtx *c, Img *m) {
     if (m->view) vkDestroyImageView(c->device, m->view, NULL);
     if (m->img) vmaDestroyImage(c->vma, m->img, m->alloc);
+    if (m->img) img_removed(m->bytes);
     memset(m, 0, sizeof *m);
 }
 
@@ -263,21 +289,39 @@ static void old_free(void *arg) {   // completion thread
     free(o);
 }
 
-static void retire(Img *a, Img *b, VkImageView dv, uint64_t fence) {
+static int retire(Img *a, Img *b, VkImageView dv, uint64_t fence) {
     Old *o = calloc(1, sizeof *o);
-    if (!o) return;   // (a leak rather than a use after free)
+    if (!o) return 0;
     if (a) o->a = *a, memset(a, 0, sizeof *a);
     if (b) o->b = *b, memset(b, 0, sizeof *b);
     o->depth_view = dv;
     vk_completion_add(fence, old_free, o);
+    return 1;
 }
 
 static int img_make(VkCtx *c, Img *m, VkFormat f, uint32_t w, uint32_t h, VkImageUsageFlags usage) {
+    uint32_t most = c->props.limits.maxImageDimension2D;
+    if (!w || !h || w > most || h > most || f == VK_FORMAT_UNDEFINED) return 0;
     VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = f,
                             .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
-                            .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = usage};
+                            .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = usage,
+                            .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
-    if (vmaCreateImage(c->vma, &ci, &ai, &m->img, &m->alloc, NULL) != VK_SUCCESS) return m->img = VK_NULL_HANDLE, 0;
+    if (c->has_memory_priority) ai.priority = 0.9f;
+    VkDeviceImageMemoryRequirements q = {.sType = VK_STRUCTURE_TYPE_DEVICE_IMAGE_MEMORY_REQUIREMENTS, .pCreateInfo = &ci};
+    VkMemoryDedicatedRequirements dr = {.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS};
+    VkMemoryRequirements2 mr = {.sType = VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2, .pNext = &dr};
+    vkGetDeviceImageMemoryRequirements(c->device, &q, &mr);
+    if (dr.requiresDedicatedAllocation || dr.prefersDedicatedAllocation || mr.memoryRequirements.size >= (16ull << 20))
+        ai.flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
+    if (vmaCreateImage(c->vma, &ci, &ai, &m->img, &m->alloc, NULL) != VK_SUCCESS) {
+        memset(m, 0, sizeof *m);
+        return 0;
+    }
+    VmaAllocationInfo ainfo;
+    vmaGetAllocationInfo(c->vma, m->alloc, &ainfo);
+    m->bytes = ainfo.size;
+    img_added(m->bytes);
     VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = m->img,
                                 .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = f,
                                 .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
@@ -291,16 +335,39 @@ static int img_make(VkCtx *c, Img *m, VkFormat f, uint32_t w, uint32_t h, VkImag
 }
 
 static int ensure(VkCtx *c, uint32_t cw, uint32_t ch, uint32_t ow, uint32_t oh, uint64_t fence) {
-    if (S.mvimg.img && (S.mvimg.w != cw || S.mvimg.h != ch)) retire(&S.mvimg, NULL, VK_NULL_HANDLE, fence);
-    if (S.out.img && (S.out.w != ow || S.out.h != oh)) retire(&S.out, NULL, VK_NULL_HANDLE, fence);
-    if (!S.mvimg.img && !img_make(c, &S.mvimg, VK_FORMAT_R16G16_SFLOAT, cw, ch,
-                                  VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT))
-        return 0;
-    if (!S.out.img && !img_make(c, &S.out, VK_FORMAT_R16G16B16A16_SFLOAT, ow, oh,
-                                VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT))
-        return 0;
+    int changed = 0;
+    if (S.mvimg.img && (S.mvimg.w != cw || S.mvimg.h != ch)) {
+        if (!retire(&S.mvimg, NULL, VK_NULL_HANDLE, fence)) return 0;
+        changed = 1;
+    }
+    if (S.out.img && (S.out.w != ow || S.out.h != oh)) {
+        if (!retire(&S.out, NULL, VK_NULL_HANDLE, fence)) return 0;
+        changed = 1;
+    }
+    if (!S.mvimg.img) {
+        if (!img_make(c, &S.mvimg, VK_FORMAT_R16G16_SFLOAT, cw, ch,
+                      VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)) {
+            vk_oom_release();
+            if (S.fail_logged++ < 4)
+                rt_log("vk: upscaler motion vector image %ux%u RG16F could not be allocated (device limit %u)", cw, ch,
+                       c->props.limits.maxImageDimension2D);
+            return 0;
+        }
+        changed = 1;
+    }
+    if (!S.out.img) {
+        if (!img_make(c, &S.out, VK_FORMAT_R16G16B16A16_SFLOAT, ow, oh,
+                      VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) {
+            vk_oom_release();
+            if (S.fail_logged++ < 4)
+                rt_log("vk: upscaler output image %ux%u RGBA16F could not be allocated (device limit %u)", ow, oh,
+                       c->props.limits.maxImageDimension2D);
+            return 0;
+        }
+        changed = 1;
+    }
     if (S.depth_view_img != S.depth || !S.depth_view) {
-        if (S.depth_view) retire(NULL, NULL, S.depth_view, fence);
+        if (S.depth_view && !retire(NULL, NULL, S.depth_view, fence)) return 0;
         S.depth_view = VK_NULL_HANDLE, S.depth_view_img = VK_NULL_HANDLE;
         VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = S.depth,
                                     .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = S.depth_format,
@@ -308,6 +375,9 @@ static int ensure(VkCtx *c, uint32_t cw, uint32_t ch, uint32_t ow, uint32_t oh, 
         if (vkCreateImageView(c->device, &vi, NULL, &S.depth_view) != VK_SUCCESS) return S.depth_view = VK_NULL_HANDLE, 0;
         S.depth_view_img = S.depth;
     }
+    if (changed)
+        rt_log("vk: upscaler targets: motion vectors %ux%u RG16F, output %ux%u RGBA16F, %.1f MiB", cw, ch, ow, oh,
+               (double)(S.mvimg.bytes + S.out.bytes) / 1048576.0);
     return 1;
 }
 
@@ -381,8 +451,9 @@ static void reprojection(float out[16]) {
 
 int vk_scene_upscale(VkCommandBuffer cb, uint64_t fence, VkImage src, VkImageView src_view, VkFormat src_format,
                      uint32_t sw, uint32_t sh, const float rect[4], VkImage dst, const int out[4]) {
+    if (!vk_scene_on() || !rect || out[0] < 0 || out[1] < 0 || out[2] < 1 || out[3] < 1) return 0;
     uint32_t ow = (uint32_t)out[2], oh = (uint32_t)out[3], w = (uint32_t)lroundf(rect[2]), h = (uint32_t)lroundf(rect[3]);
-    if (!vk_scene_on() || rect[0] != 0 || rect[1] != 0 || !w || !h || w > ow || h > oh) return 0;
+    if (rect[0] != 0 || rect[1] != 0 || !w || !h || w > ow || h > oh) return 0;
     VkCtx *c = vk_ctx();
     int eng = engine();
     const char *name = engine_name(eng);

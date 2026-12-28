@@ -87,7 +87,15 @@ const Choice volume_choices[] = {
 const Choice dead_choices[] = {
     PCT(0), PCT(5), PCT(10), PCT(15), PCT(20), PCT(25), PCT(30), PCT(35), PCT(40),
 };
-const Choice scene_choices[] = {PCT(50), PCT(60), PCT(67), PCT(75), PCT(80), PCT(90), PCT(100), PCT(110), PCT(120)};
+const Choice scene_choices[] = {
+    PCT(50), PCT(60), PCT(67), PCT(75), PCT(80), PCT(90), PCT(100), PCT(110), PCT(120), PCT(125), PCT(150), PCT(175),
+    PCT(200),
+};
+// CRAFTED_PRESET (cfg_defaults.h cfg_presets): GPU tier presets, in cfg_presets order. Custom is derived when the
+// seven dependent Graphics settings match none of them.
+const Choice preset_choices[] = {
+    {"low", "Low"}, {"balanced", "Balanced"}, {"high", "High"}, {"ultra", "Ultra"},
+};
 // CRAFTED_CAMERA_WIDTH (gfx_res.c rt_camera_proj_x): horizontal camera field around the 16:9 Hor+ view
 const Choice camera_width_choices[] = {
     PCT(75), PCT(80), PCT(85), PCT(90), PCT(95), PCT(100), PCT(105), PCT(110), PCT(115), PCT(120), PCT(130),
@@ -140,14 +148,17 @@ static const Row display_rows[] = {
 };
 
 static const Row graphics_rows[] = {
+    {"CRAFTED_PRESET", "Graphics preset", preset_choices, N(preset_choices),
+     "Sets the 3D render scale, upscaler, anti-aliasing, depth of field, shadows, bloom and dynamic resolution "
+     "together. It shows Custom after you change one of those settings yourself." ON_APPLY, 0},
     {"CRAFTED_UPSCALER", "Upscaler", upscaler_choices, N(upscaler_choices),
      "FSR 1 sharpens. Bilinear is softer. FSR 3.1 and DLSS are experimental and may leave trails. DLSS needs an RTX "
      "GPU and NVIDIA's DLSS library. If either fails, FSR 1 takes over." ON_APPLY, 0},
     {"CRAFTED_FSR_SHARPNESS", "FSR sharpness", sharpness_choices, N(sharpness_choices),
      "How much FSR sharpens the upscaled 3D scene. 0 turns its sharpening pass off." ON_APPLY, 0},
     {"CRAFTED_SCENE_SCALE", "3D render scale", scene_choices, N(scene_choices),
-     "Experimental. Scales each side of the 3D scene against the game's own resolution. Dynamic resolution uses "
-     "this as its ceiling. The HUD keeps its resolution." ON_APPLY, 0, gfx_res_apply},
+     "Experimental. Scales each side of the 3D scene against the game's own resolution, from 50% to 200%. Dynamic "
+     "resolution uses this as its ceiling. The HUD keeps its resolution." ON_APPLY, 0, gfx_res_apply},
     {"CRAFTED_DYNAMIC_RES", "Dynamic resolution", overlay_choices, N(overlay_choices),
      "Off keeps the internal 3D resolution fixed during gameplay and turns the engine's dynamic resolution off. On "
      "follows the Switch behavior." ON_APPLY, 0, gfx_res_apply},

@@ -39,6 +39,34 @@ enum { CFG_DOF_OFF = 0, CFG_DOF_NATIVE = 1, CFG_DOF_FULL = 2 };
 const char *cfg_dof_normalize(const char *v);
 int cfg_dof(void);
 
+// CRAFTED_SCENE_SCALE (gfx_res.c scene_scale): 3D render scale in percent, 50 to 200, default 100. Values outside
+// the range are clamped; empty or non-numeric values fall back to 100.
+#define CFG_SCENE_SCALE_MIN 50
+#define CFG_SCENE_SCALE_MAX 200
+static inline int cfg_scene_scale_clamp(int pct) {
+    return pct < CFG_SCENE_SCALE_MIN ? CFG_SCENE_SCALE_MIN : pct > CFG_SCENE_SCALE_MAX ? CFG_SCENE_SCALE_MAX : pct;
+}
+static inline int cfg_scene_scale_parse(const char *v) {
+    if (!v) return 100;
+    while (*v == ' ' || *v == '\t') v++;
+    if (!*v) return 100;
+    int neg = 0;
+    if (*v == '-') neg = 1, v++;
+    else if (*v == '+') v++;
+    if (*v < '0' || *v > '9') return 100;
+    long n = 0;
+    while (*v >= '0' && *v <= '9') {
+        if (n < 100000) n = n * 10 + (*v - '0');
+        v++;
+    }
+    while (*v == ' ' || *v == '\t') v++;
+    if (*v == '%') v++;
+    while (*v == ' ' || *v == '\t') v++;
+    if (*v) return 100;
+    return cfg_scene_scale_clamp((int)(neg ? -n : n));
+}
+int cfg_scene_scale(void);
+
 // Case-insensitive ASCII comparison of two whole strings.
 static inline int cfg_ci_eq(const char *a, const char *b) {
     for (; *a && *b; a++, b++) {

@@ -11,6 +11,7 @@
 
 #include "audio.h"
 #include "cfg.h"
+#include "cfg_defaults.h"
 #include "gfx.h"
 #include "gfx_wsys.h"
 #include "host.h"
@@ -116,9 +117,40 @@ void settings_bind_reset(void) {
 }
 
 // ---- the values
+// A 3D render scale value clamped to 50..200 as a number string (cfg_scene_scale_parse). Ring of buffers for callers
+// that hold the result across a second call (window thread only).
+static const char *scene_scale_canonical(const char *v) {
+    static char bufs[4][16];
+    static unsigned next;
+    char *b = bufs[next++ & 3];
+    snprintf(b, sizeof bufs[0], "%d", cfg_scene_scale_parse(v));
+    return b;
+}
+
+static const char *preset_name_for(const char *scene_scale, const char *upscaler, const char *aa, const char *dof,
+                                   const char *shadows, const char *bloom, const char *dynamic_res) {
+    int k = cfg_preset_match(scene_scale, upscaler, aa, dof, shadows, bloom, dynamic_res);
+    return k >= 0 ? cfg_presets[k].name : "custom";
+}
+
+static const char *preset_in_use(void) {
+    return preset_name_for(cfg_value("CRAFTED_SCENE_SCALE"), cfg_value("CRAFTED_UPSCALER"), cfg_value("CRAFTED_AA"),
+                           cfg_value("CRAFTED_DOF"), cfg_value("CRAFTED_SHADOWS"), cfg_value("CRAFTED_BLOOM"),
+                           cfg_value("CRAFTED_DYNAMIC_RES"));
+}
+
+static const char *preset_shown(void) {
+    return preset_name_for(settings_shown_value("CRAFTED_SCENE_SCALE"), settings_shown_value("CRAFTED_UPSCALER"),
+                           settings_shown_value("CRAFTED_AA"), settings_shown_value("CRAFTED_DOF"),
+                           settings_shown_value("CRAFTED_SHADOWS"), settings_shown_value("CRAFTED_BLOOM"),
+                           settings_shown_value("CRAFTED_DYNAMIC_RES"));
+}
+
 // "" for an unset key without a default. The window mode shows the mode in use when unset (gfx_cfg_window_mode reads
 // the older CRAFTED_FULLSCREEN then).
 const char *settings_row_value(const Row *r) {
+    if (r->choices == preset_choices) return preset_in_use();
+    if (r->choices == scene_choices) return scene_scale_canonical(cfg_value(r->key));
     if (r->choices == window_mode_choices) return gfx_window_mode_name(gfx_cfg_window_mode());
     if (r->choices == dof_choices) return cfg_dof_normalize(cfg_value(r->key));
     if (r->choices == aa_choices) return cfg_aa_canonical(cfg_value(r->key));
@@ -134,10 +166,18 @@ int settings_row_index(const Row *r) {
     return -1;   // a value set by hand that the row does not list
 }
 
-// The choice a row shows: the value changed and not applied, else the one in use.
+// The choice a row shows: the value changed and not applied, else the one in use. The preset row is derived from the
+// values the seven dependent rows show, so it follows staged changes at once and reads Custom when they match none.
 int settings_shown_index(int tab, int row) {
+    const Row *r = &settings_tabs[tab].rows[row];
+    if (r->choices == preset_choices) {
+        const char *v = preset_shown();
+        for (int i = 0; i < r->n; i++)
+            if (!strcmp(r->choices[i].value, v)) return i;
+        return -1;
+    }
     int p = ld(&settings_pending[tab][row]);
-    return p ? p - 1 : settings_row_index(&settings_tabs[tab].rows[row]);
+    return p ? p - 1 : settings_row_index(r);
 }
 
 // The value a setting's row shows: changed and not applied, else the one in use.
@@ -147,7 +187,8 @@ const char *settings_shown_value(const char *key) {
             const Row *r = &settings_tabs[t].rows[k];
             if (strcmp(r->key, key)) continue;
             int i = settings_shown_index(t, k);
-            return i >= 0 ? r->choices[i].value : settings_row_value(r);
+            if (i >= 0) return r->choices[i].value;
+            return r->choices == preset_choices ? "custom" : settings_row_value(r);
         }
     return cfg_value(key);
 }
@@ -156,6 +197,11 @@ const char *settings_shown_value(const char *key) {
 // settings.ini shows as Custom).
 const char *settings_row_text(const Row *r, int i, char *buf, size_t cap) {
     if (i < 0) {
+        if (r->choices == preset_choices) return "Custom";
+        if (r->choices == scene_choices) {
+            snprintf(buf, cap, "Custom (%d%%)", cfg_scene_scale_parse(settings_row_value(r)));
+            return buf;
+        }
         if (r->choices == fps_choices && atoi(settings_row_value(r)) > 0)
             snprintf(buf, cap, "Custom (%d FPS)", atoi(settings_row_value(r)));
         else snprintf(buf, cap, "%.31s", settings_row_value(r));
@@ -236,12 +282,35 @@ const char *settings_row_unused(const Row *r) {
 // last. The new value waits for Apply; stepping back to the value in use leaves nothing to apply.
 void settings_step(int tab, int row, int d, int wrap) {
     const Row *r = &settings_tabs[tab].rows[row];
+    if (r->choices == preset_choices) {
+        // Selecting a preset stages its seven dependent settings; Custom (no match) steps to the first or last preset.
+        int i = settings_shown_index(tab, row), j = i >= 0 ? i + d : d < 0 ? r->n - 1 : 0;
+        if (wrap) j = (j + r->n) % r->n;
+        else if (j < 0 || j >= r->n) return;
+        int pi = cfg_preset_find(r->choices[j].value);
+        if (pi < 0) return;
+        const CfgPreset *p = &cfg_presets[pi];
+        static const char *const keys[] = {"CRAFTED_SCENE_SCALE", "CRAFTED_UPSCALER", "CRAFTED_AA", "CRAFTED_DOF",
+                                           "CRAFTED_SHADOWS", "CRAFTED_BLOOM", "CRAFTED_DYNAMIC_RES"};
+        const char *vals[] = {p->scene_scale, p->upscaler, p->aa, p->dof, p->shadows, p->bloom, p->dynamic_res};
+        for (int k = 0; k < 7; k++)
+            for (int t = 0; t < settings_tab_count(); t++)
+                for (int q = 0; q < settings_tabs[t].n; q++) {
+                    const Row *dr = &settings_tabs[t].rows[q];
+                    if (strcmp(dr->key, keys[k]) || !dr->choices || cfg_from_env(dr->key)) continue;
+                    int c = 0;
+                    while (c < dr->n && strcmp(dr->choices[c].value, vals[k])) c++;
+                    if (c == dr->n) continue;
+                    st(&settings_pending[t][q], c == settings_row_index(dr) ? 0 : c + 1);
+                }
+        return;
+    }
     int i = settings_shown_index(tab, row), j = i < 0 ? 0 : i + d;
     // A hand-edited percentage or frame limit between two ticks steps to the nearest tick in the requested direction.
     if (i < 0 && (r->choices == volume_choices || r->choices == dead_choices || r->choices == sharpness_choices ||
                   r->choices == scene_choices || r->choices == gain_choices || r->choices == fps_choices ||
                   r->choices == saturation_choices || r->choices == color_choices)) {
-        int value = cfg_int(r->key);
+        int value = r->choices == scene_choices ? cfg_scene_scale_parse(cfg_value(r->key)) : cfg_int(r->key);
         while (j < r->n && atoi(r->choices[j].value) < value) j++;
         if (d < 0 && j > 0) j--;
         if (j == r->n) j--;
@@ -256,7 +325,7 @@ void settings_step(int tab, int row, int d, int wrap) {
 void settings_reset_tab(int tab) {
     for (int k = 0; k < settings_tabs[tab].n; k++) {
         const Row *r = &settings_tabs[tab].rows[k];
-        if (!r->choices || cfg_from_env(r->key)) continue;
+        if (!r->choices || r->choices == preset_choices || cfg_from_env(r->key)) continue;
         const char *v = cfg_default(r->key);
         if (r->choices == window_mode_choices)
             v = !strcmp(cfg_default("CRAFTED_FULLSCREEN"), "1") ? "borderless" : "windowed";

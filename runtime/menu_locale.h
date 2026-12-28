@@ -23,6 +23,7 @@ static inline const char *menu_label(const char *name) {
         {"Run in background", "Jugar en segundo plano"}, {"Gamepad in background", "Mando en segundo plano"},
         {"FPS overlay", "Mostrar FPS"}, {"Window mode", "Modo de ventana"}, {"Game aspect", "Formato del juego"},
         {"Camera width", "Ancho de cámara"},
+        {"Graphics preset", "Preajuste gráfico"},
         {"Picture fit", "Ajuste de imagen"}, {"Window size", "Resolución"}, {"Frame limit", "Límite de FPS"},
         {"VSync", "Sincronización vertical"}, {"Dynamic resolution", "Resolución dinámica"},
         {"Upscaler", "Reescalado"}, {"FSR sharpness", "Nitidez FSR"},
@@ -57,6 +58,7 @@ static inline const char *menu_label(const char *name) {
         {"Windowed", "Ventana"}, {"Borderless", "Sin bordes"}, {"Fullscreen", "Pantalla completa"},
         {"Fit", "Ajustar"}, {"Stretch", "Estirar"}, {"Fast", "Rápida"}, {"Unlimited", "Sin límite"},
         {"Handheld", "Portátil"}, {"Docked", "Base"}, {"Low", "Baja"}, {"Normal", "Normal"}, {"Strong", "Fuerte"},
+        {"Balanced", "Equilibrado"}, {"High", "Alto"}, {"Ultra", "Ultra"}, {"Custom", "Personalizado"},
         {"Window", "Ventana"}, {"Game", "Juego"}, {"Change", "Cambiar"}, {"Restore", "Restablecer"},
         {"English (US)", "Inglés (EE. UU.)"}, {"English (UK)", "Inglés (Reino Unido)"}, {"Japanese", "Japonés"},
         {"French", "Francés"}, {"French (Canada)", "Francés (Canadá)"}, {"German", "Alemán"}, {"Spanish", "Español"},
@@ -180,8 +182,11 @@ static inline const char *menu_help(const char *key, const char *fallback) {
                      "se usa FSR 1."},
         {"FSR_SHARPNESS", "Ajusta la nitidez de FSR. Cero desactiva el filtro."},
         {"ANISO", "Mejora las texturas vistas en ángulo. Se aplica al reiniciar."},
-        {"SCENE_SCALE", "Ajusta la resolución 3D sin cambiar la interfaz. Es el límite superior de la resolución "
-                        "dinámica."},
+        {"PRESET", "Ajusta a la vez la escala 3D, el reescalado, el antialiasing, la profundidad de campo, las sombras, "
+                   "el resplandor y la resolución dinámica. Pasa a Personalizado si cambias uno de esos ajustes. Se "
+                   "aplica con Aplicar."},
+        {"SCENE_SCALE", "Ajusta la resolución 3D sin cambiar la interfaz, de 50% a 200%. Es el límite superior de la "
+                        "resolución dinámica."},
         {"BRIGHTNESS", "El brillo original es 100%."}, {"SATURATION", "Cero elimina el color. El original es 100%."},
         {"DOF", "No desactiva el desenfoque para una imagen más nítida y más rendimiento. Nativa mantiene la escala "
                 "de Switch. Completa escala el desenfoque con la resolución."},

@@ -176,7 +176,10 @@ Set via environment variables or `profile/settings.ini` (keys without the `CRAFT
 - `CRAFTED_WINDOW_MODE` (`windowed`, `borderless`, `fullscreen`)
 - `CRAFTED_FPS_LIMIT` (default `60`; presets up to `240`, `display`, `unlimited`)
 - `CRAFTED_UPSCALER` (`fsr`, `fsr3`, `dlss`, `game`) and `CRAFTED_FSR_SHARPNESS` (`0..100`, default `80`)
-- `CRAFTED_SCENE_SCALE` (`50..120`, default `100`) and `CRAFTED_DYNAMIC_RES` (`0` / `1`)
+- `CRAFTED_SCENE_SCALE` (`50..200`, default `100`) and `CRAFTED_DYNAMIC_RES` (`0` / `1`)
+- Graphics presets in F1 (`Graphics`) and the launcher (`Low`, `Balanced`, `High`, `Ultra`, `Custom`) stage
+  coherent combinations of `CRAFTED_SCENE_SCALE`, `CRAFTED_UPSCALER`, `CRAFTED_AA`, `CRAFTED_DOF`,
+  `CRAFTED_SHADOWS`, `CRAFTED_BLOOM` and `CRAFTED_DYNAMIC_RES` without overwriting manual settings on startup.
 - `CRAFTED_DOF` (`off` default / alias `0`, `native` / alias `half`, `full` / aliases `on`/`1`)
 - `CRAFTED_LANG` (`auto` or any of the 14 NACP `0x7bff` language codes)
 

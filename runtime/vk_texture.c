@@ -240,6 +240,8 @@ static void log_limited(volatile int32_t *n, const char *fmt, ...) {
     rt_log("vk: %s", buf);
 }
 
+static void oom_release(void);
+
 static void barrier(VkCommandBuffer cb, VkPipelineStageFlags2 src, VkAccessFlags2 sa, VkPipelineStageFlags2 dst,
                     VkAccessFlags2 da) {
     VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = src, .srcAccessMask = sa,
@@ -491,6 +493,8 @@ static int shadow_scale(void) {
 static float rs_out = 1, rs_scene = 1;   // tex_lock
 static int rs_dof_scale = 0;             // tex_lock: 1 = scale intermediate DoF targets (CRAFTED_DOF=full), 0 = 1.0x
 static uint32_t rs_gen = 1;              // bumped when a scale or the demoted kinds change
+static double rs_cap = 1;                // tex_lock: largest total scale the device's image limit allows for the game's base shape
+static int rs_cap_set;                   // tex_lock: rs_cap has been computed
 static volatile int32_t rs_scaled;       // an image was ever made at a scale other than 1 (vk_texture_scaled_any)
 #define RS_BLACK_MAX 64
 static struct { uint32_t w, h, format, flags; } rs_black[RS_BLACK_MAX];   // demoted kinds
@@ -520,6 +524,37 @@ static int is_dof_target(const nvn_texdesc *d, double g) {
     return 0;
 }
 
+// The largest width a screen-sized target can have in the game's own texels at the current aspect: 1584 wide (1920
+// of the game's resolution units) at 16:9, widened with CRAFTED_GAME_ASPECT by rt_game_width (gfx_res.c): 2560 at
+// 21:9, 3840 at 32:9. The height limit is the console's 1080 (the DoF bokeh targets are 932 tall). Clamping every
+// render target to the same total scale keeps a pass's attachments on one scale, unlike per-target halving.
+static double render_scale_cap(VkCtx *c, uint32_t *mw, uint32_t *mh, uint32_t *bw, uint32_t *bh) {
+    const VkPhysicalDeviceLimits *l = &c->props.limits;
+    uint32_t w = l->maxImageDimension2D, h = w;
+    if (l->maxViewportDimensions[0] && l->maxViewportDimensions[0] < w) w = l->maxViewportDimensions[0];
+    if (l->maxViewportDimensions[1] && l->maxViewportDimensions[1] < h) h = l->maxViewportDimensions[1];
+    double g = gfx_game_shape();
+    if (!(g > 1.0 && g < 8.0)) g = 16.0 / 9.0;
+    double nw = 1920.0 * g / (16.0 / 9.0);
+    uint32_t base_w = (uint32_t)ceil(nw / 8.0) * 8;
+    if (base_w < 1920) base_w = 1920;
+    uint32_t base_h = 1080;
+    double cap = (double)w / (double)base_w;
+    if ((double)h / (double)base_h < cap) cap = (double)h / (double)base_h;
+    if (!(cap > 0)) cap = 1;
+    if (mw) *mw = w;
+    if (mh) *mh = h;
+    if (bw) *bw = base_w;
+    if (bh) *bh = base_h;
+    return cap;
+}
+
+static double fit_scale_to_limits(uint32_t w, uint32_t h, double s, uint32_t mw, uint32_t mh) {
+    if (!(s > 0) || !isfinite(s)) return 1.0;
+    for (int i = 0; i < 32 && s > 1.0 && (w * s > mw || h * s > mh); i++) s *= 0.5;
+    return s > 0 ? s : 1.0;
+}
+
 // The render scale of a texture: 0 when it is not a screen-sized render target.
 static float render_scale_of(const nvn_texdesc *d, const TexVkFormat *f, int mirrored) {
     if (mirrored || d->target != NVN_TEXTURE_TARGET_2D) return 0;
@@ -538,15 +573,35 @@ static float render_scale_of(const nvn_texdesc *d, const TexVkFormat *f, int mir
     }
     if (!f->depth && !f->stencil && !(features_of(f->vk) & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) return 0;
     if (rs_kind_black(d) || (dof_target && !rs_dof_scale)) return 1;
-    float s = d->flags & NVN_TEXTURE_FLAGS_DISPLAY ? rs_out : rs_out * rs_scene;
-    uint32_t most = vk_ctx()->props.limits.maxImageDimension2D;
-    while (s > 1 && (d->width * s > most || d->height * s > most)) s *= 0.5f;
-    return s;
+    VkCtx *c = vk_ctx();
+    uint32_t mw, mh, bw, bh;
+    double cap = render_scale_cap(c, &mw, &mh, &bw, &bh);
+    if (!rs_cap_set || cap != rs_cap) {
+        if (rs_cap_set)
+            rt_log("vk: render scale limit is now x%.3f (was x%.3f): device image limit %ux%u for %ux%u base targets",
+                   cap, rs_cap, mw, mh, bw, bh);
+        rs_cap = cap, rs_cap_set = 1;
+        rs_gen++;
+    }
+    double asked = d->flags & NVN_TEXTURE_FLAGS_DISPLAY ? (double)rs_out : (double)rs_out * (double)rs_scene;
+    if (!(asked > 0) || !isfinite(asked)) asked = 1.0;
+    double s = asked > cap ? cap : asked;
+    s = fit_scale_to_limits(d->width, d->height, s, mw, mh);
+    if (s < asked - 1e-6) {
+        static volatile int32_t n_clamped;
+        if (plat_inc32(&n_clamped) <= 16)
+            rt_log("vk: render scale clamped to x%.3f from x%.3f for a %ux%u format %#x target (device limit %ux%u, "
+                   "base %ux%u)", s, asked, d->width, d->height, d->format, mw, mh, bw, bh);
+    }
+    return (float)s;
 }
 
 static uint32_t scaled_extent(uint32_t v, float s) {
+    if (!(s > 0) || !isfinite(s)) return v ? v : 1;
     double x = floor(v * (double)s + 0.5);
-    return x < 1 ? 1 : (uint32_t)x;
+    if (!(x >= 1.0)) return 1;
+    if (x > 4294967295.0) return 0xFFFFFFFFu;
+    return (uint32_t)x;
 }
 
 static int shadow_scale_of(const nvn_texdesc *d, const TexVkFormat *f, uint32_t samples, int mirrored) {
@@ -590,6 +645,18 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init, float fo
     float rs = scale == 1 ? render_scale_of(d, &f, tex_mirrored(t)) : 0;
     if (force > 0) scale = force;
     else if (rs > 0) scale = rs;
+    {
+        uint32_t mw, mh;
+        render_scale_cap(c, &mw, &mh, NULL, NULL);
+        float fit = (float)fit_scale_to_limits(w, h, scale, mw, mh);
+        if (fit != scale && fit > 0) {
+            static volatile int32_t n_fit;
+            if (plat_inc32(&n_fit) <= 16)
+                rt_log("vk: image %ux%u format %#x made at scale %g instead of %g (device image limit %ux%u)", w, h,
+                       d->format, fit, scale, mw, mh);
+            scale = fit;
+        }
+    }
     if (scale != 1) w = scaled_extent(w, scale), h = scaled_extent(h, scale);
     uint32_t levels = umax(d->levels, 1), most = 1;
     for (uint32_t s = umax(umax(w, h), depth); s > 1; s >>= 1) most++;
@@ -677,6 +744,8 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init, float fo
         if (r == VK_ERROR_OUT_OF_HOST_MEMORY || r == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
             static volatile int32_t n_retried;
             vk_oom_release();
+            oom_release();     // released textures go at once (texture lock held), then collect what is finished
+            vk_mem_collect();
             VkResult again = vk_texture_image(&ci, &img, &e->alloc);
             log_limited(&n_retried, "image creation failed (%d), tried again after a memory release: %s (%ux%ux%u fmt %#x)",
                         (int)r, again == VK_SUCCESS ? "created" : "failed again", w, h, depth, d->format);
@@ -890,7 +959,7 @@ static void sweep_released(void) {
 #define DEAD_RETRY_QUERIES 8   // budget queries to skip after a search that found nothing
 static int vram_pressure = -1;
 static uint64_t released_cap;
-static uint64_t n_pressure_drops, n_pressure_overwritten;
+static uint64_t n_pressure_drops, n_pressure_overwritten, n_pressure_image_only;
 
 static int tex_by_addr(const void *a, const void *b) {
     const Tex *x = *(Tex *const *)a, *y = *(Tex *const *)b;
@@ -992,6 +1061,22 @@ static uint64_t drop_clean(uint64_t need, uint64_t freed, int *dropped, int step
     return freed;
 }
 
+// Last resort under OOM: released entries with image-only content (not mirrored) that no slot asked for in
+// DEAD_QUIET_SUBMITS and that no later texture overwrote. Dropping one loses its image if the game asks for that
+// descriptor again without drawing it first, so this runs only after overwritten and clean entries are exhausted.
+static uint64_t drop_dead(uint64_t need, uint64_t freed, int *dropped, int step) {
+    int n = 0;
+    for (Tex *e = rel_head, *next; e && freed < need && n < step; e = next) {
+        next = e->rel_next;
+        if (!dead_candidate(e)) continue;
+        freed += own_bytes(e);
+        dropped_note(e);
+        destroy_tex(e);
+        (*dropped)++, n++, n_pressure_drops++, n_pressure_image_only++;
+    }
+    return freed;
+}
+
 static void sweep_pressure(void) {   // tex_lock held
     uint64_t used, budget;
     int exact, queried = 0;
@@ -1034,9 +1119,12 @@ static void oom_release(void) {
     uint64_t freed = drop_overwritten(UINT64_MAX, &dropped, OOM_STEP, 0u);
     int overwritten = dropped;
     freed = drop_clean(UINT64_MAX, freed, &dropped, OOM_STEP, 0u);
+    int clean = dropped - overwritten;
+    freed = drop_dead(UINT64_MAX, freed, &dropped, OOM_STEP);
     static volatile int32_t n_logged;
-    log_limited(&n_logged, "out of memory: %d released textures dropped (%d overwritten, %d clean), %.0f MiB, %d kept",
-                dropped, overwritten, dropped - overwritten, freed / 1048576.0, nreleased);
+    log_limited(&n_logged, "out of memory: %d released textures dropped (%d overwritten, %d clean, %d image-only), "
+                "%.0f MiB, %d kept", dropped, overwritten, clean, dropped - overwritten - clean, freed / 1048576.0,
+                nreleased);
 }
 
 // ---------------------------------------------------------------- uploads
@@ -2340,10 +2428,11 @@ void vk_texture_new_submit(void) {
                (unsigned long long)untr);
         n_checks = 0;
         rt_log("perf: frame %llu: released textures kept %d (%.0f MiB), dropped under VRAM pressure or the cap %llu "
-               "(%llu overwritten), GPU-written ones taken back with rewritten storage %llu", (unsigned long long)f * 60,
-               nreleased, rel_bytes_total / 1048576.0, (unsigned long long)n_pressure_drops,
-               (unsigned long long)n_pressure_overwritten, (unsigned long long)n_cpu_takeback);
-        n_pressure_drops = n_pressure_overwritten = n_cpu_takeback = 0;
+               "(%llu overwritten, %llu image-only at OOM), GPU-written ones taken back with rewritten storage %llu",
+               (unsigned long long)f * 60, nreleased, rel_bytes_total / 1048576.0, (unsigned long long)n_pressure_drops,
+               (unsigned long long)n_pressure_overwritten, (unsigned long long)n_pressure_image_only,
+               (unsigned long long)n_cpu_takeback);
+        n_pressure_drops = n_pressure_overwritten = n_pressure_image_only = n_cpu_takeback = 0;
     }
     unlock();
 }
@@ -3249,8 +3338,8 @@ void vk_texture_shutdown(void) {
 
 // ---- render scale API (vk.h)
 void vk_texture_set_render_scale(float out, float scene) {
-    if (!(out > 0)) out = 1;
-    if (!(scene > 0)) scene = 1;
+    if (!(out > 0) || !isfinite(out)) out = 1;
+    if (!(scene > 0) || !isfinite(scene)) scene = 1;
     lock();
     if (out != rs_out || scene != rs_scene) {
         rt_log("vk: render scale: game resolution x%g, 3D x%g", out, scene);
