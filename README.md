@@ -5,7 +5,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Windows%20x64-0078D4" alt="Platform: Windows x64">
   <img src="https://img.shields.io/badge/renderer-Vulkan%201.3%2B-AC162C" alt="Backend: Vulkan 1.3+">
-  <img src="https://img.shields.io/badge/release-v0.3.0-E69F00" alt="Release: v0.3.0">
+  <img src="https://img.shields.io/badge/release-v0.3.1-E69F00" alt="Release: v0.3.1">
   <img src="https://img.shields.io/badge/license-MIT-3DA639" alt="License: MIT">
   <a href="https://github.com/sponsors/kirianL"><img src="https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-EA4AAA" alt="Sponsor CraftedRecomp on GitHub Sponsors"></a>
 </p>
@@ -38,9 +38,9 @@ Screenshots captured from the standalone SDL3 launcher (`CraftedRecomp.exe`) wit
 - Vulkan 1.3 renderer with AMD FSR 1, AMD FSR 3.1, and optional NVIDIA DLSS.
 - Anti-aliasing choices: `FXAA` (default), `SMAA 1x` (upstream MIT from `iryoku/smaa`, running after tonemapping and before upscaling and UI), and `Off`.
 - Render scale (`CRAFTED_SCENE_SCALE`) from `50%` up to `200%` with uniform `maxImageDimension2D` clamping and validated `1440p` and `2160p` outputs.
-- Live render toggles for `Shadows`, `Bloom`, `Depth of field` (`Off`, `Native`, `Full`), `Dynamic resolution` (`Off` by default), plus live `Anisotropic filtering` up to `16x`, `Sharpening`, and `Vignette` (currently on `main` for `v0.3.1`).
+- Live render toggles for `Shadows`, `Bloom`, `Depth of field` (`Off`, `Native`, `Full`), `Dynamic resolution` (`Off` by default), plus live `Anisotropic filtering` up to `16x` (`Game` default), `Sharpening`, and `Vignette`.
 - GPU tier presets (`Low`, `Balanced`, `High`, `Ultra`, `Custom`) in F1 Graphics and the launcher that never overwrite manual `settings.ini` values on startup.
-- Automatic Low VRAM protection (`< 4 GB` GPUs, currently on `main` for `v0.3.1`): detects `< 3840 MiB` device-local heaps without affecting 4 GB GPUs, applies a safe Low VRAM profile when no manual graphics settings exist, scales down preventively with hysteresis near the VRAM budget, and shows a friendly localized dialog with structured diagnostics on `VK_ERROR_DEVICE_LOST`.
+- Automatic Low VRAM protection (`< 4 GB` GPUs): detects `< 3840 MiB` device-local heaps without affecting 4 GB GPUs, applies a safe Low VRAM profile when no manual graphics settings exist, scales down preventively with hysteresis near the VRAM budget, and shows a friendly localized dialog with structured diagnostics on `VK_ERROR_DEVICE_LOST`.
 
 ### Controls and Localization
 - Clean-room procedural controller button glyphs with automatic SDL detection (`Xbox`, `DualSense`, `Switch`, `Steam Deck`, `Generic`) and manual override via `CRAFTED_GLYPHS`. Native `Switch` mode adds zero GPU overhead.
@@ -48,21 +48,20 @@ Screenshots captured from the standalone SDL3 launcher (`CraftedRecomp.exe`) wit
 
 ### Installer and Diagnostics
 - Standalone Windows launcher (`CraftedRecomp.exe`) with direct GitHub Releases toolchain downloads, SHA-256 verification, automatic retry, Safe Display (`60 FPS`) recovery, and automatic shader-cache cleanup when the translator version changes.
-- In-game **Report a problem** action in `F1 -> General` (currently on `main` for `v0.3.1`) that packages a privacy-safe diagnostic `.zip` ready to attach to a GitHub issue.
+- In-game **Report a problem** action in `F1 -> General` that packages a privacy-safe diagnostic `.zip` ready to attach to a GitHub issue.
 
 ## Quick Start and Upgrading
 
-### Fresh Install (Published `v0.3.0`)
-1. Download `CraftedRecomp-0.3.0-windows-x64.zip` from [GitHub Releases](https://github.com/kirianL/CraftedRecomp/releases/latest) and extract it to a short path such as `C:\CraftedRecomp`.
+### Fresh Install (Published `v0.3.1`)
+1. Download `CraftedRecomp-0.3.1-windows-x64.zip` from [GitHub Releases](https://github.com/kirianL/CraftedRecomp/releases/latest) and extract it to a short path such as `C:\CraftedRecomp`.
 2. Run `CraftedRecomp.exe`.
 3. Open **Game files**, select your base NSP/XCI, **Update 1.0.1** NSP (optional if merged), and `prod.keys`.
 4. Click **Install**. The launcher downloads the pinned toolchain archive directly from GitHub Releases, verifies its SHA-256, extracts your dump, lifts ARM64 code to C, and builds `game/yoshi_game.exe`.
 5. Click **Play**.
 
-### Upgrading from `0.2.x`
+### Upgrading from `0.2.x` or `0.3.0`
 - Open your existing `CraftedRecomp.exe`: it checks GitHub Releases quietly on startup and offers **Update Available** / **Install Update** in place.
 - Existing installs keep their saves, extracted game files, `settings.ini`, toolchain, and shader caches.
-- Note: Automatic Low VRAM protection (`< 4 GB`) and the in-game **Report a problem** bundler are currently on `main` and will ship in the upcoming `v0.3.1` release.
 
 See [`installer/README.md`](installer/README.md) for launcher details.
 
