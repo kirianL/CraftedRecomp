@@ -385,6 +385,15 @@ typedef enum {
     UI_HELP_REPORT_PROBLEM,
     UI_NOTICE_REPORT_OK,
     UI_NOTICE_REPORT_FAIL,
+    UI_STEP_PRECOMPILE,
+    UI_STEP_PREWARM,
+    UI_PRECOMPILE_PROGRESS,
+    UI_PRECOMPILE_SCAN,
+    UI_PRECOMPILE_SKIP,
+    UI_NOTICE_PRECOMPILE_SKIPPED,
+    UI_NOTICE_PRECOMPILE_DONE,
+    UI_NOTICE_INSTALLED_SKIPPED,
+    UI_UPDATED_SKIPPED,
     UI_KEY_COUNT
 } UiKey;
 
@@ -759,6 +768,15 @@ static inline const char *ui_key_name(UiKey k) {
         "schema.help.report_problem",   // UI_HELP_REPORT_PROBLEM
         "ui.notice.report_ok",   // UI_NOTICE_REPORT_OK
         "ui.notice.report_fail",   // UI_NOTICE_REPORT_FAIL
+        "ui.task.step_precompile",   // UI_STEP_PRECOMPILE
+        "ui.task.step_prewarm",   // UI_STEP_PREWARM
+        "ui.task.precompile_progress",   // UI_PRECOMPILE_PROGRESS
+        "ui.task.precompile_scan",   // UI_PRECOMPILE_SCAN
+        "ui.task.precompile_skip",   // UI_PRECOMPILE_SKIP
+        "ui.task.notice_precompile_skipped",   // UI_NOTICE_PRECOMPILE_SKIPPED
+        "ui.task.notice_precompile_done",   // UI_NOTICE_PRECOMPILE_DONE
+        "ui.task.notice_installed_skipped",   // UI_NOTICE_INSTALLED_SKIPPED
+        "ui.task.updated_skipped",   // UI_UPDATED_SKIPPED
     };
     return (unsigned)k < UI_KEY_COUNT ? keys[k] : "";
 }
@@ -1129,6 +1147,15 @@ static inline const char *ui_en_text(UiKey k) {
         "Creates a diagnostic zip in profile/reports/ with system details, settings and logs. Game files, keys and saves are not included.",
         "Diagnostic report saved: %s",
         "Could not create the diagnostic report. Check the profile folder.",
+        "Precompiling shaders",
+        "Preparing pipelines",
+        "Precompiling shaders %d/%d, ETA %ds",
+        "Scanning shaders %d/%d",
+        "Skip precompilation",
+        "Shader precompilation skipped. The game will translate shaders on demand.",
+        "Shader cache ready.",
+        "Installed and ready to play. Shader precompilation was skipped; the game translates shaders as needed.",
+        ", shader precompilation skipped",
     };
     return (unsigned)k < UI_KEY_COUNT ? en[k] : NULL;
 }
@@ -1499,6 +1526,15 @@ static inline const char *ui_es_text(UiKey k) {
         "Crea un zip de diagnóstico en profile/reports/ con datos del sistema, ajustes y registros. No incluye archivos del juego, claves ni partidas.",
         "Informe de diagnóstico guardado: %s",
         "No se pudo crear el informe de diagnóstico. Revisa la carpeta del perfil.",
+        "Precompilación de shaders",
+        "Preparación de pipelines",
+        "Precompilando shaders %d/%d, ETA %ds",
+        "Analizando shaders %d/%d",
+        "Omitir precompilación",
+        "Precompilación de shaders omitida. El juego traducirá los shaders bajo demanda.",
+        "Caché de shaders lista.",
+        "Instalado y listo para jugar. Se omitió la precompilación de shaders; el juego los traduce cuando hace falta.",
+        ", precompilación de shaders omitida",
     };
     return (unsigned)k < UI_KEY_COUNT ? es[k] : NULL;
 }

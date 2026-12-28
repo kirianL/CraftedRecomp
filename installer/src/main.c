@@ -10,7 +10,7 @@
 //   --shot FILE.bmp [--shot-after MS]              save the window once to a BMP (for docs and checks)
 //   --page home|files|settings [--tab N]           open that page (and Settings tab, 0 Display .. 5 Launcher) at start
 //   --settings                                     the same as --page settings --tab 5 (the Launcher tab)
-//   --preview-install [STEP]                       show made-up install progress from STEP (1-8); nothing runs
+//   --preview-install [STEP]                       show made-up install progress from STEP (1-10); nothing runs
 //   --after PID                                    wait up to 15 s for that process to end first (relaunch)
 #include "launcher.h"
 #include "locale.h"
@@ -21,6 +21,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+// tasks.c: the optional shader precompilation step, which the window can skip while it runs.
+int tasks_precompile_active(void);
+void tasks_skip_precompile(void);
 
 #define W 1280
 #define H 720
@@ -477,6 +481,10 @@ static float status_block(SDL_FRect r, const Status *st, int measure_only, int s
     text_draw(r.x, text_base(y + 12, 14), 14, C_LEAF, head);
     char fit[256];
     text_draw(r.x, text_base(y + 38, 22), 22, C_TEXT, text_fit(22, st->step, r.w - 80, 0, fit, sizeof fit));
+    if (tasks_precompile_active()) {
+        SDL_FRect sk = {r.x + r.w - 210, y - 4, 210, 30};
+        if (button(sk, ui_text(UI_PRECOMPILE_SKIP), -1, BTN_GLASS, 1)) tasks_skip_precompile();
+    }
     if (st->frac >= 0) {
         char pc[16];
         snprintf(pc, sizeof pc, "%d%%", (int)(st->frac * 100 + 0.5f));
@@ -634,15 +642,21 @@ static void page_home(const Status *st, const Settings *se) {
         inner.y = c.y + pad;
         status_block(inner, st, 0, 0);
     } else if (busy && st->running != TASK_PLAY) {
-        const float x = 114, w = 440, h = 50;
+        int can_skip = tasks_precompile_active();
+        const float x = 114, w = can_skip ? 620 : 440, h = 50;
         SDL_FRect c = {x, 646, w, h};
         pill(c, 25);
         char fit[128];
-        text_draw(c.x + 20, text_base(c.y + 19, 13), 13, C_TEXT, text_fit(13, st->step, w - 96, 0, fit, sizeof fit));
+        text_draw(c.x + 20, text_base(c.y + 19, 13), 13, C_TEXT,
+                  text_fit(13, st->step, w - 96 - (can_skip ? 190 : 0), 0, fit, sizeof fit));
         if (st->frac >= 0) {
             char pc[16];
             snprintf(pc, sizeof pc, "%d%%", (int)(st->frac * 100 + 0.5f));
-            text_right(c.x + w - 20, c.y + 19, 12, C_GOLD, pc);
+            text_right(c.x + w - (can_skip ? 208 : 20), c.y + 19, 12, C_GOLD, pc);
+        }
+        if (can_skip) {
+            SDL_FRect sk = {c.x + w - 196, c.y + 9, 180, 32};
+            if (button(sk, ui_text(UI_PRECOMPILE_SKIP), -1, BTN_GLASS, 1)) tasks_skip_precompile();
         }
         SDL_FRect bar = {c.x + 20, c.y + 34, w - 40, 5};
         draw_rrect(bar, 2.5f, (SDL_Color){255, 255, 255, 36});
@@ -936,6 +950,10 @@ static void page_settings(const Status *st) {
 
     // Restore defaults, Discard, Apply.
     float by = c.y + c.h - 64;
+    if (tasks_precompile_active()) {
+        SDL_FRect sk = {x + 430, by, 210, 44};
+        if (button(sk, ui_text(UI_PRECOMPILE_SKIP), -1, BTN_GLASS, 1)) tasks_skip_precompile();
+    }
     if (g_tab != TAB_LAUNCHER) {
         if (button((SDL_FRect){x, by, 210, 44}, ui_text(UI_RESTORE_DEFAULTS), ICON_REFRESH, BTN_GHOST, !locked)) {
             prefs_reset_tab(g_tab);
@@ -1085,7 +1103,7 @@ static void handle_nav(void) {
 static int g_preview;   // 0, or the step the preview starts at
 static Uint64 g_preview_t0;
 static void preview_install(Status *st) {
-    enum { PLAIN, FILES, CHUNKS, NINJA };
+    enum { PLAIN, FILES, CHUNKS, NINJA, PRECOMPILE };
     static const struct { UiKey step; float secs; int kind; const char *lines[4]; } steps[] = {
         {UI_STEP_CHECK_SPACE, 3, PLAIN, {"free disk 212.4 GB (need 60), memory 21.3 of 31.9 GB free"}},
         {UI_STEP_TOOLCHAIN, 3, PLAIN, {"toolchain 3f9a1c2e7b4d8a10 is there", "work/src synced from versions/" CRAFTED_VERSION ": 0 files changed"}},
@@ -1095,6 +1113,8 @@ static void preview_install(Status *st) {
         {UI_STEP_COMPILE, 14, NINJA, {0}},
         {UI_STEP_TRANSLATOR, 2, PLAIN, {"translator from versions/" CRAFTED_VERSION "/xlate"}},
         {UI_STEP_INSTALLING, 3, PLAIN, {"copying the game into game/", "committed version " CRAFTED_VERSION}},
+        {UI_STEP_PRECOMPILE, 5, PRECOMPILE, {0}},
+        {UI_STEP_PREWARM, 3, PLAIN, {"pipeline keys loaded", "pipelines prewarmed"}},
     };
     enum { N = (int)(sizeof steps / sizeof *steps) };
     float total = 0;
@@ -1107,7 +1127,10 @@ static void preview_install(Status *st) {
     float u = t / steps[i].secs;
     st->running = TASK_INSTALL, st->failed = 0, st->notice[0] = 0;
     st->step_i = i + 1, st->step_n = N;
-    str_copy(st->step, sizeof st->step, ui_text(steps[i].step));
+    if (steps[i].kind == PRECOMPILE) {
+        int done = (int)(u * 23497), eta = (int)((1 - u) * 136);
+        snprintf(st->step, sizeof st->step, ui_text(UI_PRECOMPILE_PROGRESS), done, 23497, eta);
+    } else str_copy(st->step, sizeof st->step, ui_text(steps[i].step));
     st->frac = steps[i].kind == PLAIN ? -1 : u;
     st->line_head = 0, st->line_count = 0;
     // The log holds the steps before this one too, as a real install's does.
@@ -1124,6 +1147,8 @@ static void preview_install(Status *st) {
             if (f <= 0) continue;
             if (steps[j].kind == FILES) LINE(" %d files, %.2f GiB", (int)(f * 41230), f * 11.84f);
             else if (steps[j].kind == CHUNKS) LINE("emitted %d/%d chunks", (int)(f * 1536), 1536);
+            else if (steps[j].kind == PRECOMPILE)
+                LINE("PRECOMPILE %d/%d %d%% ETA %ds", (int)(f * 23497), 23497, (int)(f * 100), (int)((1 - f) * 136));
             else LINE("[%d/%d] CC generated/chunk_%04d.c", (int)(f * 1612), 1612, (int)(f * 1536));
         }
     }

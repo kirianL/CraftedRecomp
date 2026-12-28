@@ -8,6 +8,7 @@
 //     --frames N        run the game until its Nth present
 //     --null-gfx        no GPU: the null graphics back end, presents are logged
 //     --shot PATH       with --frames N: the Nth present's picture as a PNG
+//     --prewarm-pipelines  headless: build the pipelines pipeline-keys.bin lists into pipeline-cache.bin, then exit
 //     (no mode)         run the game
 //
 // Also here: the runtime services the generated code calls besides rt_dispatch and rt_svc (rt_brk, rt_udf,
@@ -23,11 +24,13 @@
 #include "cfg.h"
 #include "fs.h"
 #include "game_profile.h"
+#include "gfx_shader.h"
 #include "host.h"
 #include "input.h"
 #include "layout.h"
 #include "platform/platform.h"
 #include "sha256.h"
+#include "vk.h"
 
 #define MAX_MODULES 16
 
@@ -641,9 +644,64 @@ static int selftest(void) {
     return failures ? 1 : 0;
 }
 
+// --prewarm-pipelines: no guest, no window. The shader cache and pipeline keys/cache live under
+// <profile>/shader-cache; an existing pipeline-keys.bin is built into pipeline-cache.bin on this device and saved.
+// Without pipeline-keys.bin it is a clean no-op.
+static int prewarm_pipelines(void) {
+    char cache[1024], keys[1088], pcache[1088], keys_alt[1088], top_keys[1088];
+    const char *prof = cfg.profile && *cfg.profile ? cfg.profile : "build/profile";
+    snprintf(cache, sizeof cache, "%s/shader-cache", prof);
+    snprintf(keys, sizeof keys, "%s/pipeline-keys.bin", cache);
+    snprintf(pcache, sizeof pcache, "%s/pipeline-cache.bin", cache);
+    snprintf(top_keys, sizeof top_keys, "%s/pipeline-keys.bin", prof);
+    int shader_explicit = cfg_explicit("CRAFTED_SHADER_CACHE");
+    int pipe_explicit = cfg_explicit("CRAFTED_PIPELINE_CACHE");
+    if (!shader_explicit) cfg_override_set("CRAFTED_SHADER_CACHE", cache);
+    const char *kp = keys;
+    if (pipe_explicit) {
+        const char *pc = cfg_get("CRAFTED_PIPELINE_CACHE");
+        if (pc && *pc && strlen(pc) < sizeof keys_alt - 24) {
+            strcpy(keys_alt, pc);
+            char *slash = plat_last_sep(keys_alt);
+            if (slash) {
+                slash[1] = 0;
+                strcat(keys_alt, "pipeline-keys.bin");
+                kp = keys_alt;
+            }
+        }
+    } else if (!plat_file_exists(keys) && plat_file_exists(top_keys)) {
+        kp = top_keys;
+        snprintf(pcache, sizeof pcache, "%s/pipeline-cache.bin", prof);
+        cfg_override_set("CRAFTED_PIPELINE_CACHE", pcache);
+    } else {
+        cfg_override_set("CRAFTED_PIPELINE_CACHE", pcache);
+    }
+    rt_log("prewarm: profile %s, shader cache %s", prof, cache);
+    if (!plat_file_exists(kp)) {
+        rt_log("vk_pipeline: prewarm: no recorded pipeline keys yet (%s); nothing to do", kp);
+        return 0;
+    }
+    vk_pipeline_async_enable();
+    if (!vk_init()) {
+        rt_log("prewarm: no usable Vulkan device (see the vk: lines above)");
+        return 0;
+    }
+    vk_pipeline_prewarm();
+    vk_pipeline_shutdown();
+    vk_mem_shutdown();
+    vk_shutdown();
+    uint64_t hits = 0, mism = 0, xlated = 0, entries = 0;
+    gfx_shader_prebuilt_stats(&hits, &mism, &xlated, &entries);
+    rt_log("prewarm: done: prebuilt pack entries %llu, prebuilt hits %llu, .use mismatches %llu, on-demand translations "
+           "%llu", (unsigned long long)entries, (unsigned long long)hits, (unsigned long long)mism,
+           (unsigned long long)xlated);
+    return 0;
+}
+
 static int usage(const char *argv0) {
     fprintf(stderr, "usage: %s [--exefs DIR] [--romfs DIR] [--profile DIR] "
-                    "[--null-gfx] [--shot PATH] [--input-script FILE] [--selftest | --probe-loader | --boot | --frames N]\n", argv0);
+                    "[--null-gfx] [--shot PATH] [--input-script FILE] "
+                    "[--selftest | --probe-loader | --boot | --frames N | --prewarm-pipelines]\n", argv0);
     return 2;
 }
 
@@ -704,6 +762,7 @@ int main(int argc, char **argv) {
     }
     if (!strcmp(mode, "--selftest")) return selftest();
     if (!strcmp(mode, "--probe-loader")) return probe_loader();
+    if (!strcmp(mode, "--prewarm-pipelines")) return prewarm_pipelines();
     if (!strcmp(mode, "--boot")) { cfg.boot = 1; rt_boot(); return 0; }
     if (!strcmp(mode, "--frames")) { rt_boot(); return 0; }
     return usage(argv[0]);

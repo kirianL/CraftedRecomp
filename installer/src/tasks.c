@@ -13,8 +13,17 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifndef _WIN32
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <tlhelp32.h>
+#else
+#include <dirent.h>
 #include <gnu/libc-version.h>
+#include <signal.h>
+#include <unistd.h>
 #endif
 
 Status g_status;
@@ -26,6 +35,177 @@ const char *g_game_args[32];
 
 static FILE *g_launcher_log, *g_task_log;   // opened shared, so they can be read while the launcher runs
 static SDL_Thread *g_thread;
+
+// Shader precompilation can be skipped from the window at any time. The worker polls g_precompile_skip in run_cmd
+// and ends the helper process tree; the checkpoint it already wrote stays for the next run's --resume.
+static SDL_AtomicInt g_precompile_running, g_precompile_skip;
+#ifdef _WIN32
+static DWORD g_child_pid;
+#else
+static pid_t g_child_pid;
+#endif
+
+int tasks_precompile_active(void) { return SDL_GetAtomicInt(&g_precompile_running) != 0; }
+
+void tasks_skip_precompile(void) {
+    if (SDL_GetAtomicInt(&g_precompile_running)) SDL_SetAtomicInt(&g_precompile_skip, 1);
+}
+
+#ifdef _WIN32
+// Finds the direct child started by plat_run_piped (the toolchain's python.exe).
+static DWORD find_piped_child(void) {
+    DWORD me = GetCurrentProcessId(), found = 0, fallback = 0;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return 0;
+    PROCESSENTRY32W e;
+    e.dwSize = sizeof e;
+    if (Process32FirstW(snap, &e)) {
+        do {
+            if (e.th32ParentProcessID != me || e.th32ProcessID == me) continue;
+            if (!_wcsicmp(e.szExeFile, L"python.exe") || !_wcsicmp(e.szExeFile, L"python3.exe")) {
+                found = e.th32ProcessID;
+                break;
+            }
+            if (!fallback) fallback = e.th32ProcessID;
+        } while (Process32NextW(snap, &e));
+    }
+    CloseHandle(snap);
+    return found ? found : fallback;
+}
+
+// Ends the helper and anything it started (the translator server), children first.
+static void kill_child_tree(void) {
+    DWORD root = g_child_pid;
+    g_child_pid = 0;
+    if (!root) return;
+    DWORD pids[256];
+    int n = 0;
+    pids[n++] = root;
+    for (int pass = 0; pass < 8; pass++) {
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap == INVALID_HANDLE_VALUE) break;
+        PROCESSENTRY32W e;
+        e.dwSize = sizeof e;
+        int added = 0;
+        if (Process32FirstW(snap, &e)) {
+            do {
+                if (e.th32ProcessID == 0 || e.th32ProcessID == GetCurrentProcessId()) continue;
+                int parent_in = 0, already = 0;
+                for (int i = 0; i < n; i++) {
+                    if (pids[i] == e.th32ParentProcessID) parent_in = 1;
+                    if (pids[i] == e.th32ProcessID) already = 1;
+                }
+                if (parent_in && !already && n < 256) {
+                    pids[n++] = e.th32ProcessID;
+                    added = 1;
+                }
+            } while (Process32NextW(snap, &e));
+        }
+        CloseHandle(snap);
+        if (!added) break;
+    }
+    for (int i = n - 1; i >= 0; i--) {
+        HANDLE h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pids[i]);
+        if (!h) continue;
+        TerminateProcess(h, 1);
+        WaitForSingleObject(h, 500);
+        CloseHandle(h);
+    }
+}
+#else
+// Finds the direct child started by plat_run_piped through /proc (the toolchain's python).
+static pid_t find_piped_child(void) {
+    pid_t me = getpid(), found = 0;
+    DIR *d = opendir("/proc");
+    if (!d) return 0;
+    struct dirent *de;
+    while ((de = readdir(d))) {
+        char *end;
+        long pid = strtol(de->d_name, &end, 10);
+        if (*de->d_name == 0 || *end != 0 || pid <= 0 || pid == (long)me) continue;
+        char path[64];
+        snprintf(path, sizeof path, "/proc/%ld/stat", pid);
+        FILE *f = fopen(path, "r");
+        if (!f) continue;
+        char buf[512];
+        size_t got = fread(buf, 1, sizeof buf - 1, f);
+        fclose(f);
+        buf[got] = 0;
+        char *rp = strrchr(buf, ')');
+        if (!rp) continue;
+        char state = 0;
+        long ppid = 0;
+        if (sscanf(rp + 2, "%c %ld", &state, &ppid) == 2 && ppid == (long)me) {
+            (void)state;
+            found = (pid_t)pid;
+            break;
+        }
+    }
+    closedir(d);
+    return found;
+}
+
+static void collect_tree(pid_t root, pid_t *out, int *count, int cap) {
+    if (!root || *count >= cap) return;
+    out[(*count)++] = root;
+    DIR *d = opendir("/proc");
+    if (!d) return;
+    struct {
+        pid_t pid, ppid;
+    } list[1024];
+    int nl = 0;
+    struct dirent *de;
+    while ((de = readdir(d)) && nl < 1024) {
+        char *end;
+        long pid = strtol(de->d_name, &end, 10);
+        if (*de->d_name == 0 || *end != 0 || pid <= 0) continue;
+        char path[64];
+        snprintf(path, sizeof path, "/proc/%ld/stat", pid);
+        FILE *f = fopen(path, "r");
+        if (!f) continue;
+        char buf[512];
+        size_t got = fread(buf, 1, sizeof buf - 1, f);
+        fclose(f);
+        buf[got] = 0;
+        char *rp = strrchr(buf, ')');
+        long ppid = 0;
+        char state = 0;
+        if (rp && sscanf(rp + 2, "%c %ld", &state, &ppid) == 2) {
+            (void)state;
+            list[nl].pid = (pid_t)pid;
+            list[nl].ppid = (pid_t)ppid;
+            nl++;
+        }
+    }
+    closedir(d);
+    for (int i = 0; i < nl; i++) {
+        if (list[i].ppid != root) continue;
+        int seen = 0;
+        for (int k = 0; k < *count; k++)
+            if (out[k] == list[i].pid) seen = 1;
+        if (!seen) collect_tree(list[i].pid, out, count, cap);
+    }
+}
+
+static void signal_child_tree(int sig) {
+    pid_t root = g_child_pid;
+    if (!root) return;
+    kill(-root, sig);   // plat_run_piped puts the child in its own process group
+    pid_t pids[128];
+    int n = 0;
+    collect_tree(root, pids, &n, 128);
+    for (int i = n - 1; i >= 0; i--) kill(pids[i], sig);
+}
+
+// Ends the helper and anything it started, first politely and then for good. The checkpoint already on disk stays.
+static void kill_child_tree(void) {
+    if (!g_child_pid) return;
+    signal_child_tree(SIGTERM);
+    SDL_Delay(150);
+    signal_child_tree(SIGKILL);
+    g_child_pid = 0;
+}
+#endif
 
 #define GIB (1024.0 * 1024.0 * 1024.0)
 
@@ -635,7 +815,7 @@ static int ensure_toolchain(const char *ver, char *tc, size_t cap) {
 
 // ---- running the tools
 
-typedef enum { PK_NONE, PK_EXTRACT, PK_GEN, PK_NINJA } Progress;
+typedef enum { PK_NONE, PK_EXTRACT, PK_GEN, PK_NINJA, PK_PRECOMPILE } Progress;
 
 typedef struct {
     char tail[40][400];
@@ -654,6 +834,26 @@ static void parse_progress(Progress pk, const char *line, double romfs_bytes) {
     } else if (pk == PK_NINJA) {
         int a, b;
         if (sscanf(line, "[%d/%d]", &a, &b) == 2 && b) set_frac((float)a / (float)b);
+    } else if (pk == PK_PRECOMPILE) {
+        int done, total;
+        double pct, eta;
+        if (sscanf(line, "PRECOMPILE %d/%d %lf%% ETA %lf", &done, &total, &pct, &eta) == 4 && total > 0) {
+            int secs = (int)(eta + 0.5);
+            if (secs < 0) secs = 0;
+            char msg[160];
+            snprintf(msg, sizeof msg, ui_text(UI_PRECOMPILE_PROGRESS), done, total, secs);
+            SDL_LockMutex(g_status.mu);
+            g_status.frac = pct < 0 ? 0 : pct > 100 ? 1 : (float)pct / 100.0f;
+            str_copy(g_status.step, sizeof g_status.step, msg);
+            SDL_UnlockMutex(g_status.mu);
+        } else if (sscanf(line, "SCAN %d/%d", &done, &total) == 2 && total > 0) {
+            char msg[160];
+            snprintf(msg, sizeof msg, ui_text(UI_PRECOMPILE_SCAN), done, total);
+            SDL_LockMutex(g_status.mu);
+            g_status.frac = (float)done / (float)total;
+            str_copy(g_status.step, sizeof g_status.step, msg);
+            SDL_UnlockMutex(g_status.mu);
+        }
     }
 }
 
@@ -757,10 +957,15 @@ static int run_cmd(const char *tc, const char *const *argv, const char *cwd, Pro
 #endif
     PlatProc *proc = plat_run_piped(argv, cwd ? cwd : P("work/src"), env, err, sizeof err);
     if (!proc) return fail(ui_text(UI_ERR_START_TOOL), argv[0], err);
+    if (pk == PK_PRECOMPILE) g_child_pid = find_piped_child();
     char chunk[4096], line[4096];
     size_t ln = 0;
     Uint64 polled = 0;
     for (;;) {
+        if (pk == PK_PRECOMPILE && SDL_GetAtomicInt(&g_precompile_skip)) {
+            kill_child_tree();
+            break;
+        }
         if (watch && SDL_GetTicks() - polled > 1000) {
             polled = SDL_GetTicks();
             uint64_t got = dir_size(watch);
@@ -791,6 +996,7 @@ static int run_cmd(const char *tc, const char *const *argv, const char *cwd, Pro
         tail_add(t, line);
     }
     *code = plat_proc_wait(proc);
+    g_child_pid = 0;
     return 0;
 }
 
@@ -822,7 +1028,89 @@ static int run_py(const char *tc, const char *what, const char *script, const ch
     return code ? explain(what, code, t) : 0;
 }
 
+// ---- shader precompilation at install time, and pipeline prewarm
 
+enum { PRECOMPILE_OK, PRECOMPILE_SKIPPED, PRECOMPILE_FAILED };
+
+static void clear_task_error(void) {
+    SDL_LockMutex(g_status.mu);
+    g_status.failed = 0;
+    g_status.error[0] = 0;
+    SDL_UnlockMutex(g_status.mu);
+}
+
+// Optional step after the game is installed: translate the game's shaders ahead of time into
+// profile/shader-cache/shader-prebuilt.pack, resuming from the checkpoint left by an earlier run. The game plays fine
+// without it (it translates shaders as they appear), so a skip, cancel or failure here never fails the install.
+static int precompile_shaders(const char *tc, const Game *g, const char *romfs) {
+    char python[PATH_CAP], xlate[PATH_CAP], pack[PATH_CAP];
+    path_join(python, sizeof python, tc, PY_REL);
+    str_copy(xlate, sizeof xlate, P("game/" XLATE_EXE));
+    str_copy(pack, sizeof pack, P("profile/shader-cache/shader-prebuilt.pack"));
+    mkdirs(P("profile/shader-cache"));
+    const char *argv[32];
+    int n = 0;
+    argv[n++] = python;
+    argv[n++] = "-E";
+    argv[n++] = "-s";
+    argv[n++] = "-u";
+    argv[n++] = "-X";
+    argv[n++] = "utf8";
+    argv[n++] = "tools/precompile_shaders.py";
+    argv[n++] = "--romfs";
+    argv[n++] = romfs;
+    argv[n++] = "--xlate";
+    argv[n++] = xlate;
+    argv[n++] = "--out";
+    argv[n++] = pack;
+    argv[n++] = "--resume";
+    argv[n] = NULL;
+    SDL_SetAtomicInt(&g_precompile_skip, 0);
+    SDL_SetAtomicInt(&g_precompile_running, 1);
+    g_child_pid = 0;
+    Tail t = {0};
+    long long code = 0;
+    int rc = run_cmd(tc, argv, NULL, PK_PRECOMPILE, g->romfs_bytes, &t, NULL, &code);
+    int skipped = SDL_GetAtomicInt(&g_precompile_skip) != 0;
+    SDL_SetAtomicInt(&g_precompile_running, 0);
+    SDL_SetAtomicInt(&g_precompile_skip, 0);
+    if (rc) {
+        clear_task_error();
+        ui_log("shader precompilation could not start; the game translates shaders as needed");
+        return PRECOMPILE_FAILED;
+    }
+    if (skipped) {
+        ui_log("%s", ui_text(UI_NOTICE_PRECOMPILE_SKIPPED));
+        return PRECOMPILE_SKIPPED;
+    }
+    if (code) {
+        ui_log("shader precompilation ended with code %lld; the game translates shaders as needed", code);
+        return PRECOMPILE_FAILED;
+    }
+    ui_log("%s", ui_text(UI_NOTICE_PRECOMPILE_DONE));
+    return PRECOMPILE_OK;
+}
+
+// Headless pipeline prewarm from profile/pipeline-keys.bin and the shader cache. Non-fatal: a non-zero exit or a
+// game build without the mode only leaves a line in the log.
+static void prewarm_pipelines(const char *exefs, const char *romfs) {
+    char exe[PATH_CAP], profile[PATH_CAP];
+    str_copy(exe, sizeof exe, P("game/" GAME_EXE));
+    str_copy(profile, sizeof profile, P("profile"));
+    if (!file_exists(exe)) {
+        ui_log("pipeline prewarm skipped: %s is not there", exe);
+        return;
+    }
+    const char *args[] = {"--prewarm-pipelines", "--exefs", exefs, "--romfs", romfs, "--profile", profile, NULL};
+    ui_log("$ %s --prewarm-pipelines --exefs %s --romfs %s --profile %s", exe, exefs, romfs, profile);
+    long long code = 0;
+    if (plat_spawn_detached(exe, args, P("game"), 1, &code)) {
+        ui_log("pipeline prewarm could not start; continuing");
+        return;
+    }
+    if (code) ui_log("pipeline prewarm exited with code %lld; continuing", code);
+    else ui_log("pipelines prewarmed");
+}
 
 // ---- install
 
@@ -945,7 +1233,8 @@ static const char *build_arch(void) {
 }
 
 // Builds the game from versions/<ver>/ into work/, then commits it into game/ (and, with stage, a new launcher).
-static int build_and_install(const char *ver, int first, int total, const char *launcher_stage, const char *prev) {
+static int build_and_install(const char *ver, int first, int total, const char *launcher_stage, const char *prev,
+                             int *precompile_out) {
     Game g;
     if (read_game(ver, &g)) return -1;
     int i = first;
@@ -1078,6 +1367,20 @@ static int build_and_install(const char *ver, int first, int total, const char *
     ui_log("committed version %s", ver);
     if (apply_journal() < 0) return -1;
     mkdirs(P("profile"));
+
+    // Optional shader precompilation, then the pipeline prewarm (only when there is something to prewarm from: a
+    // finished precompilation or an existing profile/pipeline-keys.bin).
+    step(i++, total, ui_text(UI_STEP_PRECOMPILE));
+    kill_point("step:precompile");
+    int pre = precompile_shaders(tc, &g, romfs);
+    if (precompile_out) *precompile_out = pre;
+
+    step(i++, total, ui_text(UI_STEP_PREWARM));
+    kill_point("step:prewarm");
+    if (pre == PRECOMPILE_OK || file_exists(P("profile/pipeline-keys.bin")))
+        prewarm_pipelines(exefs, romfs);
+    else
+        ui_log("pipeline prewarm skipped: no pipeline-keys.bin yet");
     return 0;
 }
 
@@ -1086,11 +1389,13 @@ static int do_install(void) {
     read_current(prev, sizeof prev, NULL, 0);
     if (!dir_exists(P("versions/%s", g_version)))
         return fail(ui_text(UI_ERR_NO_VERSIONS), g_version);
-    if (build_and_install(g_version, 1, 8, NULL, NULL)) return -1;
+    int pre = PRECOMPILE_FAILED;
+    if (build_and_install(g_version, 1, 10, NULL, NULL, &pre)) return -1;
     int dlss = ensure_dlss();
     SDL_LockMutex(g_status.mu);
     snprintf(g_status.notice, sizeof g_status.notice, "%s",
-             ui_text(dlss ? UI_NOTICE_INSTALLED_NO_DLSS : UI_NOTICE_INSTALLED));
+             ui_text(pre == PRECOMPILE_SKIPPED ? UI_NOTICE_INSTALLED_SKIPPED
+                     : dlss ? UI_NOTICE_INSTALLED_NO_DLSS : UI_NOTICE_INSTALLED));
     SDL_UnlockMutex(g_status.mu);
     return 0;
 }
@@ -1229,7 +1534,7 @@ static int install_launcher_only(const char *ver, const char *stage) {
 }
 
 static int do_update(void) {
-    const int total = 11;
+    const int total = 13;
     step(1, total, ui_text(UI_STEP_CHECK_UPDATES));
     kill_point("step:update-check");
     char ver[64];
@@ -1308,13 +1613,16 @@ static int do_update(void) {
     }
     char prev[64];
     str_copy(prev, sizeof prev, g_version);
-    if (build_and_install(ver, 4, total, stage, prev)) return -1;
+    int pre = PRECOMPILE_FAILED;
+    if (build_and_install(ver, 4, total, stage, prev, &pre)) return -1;
     remove_tree(stage);
     SDL_RemovePath(zip);
     int dlss = ensure_dlss();
     SDL_LockMutex(g_status.mu);
     snprintf(g_status.notice, sizeof g_status.notice, ui_text(UI_NOTICE_UPDATED), ver,
-             dlss ? ui_text(UI_UPDATED_NO_DLSS) : "");
+             pre == PRECOMPILE_SKIPPED ? ui_text(UI_UPDATED_SKIPPED)
+             : dlss                    ? ui_text(UI_UPDATED_NO_DLSS)
+                                       : "");
     g_status.restart = 1;
     g_status.update_available = 0;
     SDL_UnlockMutex(g_status.mu);

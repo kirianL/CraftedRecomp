@@ -806,6 +806,12 @@ int main(int argc, char **argv) {
     CHECK(!strcmp(ui_lookup(UI_LANG_ES, (UiKey)-1), "") && !strcmp(ui_lookup(UI_LANG_ES, (UiKey)UI_KEY_COUNT), ""));
     CHECK(!strcmp(ui_lookup(UI_LANG_EN, UI_SAFE_DISPLAY), "Safe display") &&
           !strcmp(ui_lookup(UI_LANG_ES, UI_SAFE_DISPLAY), "Pantalla segura"));
+    CHECK(strstr(ui_lookup(UI_LANG_EN, UI_PRECOMPILE_PROGRESS), "%d/%d") &&
+          strstr(ui_lookup(UI_LANG_EN, UI_PRECOMPILE_PROGRESS), "ETA %ds") &&
+          strstr(ui_lookup(UI_LANG_ES, UI_PRECOMPILE_PROGRESS), "%d/%d") &&
+          strstr(ui_lookup(UI_LANG_ES, UI_PRECOMPILE_SCAN), "%d/%d"));
+    CHECK(strcmp(ui_lookup(UI_LANG_EN, UI_PRECOMPILE_SKIP), ui_lookup(UI_LANG_ES, UI_PRECOMPILE_SKIP)) &&
+          strcmp(ui_lookup(UI_LANG_EN, UI_NOTICE_PRECOMPILE_SKIPPED), ui_lookup(UI_LANG_ES, UI_NOTICE_PRECOMPILE_SKIPPED)));
     CHECK(strstr(ui_lookup(UI_LANG_ES, UI_HELP_SCENE_SCALE), "resolución") != NULL &&
           strstr(ui_lookup(UI_LANG_ES, UI_HELP_SCENE_SCALE), "límite máximo") != NULL);
     // Device-lost error panel: runtime keys and launcher keys carry the same EN/ES text

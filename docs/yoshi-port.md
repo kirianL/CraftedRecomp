@@ -1897,3 +1897,50 @@ with runtime probes.
   `nvn_tex_test.py` OK, `diag_bundle_test.py` OK, `build_shaders.py --check` RC 0, `build_glyphs.py --check`
   OK (85 masks), Blood `0.0.22` `25/25 passed`, `CRAFTED_DESWIZZLE=check` 0 differ, `CRAFTED_BIND_INC=check`
   0 mismatches, `tools/check_content.py` RC 0, `git diff --check` RC 0.
+
+## Phase A results (2026-12-28, Install-time shader precompilation and `--prewarm-pipelines`)
+
+Objective: extract and pre-translate all unique Maxwell shader stages from `PJ033-Switch.pak` at install time
+into an indexed, per-entry zlib-compressed pack (`TKSPB001`) with strict `.use` mask equivalence in the runtime,
+plus a headless `--prewarm-pipelines` CLI mode and installer progress/ETA/skip/resume UX.
+
+### Clean-room `PJ033-Switch.pak` format and `TKSPB001` pack
+
+- `tools/precompile_shaders.py`: clean-room UE4 v4 `.pak` reader (footer SHA-1 check, stored and multi-block zlib
+  entries) scanning `.uexp` (2,669 material entries) and `GlobalShaderCache-GLSL_SWITCH.bin`. Discovered
+  **23,497 unique Maxwell stages** (18,221 FS, 5,029 VS, 232 CS, 15 GS).
+- Translates via persistent `CraftedRecomp_xlate.exe --serve` workers (`sbuf_align=16`, `reduced=true`, zero
+  152-byte `GfxShaderAnswers`), deriving 20-byte `TKUM` `.use` masks. Supports append-only `<out>.ckpt`
+  checkpoint/resume every 500 shaders and flushed `SCAN`/`PRECOMPILE` progress lines with ETA.
+- `TKSPB001` format: 88-byte header (`magic`, `version=1`, `count`, `flags`, `xlate_id[64]` ASCII hex) + sorted
+  64-byte index entries `(code_hash[32], stage, payload_flags, offset, comp_size, raw_size, spv_size, res_size)`
+  + per-entry zlib-compressed payloads (`[u32 answers_size][u32 use_size][answers][use][spv][res_json]`).
+- Full real precompilation on Ryzen 5 4600H (K=8): **23,497/23,497 stages** in **211.6 s (~3.5 min)**, **0
+  failures**, final pack **206,036,920 B (196.5 MiB)**, runtime index RAM **1.50 MiB**.
+
+### Runtime fast-path, `--prewarm-pipelines`, and installer integration
+
+- `runtime/gfx_shader.h` and `runtime/gfx_shader.c`: opens `<profile>/shader-cache/shader-prebuilt.pack`,
+  validates `xlate_id` and `flags`, binary-searches by `(code_hash, stage)`, decompresses on demand, and
+  enforces **100% exact `.use` masked `GfxShaderAnswers` equivalence** before returning a hit (falling back
+  transparently to on-demand translation on any `.use` mismatch).
+- `runtime/main.c`: added headless `--prewarm-pipelines` CLI mode (`RC=0` no-op when no `pipeline-keys.bin`).
+- `installer/src/tasks.c`, `installer/src/main.c`, `installer/src/locale.h`: optional post-install precompilation
+  step with live progress bar, ETA, **Skip / Omitir** button (terminates child cleanly, keeps `.ckpt` for resume,
+  leaves game playable), non-fatal `--prewarm-pipelines` call, and 9 new EN/ES keys (`373` total, `0/0/0/0`).
+
+### Gate A verification (GTX 1650 4 GB, 1080p 60 FIFO, FSR 1 80, Rail-Yard Run 2404 f, no `--shot`)
+
+| Run | Wall time | Prewarm shaders | 1% low | p99 ms | Max ms | Frames >25 / >50 / >100 ms | Errors |
+|---|---:|---:|---:|---:|---:|---|---|
+| Cold (no pack) | 123.5 s | 17,908 ms (total 18.55 s) | 18.8 fps | 53.25 | 94.29 | 970 / 16 / 0 | 0 |
+| Precompiled (`TKSPB001`) | 91.6 s | 1,586 ms (total 1.82 s) | 22.7 fps | 44.00 | 91.71 | 699 / 3 / 0 | 0 |
+
+- Build: `yoshi_game.exe` and `CraftedRecomp.exe` 0 warnings.
+- `--prewarm-pipelines`: `prewarm_empty` `rc=0` (0.24 s); `prewarm_keys` `rc=0` (0.04 s).
+- Integrity: 11/11 Python tests (`prefs_test.py` `373` keys `0/0/0/0`, `precompile_shaders_test.py` 5/5,
+  `nvn_tex_test.py`, `diag_bundle_test.py`, `game_profile*`, `xlate_smoke.py`, `extract_test.py`,
+  `audit_exefs_test.py`, `hostenv_test.py`, `check_content_test.py`), `build_shaders.py --check` RC 0,
+  `build_glyphs.py --check` OK (85 masks), `--selftest` and `--probe-loader` 0 failures, Blood `0.0.22`
+  `25/25 passed`, `CRAFTED_DESWIZZLE=check` 0 differ, `CRAFTED_BIND_INC=check` 0 mismatches,
+  `tools/check_content.py` RC 0, `git diff --check` RC 0.
