@@ -83,9 +83,20 @@ static const char *scene_scale_canonical(const char *v) {
     return b;
 }
 
+// A sharpening value clamped to 0..100 as a number string (cfg_sharpen_parse).
+static const char *sharpen_canonical(const char *v) {
+    static char bufs[4][16];
+    static unsigned next;
+    char *b = bufs[next++ & 3];
+    snprintf(b, sizeof bufs[0], "%d", cfg_sharpen_parse(v));
+    return b;
+}
+
 static const char *current(const Row *r) {
     if (r->choices == preset_choices) return preset_shown();
     if (r->choices == scene_choices) return scene_scale_canonical(value_of(r->key));
+    if (r->choices == sharpen_choices) return sharpen_canonical(value_of(r->key));
+    if (!strcmp(r->key, "CRAFTED_ANISO")) return cfg_aniso_canonical(value_of(r->key));
     if (r->choices == window_mode_choices) return window_mode();
     if (r->choices == dof_choices) return cfg_dof_canonical(value_of(r->key));
     if (r->choices == aa_choices) return cfg_aa_canonical(value_of(r->key));
@@ -219,6 +230,8 @@ const char *prefs_value(int t, int r, char *buf, size_t cap) {
         if (rw->choices == preset_choices) snprintf(buf, cap, "%s", ui_text(UI_CUSTOM));
         else if (rw->choices == scene_choices)
             snprintf(buf, cap, ui_text(UI_CUSTOM_PERCENT), cfg_scene_scale_parse(v));
+        else if (rw->choices == sharpen_choices)
+            snprintf(buf, cap, ui_text(UI_CUSTOM_PERCENT), cfg_sharpen_parse(v));
         else if (rw->choices == fps_choices && atoi(v) > 0)
             snprintf(buf, cap, ui_text(UI_CUSTOM_FPS), atoi(v));
         else snprintf(buf, cap, "%.31s", v);
@@ -305,7 +318,13 @@ void prefs_step(int t, int r, int d, int wrap) {
         return;
     }
     int i = index_of(rw, shown(t, r)), j = i < 0 ? 0 : i + d;
-    if (i < 0 && atoi(shown(t, r)) > 0) {   // a number between two of the list's: the nearest one that way
+    if (i < 0 && rw->choices == sharpen_choices) {   // a value between two ticks: the nearest one that way
+        int value = cfg_sharpen_parse(shown(t, r));
+        j = 0;
+        while (j < rw->n && atoi(rw->choices[j].value) < value) j++;
+        if (d < 0 && j > 0) j--;
+        if (j == rw->n) j--;
+    } else if (i < 0 && atoi(shown(t, r)) > 0) {   // a number between two of the list's: the nearest one that way
         int value = atoi(shown(t, r));
         j = 0;
         while (j < rw->n && atoi(rw->choices[j].value) < value && atoi(rw->choices[j].value) > 0) j++;

@@ -56,6 +56,10 @@ const Choice upscaler_choices[] = {
 const Choice sharpness_choices[] = {
     {"0", "0 (off)"}, {"20", "20"}, {"40", "40"}, {"60", "60"}, {"80", "80"}, {"100", "100"},
 };
+// CRAFTED_SHARPEN: final picture sharpening in percent, read live
+const Choice sharpen_choices[] = {
+    {"0", "Off"}, {"25", "25%"}, {"50", "50%"}, {"75", "75%"}, {"100", "100%"},
+};
 // CRAFTED_DOF (frame_rate.c, gfx_res.c, vk_texture.c): depth of field mode and intermediate target scaling
 const Choice dof_choices[] = {{"off", "Off"}, {"native", "Native"}, {"full", "Full"}};
 // CRAFTED_AA (frame_rate.c): anti-aliasing mode, read at each frame
@@ -112,7 +116,9 @@ const Choice saturation_choices[] = {PCT(0), PCT(25), PCT(50), PCT(60), PCT(70),
 const Choice device_choices[] = {{"0", "Auto"}, {"1", "1"}, {"2", "2"}, {"3", "3"}, {"4", "4"},
                                  {"5", "5"}, {"6", "6"}, {"7", "7"}, {"8", "8"}};
 #undef PCT
-static const Choice filter_choices[] = {{"game", "Game"}, {"2", "2x"}, {"4", "4x"}, {"8", "8x"}, {"16", "16x"}};
+static const Choice filter_choices[] = {
+    {"game", "Game"}, {"off", "Off"}, {"2", "2x"}, {"4", "4x"}, {"8", "8x"}, {"16", "16x"},
+};
 
 static const char *reset_text(char *buf, size_t cap) { (void)buf; (void)cap; return ""; }
 static const Action defaults_act = {reset_text, NULL, settings_ui_reset_tab};
@@ -177,12 +183,18 @@ static const Row graphics_rows[] = {
      "Off keeps the internal 3D resolution fixed during gameplay and turns the engine's dynamic resolution off. On "
      "follows the Switch behavior." ON_APPLY, 0, gfx_res_apply},
     {"CRAFTED_ANISO", "Anisotropic filtering", filter_choices, N(filter_choices),
-     "Keeps tiled textures sharper at an angle. Higher levels can cost GPU time. Game keeps the original filtering."
-     NEXT_START, 1},
+     "Keeps tiled textures sharper at an angle. Higher levels can cost GPU time. Game keeps the original filtering. "
+     "Off disables the added filtering." ON_APPLY, 0},
     {"CRAFTED_BRIGHTNESS", "Brightness", color_choices, N(color_choices),
      "Adjusts the final picture. 100% keeps the original brightness." ON_APPLY, 0},
     {"CRAFTED_SATURATION", "Saturation", saturation_choices, N(saturation_choices),
      "Adjusts the colours' intensity. 0% is grey, 100% keeps the original colours." ON_APPLY, 0},
+    {"CRAFTED_SHARPEN", "Sharpening", sharpen_choices, N(sharpen_choices),
+     "Sharpens the final picture. Off keeps the image unchanged. Higher values add a stronger edge boost." ON_APPLY,
+     0},
+    {"CRAFTED_VIGNETTE", "Vignette", onoff_choices, N(onoff_choices),
+     "Adds a soft darkening around the edges of the final picture. Off keeps the whole picture at full brightness."
+     ON_APPLY, 0},
     {"CRAFTED_DOF", "Depth of field", dof_choices, N(dof_choices),
      "Off disables depth of field for a sharper image and better performance. Native keeps the Switch blur scale. "
      "Full scales depth-of-field blur with resolution." ON_APPLY, 0, gfx_res_apply},

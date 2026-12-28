@@ -127,6 +127,15 @@ static const char *scene_scale_canonical(const char *v) {
     return b;
 }
 
+// A sharpening value clamped to 0..100 as a number string (cfg_sharpen_parse).
+static const char *sharpen_canonical(const char *v) {
+    static char bufs[4][16];
+    static unsigned next;
+    char *b = bufs[next++ & 3];
+    snprintf(b, sizeof bufs[0], "%d", cfg_sharpen_parse(v));
+    return b;
+}
+
 static const char *preset_name_for(const char *scene_scale, const char *upscaler, const char *aa, const char *dof,
                                    const char *shadows, const char *bloom, const char *dynamic_res) {
     int k = cfg_preset_match(scene_scale, upscaler, aa, dof, shadows, bloom, dynamic_res);
@@ -151,6 +160,8 @@ static const char *preset_shown(void) {
 const char *settings_row_value(const Row *r) {
     if (r->choices == preset_choices) return preset_in_use();
     if (r->choices == scene_choices) return scene_scale_canonical(cfg_value(r->key));
+    if (r->choices == sharpen_choices) return sharpen_canonical(cfg_value(r->key));
+    if (!strcmp(r->key, "CRAFTED_ANISO")) return cfg_aniso_canonical(cfg_value(r->key));
     if (r->choices == window_mode_choices) return gfx_window_mode_name(gfx_cfg_window_mode());
     if (r->choices == dof_choices) return cfg_dof_normalize(cfg_value(r->key));
     if (r->choices == aa_choices) return cfg_aa_canonical(cfg_value(r->key));
@@ -201,6 +212,10 @@ const char *settings_row_text(const Row *r, int i, char *buf, size_t cap) {
         if (r->choices == preset_choices) return "Custom";
         if (r->choices == scene_choices) {
             snprintf(buf, cap, "Custom (%d%%)", cfg_scene_scale_parse(settings_row_value(r)));
+            return buf;
+        }
+        if (r->choices == sharpen_choices) {
+            snprintf(buf, cap, "Custom (%d%%)", cfg_sharpen_parse(settings_row_value(r)));
             return buf;
         }
         if (r->choices == fps_choices && atoi(settings_row_value(r)) > 0)
@@ -309,9 +324,11 @@ void settings_step(int tab, int row, int d, int wrap) {
     int i = settings_shown_index(tab, row), j = i < 0 ? 0 : i + d;
     // A hand-edited percentage or frame limit between two ticks steps to the nearest tick in the requested direction.
     if (i < 0 && (r->choices == volume_choices || r->choices == dead_choices || r->choices == sharpness_choices ||
-                  r->choices == scene_choices || r->choices == gain_choices || r->choices == fps_choices ||
-                  r->choices == saturation_choices || r->choices == color_choices)) {
-        int value = r->choices == scene_choices ? cfg_scene_scale_parse(cfg_value(r->key)) : cfg_int(r->key);
+                  r->choices == sharpen_choices || r->choices == scene_choices || r->choices == gain_choices ||
+                  r->choices == fps_choices || r->choices == saturation_choices || r->choices == color_choices)) {
+        int value = r->choices == scene_choices    ? cfg_scene_scale_parse(cfg_value(r->key))
+                    : r->choices == sharpen_choices ? cfg_sharpen_parse(cfg_value(r->key))
+                                                    : cfg_int(r->key);
         while (j < r->n && atoi(r->choices[j].value) < value) j++;
         if (d < 0 && j > 0) j--;
         if (j == r->n) j--;

@@ -44,6 +44,8 @@ static const struct { const char *name, *def; } cfg_defaults[] = {
     {"CRAFTED_AA", "fxaa"},               // frame_rate.c: fxaa (default), smaa (SMAA 1x), off
     {"CRAFTED_SHADOWS", "on"},            // frame_rate.c: dynamic shadows, on/off
     {"CRAFTED_BLOOM", "on"},              // frame_rate.c: bloom, on/off
+    {"CRAFTED_SHARPEN", "0"},             // post-processing: picture sharpening, 0 (off) to 100 percent
+    {"CRAFTED_VIGNETTE", "on"},           // post-processing: darkening around the picture edges, on/off
     // Vulkan device and memory (vk_device.c, vk_caps.c, vk_memory.c)
     {"CRAFTED_VK_VALIDATION", "0"}, {"CRAFTED_VK_SUBGROUP_PIN", "1"}, {"CRAFTED_MEMORY", "auto"},
     {"CRAFTED_VMA_BLOCK_MIB", "64"}, {"CRAFTED_TEX_BLOCK_MIB", "64"}, {"CRAFTED_FIX_ZERO", "1"},

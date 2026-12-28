@@ -30,8 +30,15 @@
 //   r.DefaultFeature.AntiAliasing 1).
 // - CRAFTED_SHADOWS / CRAFTED_BLOOM=on (default): the game's own values, tracked live and restored after an off
 //   period. off: r.ShadowQuality / r.BloomQuality held at 0.
+// - CRAFTED_VIGNETTE=on (default): the game's own r.Tonemapper.Quality, tracked live and restored after an off
+//   period. off: r.Tonemapper.Quality held at 1, the lowest UE4 4.18 tonemapper quality that drops the vignette
+//   (and the grain and film shadow tint) while keeping the filmic tonemapper and its film contrast. The game's
+//   scalability lowers Quality from its registered default 5 to 2.
+// - CRAFTED_SHARPEN=0 (default, off): percent 0 to 100 mapped to r.Tonemapper.Sharpen 0.0 to 1.0 (the engine
+//   clamps the CVar at 10); 0 leaves the game's own value (0.0) alone, higher values hold the CVar and restoring
+//   0 restores the tracked original.
 // The game applies its scalability values a moment after the CVars exist (r.ShadowQuality 5 -> 3, r.BloomQuality
-// 5 -> 3, r.DefaultFeature.AntiAliasing 2 -> 1, r.DynamicResolution.Quality 0 -> 1);
+// 5 -> 3, r.DefaultFeature.AntiAliasing 2 -> 1, r.DynamicResolution.Quality 0 -> 1, r.Tonemapper.Quality 5 -> 2);
 // nothing is latched or written until those defaults have moved, so "on" and the captured originals are the
 // game's values and not the registration defaults.
 #include <math.h>
@@ -76,12 +83,18 @@
 #define CVAR_SCREEN_PCT_DATA_SLOT 0x6098d68u // r.ScreenPercentage (float), registered default 100, read for logs only
 #define CVAR_FEATURE_AA_DATA_SLOT 0x69073f0u // r.DefaultFeature.AntiAliasing, registered default 2 (TAA); game uses 1 (FXAA)
 #define CVAR_DYN_RES_DATA_SLOT 0x6907510u   // r.DynamicResolution.Quality, registered default 0; game uses 1 in gameplay
+#define CVAR_TONEMAP_Q_DATA_SLOT 0x6907468u // r.Tonemapper.Quality, registered default 5; game scalability sets 2
+#define CVAR_SHARPEN_DATA_SLOT 0x68a8bb0u   // r.Tonemapper.Sharpen (float), registered default 0.0; postprocess block base main+0x68a8670
 #define CVAR_REG_POST_FN 0xab4a58u           // main offset of the renderer CVar registration block (signature check)
 #define CVAR_REG_DRS_FN 0x2320d28u           // main offset of the dynamic resolution CVar registration block
+#define CVAR_REG_TONEMAP_FN 0x1655facull     // main offset of the postprocess CVar block that registers r.Tonemapper.Sharpen
 #define CVAR_BLOOM_DEFAULT 5
 #define CVAR_SHADOW_DEFAULT 5
 #define CVAR_POST_AA_DEFAULT 4
 #define CVAR_FEATURE_AA_DEFAULT 2
+#define CVAR_TONEMAP_Q_DEFAULT 5             // registration default; the game's scalability lowers it to 2
+#define CVAR_TONEMAP_Q_VIGNETTE_OFF 1        // UE4 4.18 quality 1 keeps the filmic tonemapper and film contrast, drops vignette/grain/shadow tint
+#define CVAR_SHARPEN_UNIT 100.0f             // CRAFTED_SHARPEN percent 0..100 -> r.Tonemapper.Sharpen 0.0..1.0
 #define CVAR_SETTLE_NS 10000000000ull        // wait at most this long for the game's scalability values
 #define GAME_NATIVE_HZ CRAFTED_NATIVE_HZ
 #define LIMIT_MIN_HZ 20
@@ -110,11 +123,16 @@ static CvarSlot cv_post_aa = {CVAR_POST_AA_DATA_SLOT, 0, 0, "r.PostProcessAAQual
 static CvarSlot cv_screen_pct = {CVAR_SCREEN_PCT_DATA_SLOT, 0, 0, "r.ScreenPercentage"};
 static CvarSlot cv_feature_aa = {CVAR_FEATURE_AA_DATA_SLOT, 0, 0, "r.DefaultFeature.AntiAliasing"};
 static CvarSlot cv_dyn_res = {CVAR_DYN_RES_DATA_SLOT, 0, 0, "r.DynamicResolution.Quality"};
+static CvarSlot cv_tonemap_q = {CVAR_TONEMAP_Q_DATA_SLOT, 0, 0, "r.Tonemapper.Quality"};
+static CvarSlot cv_sharpen = {CVAR_SHARPEN_DATA_SLOT, 0, 0, "r.Tonemapper.Sharpen"};
 static int cvars_ok;           // 1 when main carried the expected registration blocks and all slots are inside it
 static int cvars_state;        // 0 waiting for UE4 and the game's scalability values, 1 latched, -1 left alone
 static uint64_t cvars_install_ns;
 static int32_t cv_orig_post_aa = 4, cv_orig_shadow = 3, cv_orig_bloom = 3;
-static int cv_ctl_shadow, cv_ctl_bloom, cv_ctl_dyn_res;   // 1 while we hold the CVar at our value
+static int32_t cv_orig_tonemap_q = CVAR_TONEMAP_Q_DEFAULT;
+static float cv_orig_sharpen;
+static int cv_ctl_shadow, cv_ctl_bloom, cv_ctl_dyn_res, cv_ctl_vignette, cv_ctl_sharpen;   // 1 while we hold the CVar
+static float cv_held_sharpen;     // last sharpen value we wrote (to tell a live setting change from a game write)
 static int32_t cv_last_dyn_res;   // last non-zero r.DynamicResolution.Quality the game asked for (Switch: 1)
 static uint64_t app_fixed_dt_addr, app_dt_addr, app_bench_addr, app_step_addr;
 static int app_state;
@@ -189,16 +207,19 @@ void frame_rate_install(void) {
     // Signature of this exact main build for the render CVars: the two registration blocks exist and every data slot
     // is inside the image. Otherwise the render quality switches stay off (the frame limit and DOF are unaffected).
     if (rt_dispatch_lookup(m->base + CVAR_REG_POST_FN) && rt_dispatch_lookup(m->base + CVAR_REG_DRS_FN) &&
+        rt_dispatch_lookup(m->base + CVAR_REG_TONEMAP_FN) &&
         (uint64_t)CVAR_BLOOM_DATA_SLOT + 8 <= m->size && (uint64_t)CVAR_SHADOW_DATA_SLOT + 8 <= m->size &&
         (uint64_t)CVAR_POST_AA_DATA_SLOT + 8 <= m->size &&
         (uint64_t)CVAR_SCREEN_PCT_DATA_SLOT + 8 <= m->size &&
-        (uint64_t)CVAR_FEATURE_AA_DATA_SLOT + 8 <= m->size && (uint64_t)CVAR_DYN_RES_DATA_SLOT + 8 <= m->size) {
-        CvarSlot *slots[] = {&cv_bloom, &cv_shadow, &cv_post_aa, &cv_screen_pct, &cv_feature_aa, &cv_dyn_res};
+        (uint64_t)CVAR_FEATURE_AA_DATA_SLOT + 8 <= m->size && (uint64_t)CVAR_DYN_RES_DATA_SLOT + 8 <= m->size &&
+        (uint64_t)CVAR_TONEMAP_Q_DATA_SLOT + 8 <= m->size && (uint64_t)CVAR_SHARPEN_DATA_SLOT + 8 <= m->size) {
+        CvarSlot *slots[] = {&cv_bloom, &cv_shadow, &cv_post_aa, &cv_screen_pct, &cv_feature_aa, &cv_dyn_res,
+                             &cv_tonemap_q, &cv_sharpen};
         for (unsigned i = 0; i < sizeof slots / sizeof *slots; i++) slots[i]->addr = m->base + slots[i]->slot;
         cvars_install_ns = plat_now_ns();
         cvars_ok = 1;
     } else {
-        rt_log("cvars: main is not the expected 1.0.1 render CVar layout; CRAFTED_AA, CRAFTED_SHADOWS, CRAFTED_BLOOM and CRAFTED_DYNAMIC_RES leave the engine CVars alone");
+        rt_log("cvars: main is not the expected 1.0.1 render CVar layout; CRAFTED_AA, CRAFTED_SHADOWS, CRAFTED_BLOOM, CRAFTED_DYNAMIC_RES, CRAFTED_VIGNETTE and CRAFTED_SHARPEN leave the engine CVars alone");
     }
     if (!rt_dispatch_lookup(m->base + ENGINE_MODE_FN))
         rt_log("frame rate: the game's 30/60 mode setter main+%#llx was not found; fixed fields still apply",
@@ -277,6 +298,22 @@ static int32_t cvar_read(const volatile int32_t *v, int i) { return __atomic_loa
 static void cvar_store_both(volatile int32_t *v, int32_t val) {
     __atomic_store_n(&v[0], val, __ATOMIC_RELEASE);
     __atomic_store_n(&v[1], val, __ATOMIC_RELEASE);
+}
+
+// TConsoleVariableData<float> has the same two-slot layout as the int32 one (v[0] GameThread, v[1]
+// RenderThread): the pair is read and written as atomic 32-bit float bit patterns.
+static float cvar_read_f32(const volatile int32_t *v, int i) {
+    int32_t bits = __atomic_load_n(&v[i], __ATOMIC_ACQUIRE);
+    float val;
+    memcpy(&val, &bits, 4);
+    return val;
+}
+
+static void cvar_store_both_f32(volatile int32_t *v, float val) {
+    int32_t bits;
+    memcpy(&bits, &val, 4);
+    __atomic_store_n(&v[0], bits, __ATOMIC_RELEASE);
+    __atomic_store_n(&v[1], bits, __ATOMIC_RELEASE);
 }
 
 // One of the three on/off render CVars. on: the game owns the CVar and its current value is tracked as the native
@@ -368,28 +405,114 @@ static void cvars_apply_dynres(uint64_t present) {
     }
 }
 
+// CRAFTED_VIGNETTE. on: the game owns r.Tonemapper.Quality and its current value is tracked as the native one (2
+// after scalability). off: r.Tonemapper.Quality is held at 1, which in UE4 4.18 keeps the filmic tonemapper and
+// its film contrast while disabling the vignette, the grain and the film shadow tint.
+static void cvars_apply_vignette(uint64_t present) {
+    volatile int32_t *v = cvar_data(&cv_tonemap_q);
+    if (!v) return;
+    int32_t gt = cvar_read(v, 0), rt = cvar_read(v, 1);
+    if (cfg_vignette()) {
+        if (cv_ctl_vignette) {
+            cvar_store_both(v, cv_orig_tonemap_q);
+            cv_ctl_vignette = 0;
+            rt_log("cvars: r.Tonemapper.Quality restored to %d (CRAFTED_VIGNETTE=on) at present %llu",
+                   cv_orig_tonemap_q, (unsigned long long)present);
+        } else if (gt == rt) {
+            cv_orig_tonemap_q = gt;
+        }
+        return;
+    }
+    if (!cv_ctl_vignette) {
+        cv_ctl_vignette = 1;
+        if (gt == rt) cv_orig_tonemap_q = gt;
+        if (gt != CVAR_TONEMAP_Q_VIGNETTE_OFF || rt != CVAR_TONEMAP_Q_VIGNETTE_OFF) {
+            cvar_store_both(v, CVAR_TONEMAP_Q_VIGNETTE_OFF);
+            rt_log("cvars: r.Tonemapper.Quality set to %d (CRAFTED_VIGNETTE=off, was %d) at present %llu",
+                   CVAR_TONEMAP_Q_VIGNETTE_OFF, gt, (unsigned long long)present);
+        } else {
+            rt_log("cvars: r.Tonemapper.Quality held at %d (CRAFTED_VIGNETTE=off) at present %llu",
+                   CVAR_TONEMAP_Q_VIGNETTE_OFF, (unsigned long long)present);
+        }
+    } else if (gt != CVAR_TONEMAP_Q_VIGNETTE_OFF || rt != CVAR_TONEMAP_Q_VIGNETTE_OFF) {
+        cvar_store_both(v, CVAR_TONEMAP_Q_VIGNETTE_OFF);
+        rt_log("cvars: r.Tonemapper.Quality reset to %d (CRAFTED_VIGNETTE=off, game wrote %d) at present %llu",
+               CVAR_TONEMAP_Q_VIGNETTE_OFF, gt, (unsigned long long)present);
+    }
+}
+
+// CRAFTED_SHARPEN. 0: r.Tonemapper.Sharpen is left to the game (0.0 native) and its current value is tracked as
+// the original. 1..100: the CVar is held at percent / 100 (0.01..1.0 engine units) on both slots; the tonemapper
+// reads the RenderThread value v[1] and clamps it to 0..10.
+static void cvars_apply_sharpen(uint64_t present) {
+    volatile int32_t *v = cvar_data(&cv_sharpen);
+    if (!v) return;
+    int pct = cfg_sharpen();
+    float gt = cvar_read_f32(v, 0), rt = cvar_read_f32(v, 1);
+    if (pct <= 0) {
+        if (cv_ctl_sharpen) {
+            cvar_store_both_f32(v, cv_orig_sharpen);
+            cv_ctl_sharpen = 0;
+            cv_held_sharpen = 0.0f;
+            rt_log("cvars: r.Tonemapper.Sharpen restored to %.2f (CRAFTED_SHARPEN=0) at present %llu",
+                   cv_orig_sharpen, (unsigned long long)present);
+        } else if (gt == rt) {
+            cv_orig_sharpen = gt;
+        }
+        return;
+    }
+    float want = (float)pct / CVAR_SHARPEN_UNIT;
+    if (!cv_ctl_sharpen) {
+        cv_ctl_sharpen = 1;
+        if (gt == rt) cv_orig_sharpen = gt;
+        cv_held_sharpen = want;
+        if (gt != want || rt != want) {
+            cvar_store_both_f32(v, want);
+            rt_log("cvars: r.Tonemapper.Sharpen set to %.2f (CRAFTED_SHARPEN=%d%%, was %.2f) at present %llu",
+                   want, pct, gt, (unsigned long long)present);
+        } else {
+            rt_log("cvars: r.Tonemapper.Sharpen held at %.2f (CRAFTED_SHARPEN=%d%%) at present %llu", want, pct,
+                   (unsigned long long)present);
+        }
+    } else if (gt != want || rt != want) {
+        cvar_store_both_f32(v, want);
+        if (cv_held_sharpen != want)
+            rt_log("cvars: r.Tonemapper.Sharpen set to %.2f (CRAFTED_SHARPEN=%d%%, was %.2f) at present %llu",
+                   want, pct, gt, (unsigned long long)present);
+        else
+            rt_log("cvars: r.Tonemapper.Sharpen reset to %.2f (CRAFTED_SHARPEN=%d%%, game wrote %.2f) at present %llu",
+                   want, pct, gt, (unsigned long long)present);
+        cv_held_sharpen = want;
+    }
+}
+
 // Latches the game's native render settings once UE4 and the game's scalability pass have initialized them, then
-// applies the CRAFTED_AA, CRAFTED_SHADOWS, CRAFTED_BLOOM and CRAFTED_DYNAMIC_RES switches.
+// applies the CRAFTED_AA, CRAFTED_SHADOWS, CRAFTED_BLOOM, CRAFTED_DYNAMIC_RES, CRAFTED_VIGNETTE and
+// CRAFTED_SHARPEN switches.
 static void cvars_present(void) {
     if (!cvars_ok || cvars_state < 0) return;
     uint64_t present = rt_presents();
     volatile int32_t *v_paa = cvar_data(&cv_post_aa), *v_faa = cvar_data(&cv_feature_aa);
     volatile int32_t *v_sh = cvar_data(&cv_shadow), *v_bl = cvar_data(&cv_bloom);
-    volatile int32_t *v_dr = cvar_data(&cv_dyn_res);
-    if (!v_paa || !v_faa || !v_sh || !v_bl || !v_dr) return;
+    volatile int32_t *v_dr = cvar_data(&cv_dyn_res), *v_tq = cvar_data(&cv_tonemap_q);
+    volatile int32_t *v_shp = cvar_data(&cv_sharpen);
+    if (!v_paa || !v_faa || !v_sh || !v_bl || !v_dr || !v_tq || !v_shp) return;
     if (!cvars_state) {
         int32_t paa = cvar_read(v_paa, 0), faa = cvar_read(v_faa, 0), sh = cvar_read(v_sh, 0);
-        int32_t bl = cvar_read(v_bl, 0), dr = cvar_read(v_dr, 0);
+        int32_t bl = cvar_read(v_bl, 0), dr = cvar_read(v_dr, 0), tq = cvar_read(v_tq, 0);
+        float shp = cvar_read_f32(v_shp, 0);
         // The values below move from their registration defaults when the game applies scalability
-        // (observed together within a frame or two: 2 -> 1, 0 -> 1, 5 -> 3, 5 -> 3). Wait for that so the
+        // (observed together within a frame or two: 2 -> 1, 0 -> 1, 5 -> 3, 5 -> 3, 5 -> 2). Wait for that so the
         // captured originals are the game's values, not the registration defaults; fall back to the current
         // values after CVAR_SETTLE_NS.
         int changed = faa != CVAR_FEATURE_AA_DEFAULT && dr != 0 && sh != CVAR_SHADOW_DEFAULT &&
-                      bl != CVAR_BLOOM_DEFAULT;
+                      bl != CVAR_BLOOM_DEFAULT && tq != CVAR_TONEMAP_Q_DEFAULT;
         if (!changed && plat_now_ns() - cvars_install_ns < CVAR_SETTLE_NS) return;
         cv_orig_post_aa = paa > 0 ? paa : CVAR_POST_AA_DEFAULT;
         cv_orig_shadow = sh;
         cv_orig_bloom = bl;
+        cv_orig_tonemap_q = tq;
+        cv_orig_sharpen = shp;
         if (dr > 0) cv_last_dyn_res = dr;
         cvars_state = 1;
         float pct = 0.0f;
@@ -398,8 +521,8 @@ static void cvars_present(void) {
             int32_t raw = cvar_read(v_sp, 0);
             memcpy(&pct, &raw, 4);
         }
-        rt_log("cvars: game render settings at present %llu: r.PostProcessAAQuality=%d r.DefaultFeature.AntiAliasing=%d r.ShadowQuality=%d r.BloomQuality=%d r.DynamicResolution.Quality=%d r.ScreenPercentage=%.1f",
-               (unsigned long long)present, paa, faa, sh, bl, dr, pct);
+        rt_log("cvars: game render settings at present %llu: r.PostProcessAAQuality=%d r.DefaultFeature.AntiAliasing=%d r.ShadowQuality=%d r.BloomQuality=%d r.DynamicResolution.Quality=%d r.Tonemapper.Quality=%d r.Tonemapper.Sharpen=%.2f r.ScreenPercentage=%.1f",
+               (unsigned long long)present, paa, faa, sh, bl, dr, tq, shp, pct);
     }
     cvars_apply_aa(present);
     cvars_apply_onoff(&cv_shadow, "CRAFTED_SHADOWS", &cv_orig_shadow, &cv_ctl_shadow,
@@ -407,6 +530,8 @@ static void cvars_present(void) {
     cvars_apply_onoff(&cv_bloom, "CRAFTED_BLOOM", &cv_orig_bloom, &cv_ctl_bloom,
                       !cfg_onoff_mode(cfg_value("CRAFTED_BLOOM")), present);
     cvars_apply_dynres(present);
+    cvars_apply_vignette(present);
+    cvars_apply_sharpen(present);
 }
 
 // Applies the engine fields for the mode selected by CRAFTED_FPS_LIMIT. Returns the GEngine pointer (0 if not ready).

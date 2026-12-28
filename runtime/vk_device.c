@@ -423,6 +423,9 @@ static int create_device(void) {
     else if (!h->geometryShader) miss = "geometryShader";
     else if (!h->textureCompressionBC) miss = "textureCompressionBC";
     if (miss) { rt_log("vk: required feature missing on %s: %s", g_vk.props.deviceName, miss); free(c); free(ep); return 0; }
+    // Anisotropic filtering is required above and enabled on the chain; log the limit the sampler cache clamps to.
+    c->f2.features.samplerAnisotropy = VK_TRUE;
+    rt_log("vk: samplerAnisotropy enabled (maxSamplerAnisotropy %.0fx)", g_vk.props.limits.maxSamplerAnisotropy);
     if (!c->fault.deviceFault) g_vk.has_device_fault = 0;   // vkGetDeviceFaultInfoEXT needs the feature, not just the extension
     // Vulkan 1.3 requires the feature, and the chain goes to vkCreateDevice as the driver filled it, so it is enabled
     // wherever reported; vk_pipeline.c spirv_demote emits OpDemoteToHelperInvocation only when it is.

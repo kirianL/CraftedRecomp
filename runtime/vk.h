@@ -461,7 +461,7 @@ uint32_t vk_texture_slots_gen(void);
 // its storage address is created, dropped, released or taken back into use. Unlocked; read it before the lookup it
 // guards (a lookup may create an entry). 0 when the slot was never registered: nothing is kept under 0.
 uint64_t vk_texture_slot_token(int id);
-uint32_t vk_sampler_gen(void);                      // changes whenever a sampler slot is registered
+uint32_t vk_sampler_gen(void);                      // changes when a sampler slot is registered or CRAFTED_ANISO changes live
 void vk_texture_gpu_written(const tex_t *t);        // rendered or copied into by the GPU: no re-upload from storage
 void vk_texture_gpu_written_level(const tex_t *t, uint32_t level);   // GPU wrote one mip level; other levels stay CPU-owned
 // Bound as a storage image in the recording submission; stores: the shader writes it, which makes it GPU-owned.

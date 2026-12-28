@@ -1844,3 +1844,56 @@ keys, or unredacted Windows usernames.
   OK, `build_shaders.py --check` RC 0, `build_glyphs.py --check` OK (85 masks), `--selftest` and
   `--probe-loader` 0 failures, Blood `0.0.22` `25/25 passed`, `CRAFTED_DESWIZZLE=check` 0 differ,
   `CRAFTED_BIND_INC=check` 0 mismatches, `tools/check_content.py` RC 0, `git diff --check` RC 0.
+
+## Item 4 closure results (2026-12-28, Aniso 16x, Sharpening, Vignette, Background Blur audit)
+
+Objective: complete Item 4 with live Anisotropic Filtering up to 16x in Vulkan, independent 1.0.1 CVar
+discovery for Sharpening and Vignette, and an empirical audit of Background Blur.
+
+### 1.0.1 CVars discovered (clean room, from local `exefs/main`)
+
+Method: decompressed local `exefs/main` (NSO0), scanned UTF-32LE CVar strings, resolved ADRP+ADD/LDR xrefs,
+disassembled registration and consumer blocks with Capstone, and verified live reads/writes and visual deltas
+with runtime probes.
+
+| CVar | Type | `TConsoleVariableData` slot | Default / game value | Setting |
+|---|---|---|---|---|
+| `r.Tonemapper.Sharpen` | `float` | `main+0x68a8bb0` (`main+0x1655fac`) | `0.0` / `0.0` | `CRAFTED_SHARPEN` (`0..100`, default `0`) |
+| `r.Tonemapper.Quality` | `int32` | `main+0x6907468` (`main+0x2320d28`) | `5` / `2` | `CRAFTED_VIGNETTE` (`on` default / `off` -> `1`) |
+
+- `r.Tonemapper.Quality`: game scalability sets `5 -> 2` (Vignette on; FilmShadowTint, Grain and GrainJitter
+  already off). Setting `Quality=1` for `CRAFTED_VIGNETTE=off` disables only vignette while keeping ACES filmic
+  tonemapping (`r.TonemapperFilm=1`) and FilmContrast intact (radial brightness delta `+1.24` center to
+  `+40.26` outer edge).
+- **Background blur audit:** outside the pause menu, background blur is 100% `r.DepthOfFieldQuality` (already
+  exposed via `CRAFTED_DOF`). Pause-menu blur is Slate `UBackgroundBlur` in `Pause.uasset` (independent of
+  `CRAFTED_DOF`). No dedicated `r.Vignette` or separate background-blur CVar exists in 1.0.1; no fake toggle
+  was added.
+
+### Vulkan Anisotropic Filtering (`CRAFTED_ANISO`)
+
+- `runtime/vk_device.c`, `runtime/vk_texture.c`, `runtime/vk.h`: explicitly enables `samplerAnisotropy` and
+  clamps to `min(16, limits.maxSamplerAnisotropy)`. Override applies strictly to 2D linear mipmapped samplers
+  with repeat/mirrored-repeat on all 3 axes, no compare mode, no reduction filter, and no border color
+  (excluding shadow maps, point/nearest, 1D/3D LUTs, and non-mipmapped UI/font samplers).
+- Live switching on F1 Apply: `vk_sampler_gen()` detects live `CRAFTED_ANISO` changes, retires old `VkSampler`s
+  safely until `vk_texture_shutdown()`, and bumps `samp_gen`.
+- `runtime/settings_schema.h/.c`, `runtime/cfg*`, `runtime/locale.h` (223 keys), `installer/src/locale.h`
+  (364 keys), `installer/src/prefs.c`, `tests/launcher/prefs_test.c`: `ROWS_MAX` bumped 14 -> 16 (Graphics has
+  15 rows), 100% EN/ES parity (`0/0/0/0` errors).
+
+### Verification
+
+- Build: `yoshi_game.exe` and `CraftedRecomp.exe` 0 warnings.
+- Visual captures (5 runs, 2220 f, 9 shots each, 1080p Aniso `game`/`16x`, `Sharpen 100`, `Vignette off`, and
+  1440p `16x` + `Sharpen 50` + `Vignette off`): all 5 passed with `rc=0`, `validation errors 0`,
+  `shader failures 0`, `draws skipped 0`.
+- Benchmarks (GTX 1650, 1080p, FSR 1 80, Rail-Yard Run 2404 f, window 1800-2404, no `--shot`):
+  - `60 FIFO game`: 60.0 fps, 1% low 46.5, p99 21.50 ms, max 23.30 ms, GPU 4.97/5.26 ms.
+  - `60 FIFO 16x`: 59.9 fps, 1% low 36.7, p99 27.25 ms, max 57.84 ms, GPU 4.89/5.41 ms (~0 ms GPU cost).
+  - `unlimited game`: 138.8 fps, 1% low 88.9, p99 11.25 ms, max 22.27 ms, GPU 5.25/5.53 ms.
+  - `unlimited 16x`: 144.6 fps, 1% low 90.9, p99 11.00 ms, max 14.83 ms, GPU 4.88/5.81 ms.
+- Integrity: `--selftest` and `--probe-loader` 0 failures, `prefs_test.py` (`364/223` keys, `0/0/0/0`),
+  `nvn_tex_test.py` OK, `diag_bundle_test.py` OK, `build_shaders.py --check` RC 0, `build_glyphs.py --check`
+  OK (85 masks), Blood `0.0.22` `25/25 passed`, `CRAFTED_DESWIZZLE=check` 0 differ, `CRAFTED_BIND_INC=check`
+  0 mismatches, `tools/check_content.py` RC 0, `git diff --check` RC 0.

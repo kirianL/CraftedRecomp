@@ -13,6 +13,7 @@
 //
 // Every image lives in VK_IMAGE_LAYOUT_GENERAL. Uploads are recorded into the upload batch of vk_memory.c; the replay
 // submits it (vk_upload_flush) before a submission that samples the textures.
+#include <ctype.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -2309,7 +2310,51 @@ uint64_t vk_texture_slot_token(int id) {
     uint64_t v = __atomic_load_n(&si[id], __ATOMIC_ACQUIRE);
     return v ? (v >> 16) << 32 | __atomic_load_n(&agen[v & 0xffff], __ATOMIC_ACQUIRE) : 0;
 }
-uint32_t vk_sampler_gen(void) { return __atomic_load_n(&samp_gen, __ATOMIC_RELAXED); }
+// CRAFTED_ANISO parsed to an override level: 0 keeps the game's own sampling (values "game", "off", "none", "0", "1"
+// or anything unrecognised); 2 to 16 clamps to that level, "4x" and "4" alike. Applied to the game's own sampler
+// parameters, never stored in them: the sampler cache keys stay the game's values and a live change rebuilds them.
+static int aniso_parse(const char *v) {
+    if (!v) return 0;
+    while (isspace((unsigned char)*v)) v++;
+    char buf[16];
+    size_t n = 0;
+    while (*v && !isspace((unsigned char)*v) && n + 1 < sizeof buf) buf[n++] = (char)tolower((unsigned char)*v++);
+    buf[n] = 0;
+    if (n && buf[n - 1] == 'x') buf[--n] = 0;
+    if (!n || !strcmp(buf, "game") || !strcmp(buf, "off") || !strcmp(buf, "none")) return 0;
+    char *end;
+    long l = strtol(buf, &end, 10);
+    if (end == buf || *end || l <= 1) return 0;
+    if (l > 16) l = 16;
+    return (int)l;
+}
+
+// Parsed level the sampler sync last saw, so vk_sampler_gen (called per draw, without the texture lock) can notice a
+// settings change and bump samp_gen before any slot lookup runs. -1: not read yet.
+static volatile int32_t aniso_seen = -1;
+static const char *volatile aniso_raw_seen;
+static volatile int32_t aniso_want_seen = -1;
+
+// The live value, re-parsed only when cfg publishes a different string pointer (values are never freed, cfg.c).
+static int aniso_live_want(void) {
+    const char *raw = cfg_value("CRAFTED_ANISO");
+    if (raw != __atomic_load_n(&aniso_raw_seen, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&aniso_want_seen, aniso_parse(raw), __ATOMIC_RELAXED);
+        __atomic_store_n(&aniso_raw_seen, raw, __ATOMIC_RELEASE);
+    }
+    return __atomic_load_n(&aniso_want_seen, __ATOMIC_RELAXED);
+}
+
+uint32_t vk_sampler_gen(void) {
+    int want = aniso_live_want();
+    int seen = __atomic_load_n(&aniso_seen, __ATOMIC_ACQUIRE);
+    if (want != seen && __atomic_compare_exchange_n(&aniso_seen, &seen, want, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        // Invalidates the draw descriptor memos and state keys; the locked lookup rebuilds the samplers.
+        uint32_t g = __atomic_add_fetch(&samp_gen, 1, __ATOMIC_RELEASE);
+        if (!g) __atomic_store_n(&samp_gen, 1, __ATOMIC_RELEASE);
+    }
+    return __atomic_load_n(&samp_gen, __ATOMIC_RELAXED);
+}
 
 const VkTexImage *vk_texture_by_id(int id, view_t *view, int *has_view) {
     lock();
@@ -3035,7 +3080,17 @@ static VkCompareOp compare_op(uint32_t f) {
     }
 }
 
-static struct { int init, mirror_clamp_edge, minmax, border_no_format; float aniso; } sf;   // aniso: CRAFTED_ANISO, 0 = the game's
+// Samplers replaced by a live CRAFTED_ANISO change stay allocated until shutdown: a recorded command buffer or a
+// cached descriptor of an earlier submission may still name them.
+static VkSampler *retired;
+static int nretired, cretired;
+
+static struct {
+    int init, mirror_clamp_edge, minmax, border_no_format;
+    int aniso_want;   // parsed CRAFTED_ANISO level: 0 = the game's own, else 2..16
+    int aniso;        // effective override applied to new samplers: 0 or 2..aniso_max
+    int aniso_max;    // min(16, limits.maxSamplerAnisotropy), 0 when the device cannot filter anisotropically
+} sf;
 
 static void sampler_features(VkCtx *c) {
     if (sf.init) return;
@@ -3047,10 +3102,49 @@ static void sampler_features(VkCtx *c) {
     sf.mirror_clamp_edge = f12.samplerMirrorClampToEdge;
     sf.minmax = f12.samplerFilterMinmax;
     sf.border_no_format = c->has_custom_border_color && cbf.customBorderColors && cbf.customBorderColorWithoutFormat;
-    const char *an = cfg_start_value("CRAFTED_ANISO");
-    sf.aniso = strcmp(an, "game") ? (float)atoi(an) : 0;
-    rt_log("vk: anisotropic filtering: %s", sf.aniso > 1 ? an : "the game's");
+    int devmax = f2.features.samplerAnisotropy ? (int)c->props.limits.maxSamplerAnisotropy : 0;
+    if (devmax > 16) devmax = 16;
+    if (devmax < 2) devmax = 0;
+    sf.aniso_max = devmax;
+    sf.aniso_want = aniso_live_want();
+    sf.aniso = sf.aniso_want > 1 && devmax ? (sf.aniso_want < devmax ? sf.aniso_want : devmax) : 0;
+    __atomic_store_n(&aniso_seen, sf.aniso_want, __ATOMIC_RELEASE);
+    if (sf.aniso > 1) rt_log("vk: anisotropic filtering: %dx (device max %dx)", sf.aniso, devmax);
+    else if (sf.aniso_want > 1) rt_log("vk: anisotropic filtering: %dx requested but unsupported, using the game's", sf.aniso_want);
+    else rt_log("vk: anisotropic filtering: the game's (device max %dx)", devmax);
     sf.init = 1;
+}
+
+static void sampler_retire(VkSampler s) {
+    if (nretired == cretired) {
+        int n = cretired ? cretired * 2 : 64;
+        VkSampler *p = realloc(retired, sizeof *p * (size_t)n);
+        if (!p) rt_fatal("vk: out of memory for retired samplers");
+        retired = p, cretired = n;
+    }
+    retired[nretired++] = s;
+}
+
+// Under the texture lock: picks up a live CRAFTED_ANISO change and, when the effective level moves, retires the old
+// cached samplers, clears the cache and slot handles, and bumps samp_gen so draw memos and state keys refresh.
+static void sampler_sync(VkCtx *c) {
+    sampler_features(c);
+    int want = aniso_live_want();
+    __atomic_store_n(&aniso_seen, want, __ATOMIC_RELEASE);
+    if (want == sf.aniso_want) return;
+    sf.aniso_want = want;
+    int eff = want > 1 && sf.aniso_max ? (want < sf.aniso_max ? want : sf.aniso_max) : 0;
+    if (eff == sf.aniso) return;
+    sf.aniso = eff;
+    int moved = 0;
+    for (uint32_t i = 0; i < samplers.cap; i++)
+        if (samplers.vals[i]) sampler_retire((VkSampler)samplers.vals[i]), moved++;
+    nvn_hm_clear(&samplers, NULL);
+    for (int i = 0; i < nsslots; i++)
+        if (sslots[i].used) sslots[i].s = sslots[i].sp = VK_NULL_HANDLE;
+    if (!__atomic_add_fetch(&samp_gen, 1, __ATOMIC_RELEASE)) __atomic_store_n(&samp_gen, 1, __ATOMIC_RELEASE);
+    if (eff > 1) rt_log("vk: anisotropic filtering: %dx live, %d cached samplers rebuilt", eff, moved);
+    else rt_log("vk: anisotropic filtering: the game's live, %d cached samplers rebuilt", moved);
 }
 
 static VkSampler make_sampler(VkCtx *c, const samp_par *d) {
@@ -3084,21 +3178,37 @@ static VkSampler make_sampler(VkCtx *c, const samp_par *d) {
     if (si.maxLod < si.minLod) si.maxLod = si.minLod;
     float lim = c->props.limits.maxSamplerLodBias;
     si.mipLodBias = fmaxf(-lim, fminf(lim, d->lod_bias));
-    // CRAFTED_ANISO raises the level for filtered, mipmapped colour samplers that repeat on U and V: the surface textures,
-    // which tile, so ground and walls seen at a shallow angle stay sharp into the distance. Depth-compare (shadow)
-    // samplers, nearest or unmipmapped ones (data maps, LUTs) and clamped ones keep the game's level: clamped samplers
-    // read screen-sized buffers, whose coordinates can stretch steeply at an object's edge, where anisotropic taps reach
-    // across it and leave a speckled fringe (the inventory's character preview).
+    // CRAFTED_ANISO raises the level for 2D colour surface samplers only: linear min and mag filtering with a mipmapped
+    // linear min filter (mipmapped surfaces, not point/anisotropic-unaware data maps), repeating on all three axes
+    // (tiled world textures; clamped textures such as 1D/3D LUTs, screen-sized buffers and the inventory's character
+    // preview keep the game's level, since their coordinates can stretch steeply across an object's edge and
+    // anisotropic taps would bleed across it), no depth comparison (shadow maps), no reduction filter (min/max data
+    // maps) and no border colour. Non-mipmapped UI/font samplers are excluded by the mipmap requirement. The game's own
+    // aniso stays in effect when it asks for more and the device supports anisotropic filtering.
     float aniso = d->aniso;
+    int repeat = 0;
     // The game's own wrap modes: a mirror-clamp one maps to MIRRORED_REPEAT where the device lacks mirror-clamp-to-edge.
-    int tiled = (d->ws == NVN_WRAP_MODE_REPEAT || d->ws == NVN_WRAP_MODE_MIRRORED_REPEAT) &&
-                (d->wt == NVN_WRAP_MODE_REPEAT || d->wt == NVN_WRAP_MODE_MIRRORED_REPEAT);
-    if (sf.aniso > aniso && tiled && !d->cmp_mode && si.magFilter == VK_FILTER_LINEAR && si.minFilter == VK_FILTER_LINEAR &&
-        (mf == NVN_MIN_FILTER_LINEAR_MIPMAP_NEAREST || mf == NVN_MIN_FILTER_LINEAR_MIPMAP_LINEAR))
-        aniso = sf.aniso;
-    if (aniso > 1) {
-        si.anisotropyEnable = VK_TRUE;
-        si.maxAnisotropy = fminf(aniso, c->props.limits.maxSamplerAnisotropy);
+    static const uint8_t k_repeat[] = {NVN_WRAP_MODE_REPEAT, NVN_WRAP_MODE_MIRRORED_REPEAT};
+    int tiled = 1;
+    const uint8_t wrap_all[3] = {d->ws, d->wt, d->wr};
+    for (int i = 0; i < 3; i++) {
+        repeat = 0;
+        for (size_t k = 0; k < sizeof k_repeat; k++) repeat |= wrap_all[i] == k_repeat[k];
+        tiled &= repeat;
+    }
+    int linear = si.magFilter == VK_FILTER_LINEAR && si.minFilter == VK_FILTER_LINEAR;
+    int mipmapped = mf == NVN_MIN_FILTER_LINEAR_MIPMAP_NEAREST || mf == NVN_MIN_FILTER_LINEAR_MIPMAP_LINEAR;
+    if (sf.aniso > 1 && (float)sf.aniso > aniso && sf.aniso_max && tiled && linear && mipmapped && !d->cmp_mode &&
+        !d->reduction && !border)
+        aniso = (float)sf.aniso;
+    si.maxAnisotropy = 1.0f;
+    if (aniso > 1 && linear) {
+        float lim_aniso = c->props.limits.maxSamplerAnisotropy;
+        if (lim_aniso > 16) lim_aniso = 16;
+        if (lim_aniso >= 1) {
+            si.anisotropyEnable = VK_TRUE;
+            si.maxAnisotropy = fminf(aniso, lim_aniso);
+        }
     }
     if (d->cmp_mode) {
         si.compareEnable = VK_TRUE;
@@ -3147,12 +3257,13 @@ void vk_sampler_register(int id, const samp_par *s) {
     sslots[id].p = *s;
     sslots[id].s = sslots[id].sp = VK_NULL_HANDLE;
     sslots[id].used = 1;
-    samp_gen++;
+    if (!__atomic_add_fetch(&samp_gen, 1, __ATOMIC_RELEASE)) __atomic_store_n(&samp_gen, 1, __ATOMIC_RELEASE);
     unlock();
 }
 
 // Caller holds the lock.
 static VkSampler sampler_for(VkCtx *c, const samp_par *s) {
+    sampler_sync(c);
     samp_par k;
     memset(&k, 0, sizeof k);
     k = *s;
@@ -3177,6 +3288,7 @@ VkSampler vk_sampler_for(const samp_par *s) {
 VkSampler vk_sampler_by_id_locked(int id) {
     VkCtx *c = vk_ctx();
     if (!c) return VK_NULL_HANDLE;
+    sampler_sync(c);
     VkSampler v = VK_NULL_HANDLE;
     if (id >= 0 && id < nsslots && sslots[id].used) {
         SampSlot *s = &sslots[id];
@@ -3188,7 +3300,9 @@ VkSampler vk_sampler_by_id_locked(int id) {
 
 VkSampler vk_sampler_point_by_id_locked(int id) {
     VkCtx *c = vk_ctx();
-    if (!c || id < 0 || id >= nsslots || !sslots[id].used) return VK_NULL_HANDLE;
+    if (!c) return VK_NULL_HANDLE;
+    sampler_sync(c);
+    if (id < 0 || id >= nsslots || !sslots[id].used) return VK_NULL_HANDLE;
     SampSlot *s = &sslots[id];
     if (!s->sp) {
         samp_par k = s->p;
@@ -3332,10 +3446,17 @@ void vk_texture_shutdown(void) {
     free(list);
     for (uint32_t i = 0; i < samplers.cap; i++)
         if (samplers.vals[i] && c) vkDestroySampler(c->device, (VkSampler)samplers.vals[i], NULL);
+    for (int i = 0; i < nretired; i++)
+        if (retired[i] && c) vkDestroySampler(c->device, retired[i], NULL);
+    free(retired), retired = NULL, nretired = cretired = 0;
     free(by_key.keys), free(by_key.vals), free(by_addr.keys), free(by_addr.vals), free(samplers.keys), free(samplers.vals);
     by_key = (nvn_hmap){.klen = sizeof(TexKey)};
     by_addr = (nvn_hmap){.klen = 8};
     samplers = (nvn_hmap){.klen = sizeof(samp_par)};
+    memset(&sf, 0, sizeof sf);
+    __atomic_store_n(&aniso_seen, -1, __ATOMIC_RELEASE);
+    __atomic_store_n(&aniso_raw_seen, NULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&aniso_want_seen, -1, __ATOMIC_RELEASE);
     free(tslots), free(sslots);
     tslots = NULL, sslots = NULL, ntslots = nsslots = 0, nreleased = 0, rel_bytes_total = 0;
     rel_head = rel_tail = NULL;

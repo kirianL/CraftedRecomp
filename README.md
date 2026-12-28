@@ -38,7 +38,7 @@ Screenshots captured from the standalone SDL3 launcher (`CraftedRecomp.exe`) wit
 - Vulkan 1.3 renderer with AMD FSR 1, AMD FSR 3.1, and optional NVIDIA DLSS.
 - Anti-aliasing choices: `FXAA` (default), `SMAA 1x` (upstream MIT from `iryoku/smaa`, running after tonemapping and before upscaling and UI), and `Off`.
 - Render scale (`CRAFTED_SCENE_SCALE`) from `50%` up to `200%` with uniform `maxImageDimension2D` clamping and validated `1440p` and `2160p` outputs.
-- Live render toggles for `Shadows`, `Bloom`, `Depth of field` (`Off`, `Native`, `Full`), and `Dynamic resolution` (`Off` by default).
+- Live render toggles for `Shadows`, `Bloom`, `Depth of field` (`Off`, `Native`, `Full`), `Dynamic resolution` (`Off` by default), plus live `Anisotropic filtering` up to `16x`, `Sharpening`, and `Vignette` (currently on `main` for `v0.3.1`).
 - GPU tier presets (`Low`, `Balanced`, `High`, `Ultra`, `Custom`) in F1 Graphics and the launcher that never overwrite manual `settings.ini` values on startup.
 - Automatic Low VRAM protection (`< 4 GB` GPUs, currently on `main` for `v0.3.1`): detects `< 3840 MiB` device-local heaps without affecting 4 GB GPUs, applies a safe Low VRAM profile when no manual graphics settings exist, scales down preventively with hysteresis near the VRAM budget, and shows a friendly localized dialog with structured diagnostics on `VK_ERROR_DEVICE_LOST`.
 

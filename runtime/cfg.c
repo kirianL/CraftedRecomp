@@ -29,7 +29,7 @@ static volatile uint32_t cfg_gen;               // bumped on every completed cfg
 // Frozen after cfg_load, before the window or renderer starts. Later resizes must use the same console
 // mode and aspect as the running game even if the player saved different settings for the next run.
 static struct { const char *name, *value; } startup[] = {
-    {"CRAFTED_OPERATION_MODE"}, {"CRAFTED_LANG"}, {"CRAFTED_ANISO"},
+    {"CRAFTED_OPERATION_MODE"}, {"CRAFTED_LANG"},
     {"CRAFTED_OUTPUT_DEVICE"}, {"CRAFTED_GAME_ASPECT"},
 };
 static int load_failed;
@@ -309,6 +309,8 @@ const char *cfg_aa_normalize(const char *v) { return cfg_aa_canonical(v); }
 int cfg_aa(void) { return cfg_aa_mode(cfg_value("CRAFTED_AA")); }
 const char *cfg_glyphs_normalize(const char *v) { return cfg_glyphs_canonical(v); }
 int cfg_glyphs(void) { return cfg_glyphs_mode(cfg_value("CRAFTED_GLYPHS")); }
+int cfg_vignette(void) { return cfg_onoff_mode(cfg_value("CRAFTED_VIGNETTE")); }
+int cfg_sharpen(void) { return cfg_sharpen_parse(cfg_value("CRAFTED_SHARPEN")); }
 
 int rt_knob(const char *name, const char *def) {
     char key[64];

@@ -116,6 +116,8 @@ static const LocaleEntry locale_table[] = {
     {"row.aniso", "Anisotropic filtering", "Filtro anisotrópico"},
     {"row.brightness", "Brightness", "Brillo"},
     {"row.saturation", "Saturation", "Saturación"},
+    {"row.sharpen", "Sharpening", "Nitidez"},
+    {"row.vignette", "Vignette", "Viñeta"},
     {"row.dof", "Depth of field", "Profundidad de campo"},
     {"row.aa", "Anti-aliasing", "Antialiasing"},
     {"row.shadows", "Shadows", "Sombras"},
@@ -275,15 +277,25 @@ static const LocaleEntry locale_table[] = {
      "sigue el comportamiento de Switch. Se aplica con Aplicar."},
     {"help.ANISO",
      "Keeps tiled textures sharper at an angle. Higher levels can cost GPU time. Game keeps the original filtering. "
-     "Applies the next time you start the game.",
+     "Off disables the added filtering. Takes effect on Apply.",
      "Mantiene las texturas repetidas más nítidas en ángulo. Los niveles altos pueden costar tiempo de GPU. Juego "
-     "conserva el filtrado original. Se aplica la próxima vez que inicies el juego."},
+     "conserva el filtrado original. No: desactiva el filtrado añadido. Se aplica con Aplicar."},
     {"help.BRIGHTNESS",
      "Adjusts the final picture. 100% keeps the original brightness. Takes effect on Apply.",
      "Ajusta la imagen final. 100% conserva el brillo original. Se aplica con Aplicar."},
     {"help.SATURATION",
      "Adjusts the colours' intensity. 0% is grey, 100% keeps the original colours. Takes effect on Apply.",
      "Ajusta la intensidad de los colores. 0% es gris, 100% conserva los colores originales. Se aplica con Aplicar."},
+    {"help.SHARPEN",
+     "Sharpens the final picture. Off keeps the image unchanged. Higher values add a stronger edge boost. Takes "
+     "effect on Apply.",
+     "Aumenta la nitidez de la imagen final. No: mantiene la imagen tal cual. Los valores altos añaden un realce de "
+     "bordes más fuerte. Se aplica con Aplicar."},
+    {"help.VIGNETTE",
+     "Adds a soft darkening around the edges of the final picture. Off keeps the whole picture at full brightness. "
+     "Takes effect on Apply.",
+     "Añade un oscurecimiento suave alrededor de los bordes de la imagen final. No: mantiene toda la imagen a pleno "
+     "brillo. Se aplica con Aplicar."},
     {"help.DOF",
      "Off disables depth of field for a sharper image and better performance. Native keeps the Switch blur scale. "
      "Full scales depth-of-field blur with resolution. Takes effect on Apply.",

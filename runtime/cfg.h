@@ -107,7 +107,7 @@ static inline int cfg_aa_mode(const char *v) {
 const char *cfg_aa_normalize(const char *v);
 int cfg_aa(void);
 
-// On/off graphics switches (CRAFTED_SHADOWS, CRAFTED_BLOOM): on/1/true -> "on",
+// On/off graphics switches (CRAFTED_SHADOWS, CRAFTED_BLOOM, CRAFTED_VIGNETTE): on/1/true -> "on",
 // off/0/false -> "off"; an unrecognized value falls back to "on".
 static inline const char *cfg_onoff_canonical(const char *v) {
     if (!v || !*v) return "on";
@@ -115,6 +115,51 @@ static inline const char *cfg_onoff_canonical(const char *v) {
     return "on";
 }
 static inline int cfg_onoff_mode(const char *v) { return !cfg_ci_eq(cfg_onoff_canonical(v), "off"); }
+static inline const char *cfg_vignette_normalize(const char *v) { return cfg_onoff_canonical(v); }
+int cfg_vignette(void);
+
+// CRAFTED_SHARPEN: final picture sharpening in percent, 0 (off) to 100, default 0. Values outside the range are
+// clamped; empty or non-numeric values fall back to 0.
+#define CFG_SHARPEN_MIN 0
+#define CFG_SHARPEN_MAX 100
+static inline int cfg_sharpen_clamp(int pct) {
+    return pct < CFG_SHARPEN_MIN ? CFG_SHARPEN_MIN : pct > CFG_SHARPEN_MAX ? CFG_SHARPEN_MAX : pct;
+}
+static inline int cfg_sharpen_parse(const char *v) {
+    if (!v) return 0;
+    while (*v == ' ' || *v == '\t') v++;
+    if (!*v) return 0;
+    int neg = 0;
+    if (*v == '-') neg = 1, v++;
+    else if (*v == '+') v++;
+    if (*v < '0' || *v > '9') return 0;
+    long n = 0;
+    while (*v >= '0' && *v <= '9') {
+        if (n < 100000) n = n * 10 + (*v - '0');
+        v++;
+    }
+    while (*v == ' ' || *v == '\t') v++;
+    if (*v == '%') v++;
+    while (*v == ' ' || *v == '\t') v++;
+    if (*v) return 0;
+    return cfg_sharpen_clamp((int)(neg ? -n : n));
+}
+int cfg_sharpen(void);
+
+// CRAFTED_ANISO (vk_texture.c): anisotropic filtering override. Canonical values: game, off, 2, 4, 8, 16. Aliases
+// 0/1/1x/none/off -> off; 2x/4x/8x/16x -> 2/4/8/16; empty or unknown -> game.
+static inline const char *cfg_aniso_canonical(const char *v) {
+    if (!v || !*v) return "game";
+    if (cfg_ci_eq(v, "game") || cfg_ci_eq(v, "auto") || cfg_ci_eq(v, "default")) return "game";
+    if (cfg_ci_eq(v, "off") || cfg_ci_eq(v, "none") || cfg_ci_eq(v, "1x") || (v[0] == '0' && !v[1]) ||
+        (v[0] == '1' && !v[1]))
+        return "off";
+    if (cfg_ci_eq(v, "2x") || (v[0] == '2' && !v[1])) return "2";
+    if (cfg_ci_eq(v, "4x") || (v[0] == '4' && !v[1])) return "4";
+    if (cfg_ci_eq(v, "8x") || (v[0] == '8' && !v[1])) return "8";
+    if (cfg_ci_eq(v, "16x") || (v[0] == '1' && v[1] == '6' && !v[2])) return "16";
+    return "game";
+}
 
 // CRAFTED_GLYPHS: the controller button icons drawn on screen. Canonical values: auto, xbox, dualsense, switch,
 // steamdeck, generic; aliases are matched without case (xboxone/xinput -> xbox; ps/ps4/ps5/playstation/dualshock ->

@@ -430,7 +430,7 @@ int main(int argc, char **argv) {
         CHECK(cfg_scene_scale_parse(scale_cases[i].in) == scale_cases[i].out);
     CHECK(cfg_scene_scale_clamp(20) == 50 && cfg_scene_scale_clamp(75) == 75 &&
           cfg_scene_scale_clamp(200) == 200 && cfg_scene_scale_clamp(300) == 200);
-    // The schema rows: preset selector first on Graphics (13 rows fit ROWS_MAX), scene scale steps up to 200%
+    // The schema rows: preset selector first on Graphics (15 rows fit ROWS_MAX), scene scale steps up to 200%
     const Row *scale_row = NULL, *preset_row = NULL;
     int scale_schema = -1, preset_schema = -1;
     for (int k = 0; k < settings_tabs[TAB_GRAPHICS].n; k++) {
@@ -1098,6 +1098,368 @@ int main(int argc, char **argv) {
     const char *nfail_es = locale_t_in(LOCALE_ES, "ui.notice.report_fail", NULL);
     CHECK(nfail_es && strstr(nfail_es, "diagnóstico") != NULL);
     test_language = "en-US";
+
+    // ---- CRAFTED_ANISO: game (default), off/1, 2x, 4x, 8x, 16x; config canonicalization, F1 row and launcher
+    CHECK(!strcmp(cfg_default_of("CRAFTED_ANISO"), "game"));
+    static const struct { const char *in, *canon; } aniso_cfg_cases[] = {
+        {NULL, "game"}, {"", "game"}, {"game", "game"}, {"Game", "game"}, {"GAME", "game"}, {"auto", "game"},
+        {"default", "game"}, {"banana", "game"}, {"3", "game"}, {"x2", "game"},
+        {"off", "off"}, {"OFF", "off"}, {"Off", "off"}, {"1", "off"}, {"1x", "off"}, {"1X", "off"}, {"none", "off"},
+        {"0", "off"},
+        {"2", "2"}, {"2x", "2"}, {"2X", "2"}, {"4", "4"}, {"4x", "4"}, {"4X", "4"},
+        {"8", "8"}, {"8x", "8"}, {"8X", "8"}, {"16", "16"}, {"16x", "16"}, {"16X", "16"},
+    };
+    for (unsigned i = 0; i < sizeof aniso_cfg_cases / sizeof *aniso_cfg_cases; i++)
+        CHECK(!strcmp(cfg_aniso_canonical(aniso_cfg_cases[i].in), aniso_cfg_cases[i].canon));
+    const Row *aniso_row = NULL;
+    for (int k = 0; k < settings_tabs[TAB_GRAPHICS].n; k++)
+        if (!strcmp(settings_tabs[TAB_GRAPHICS].rows[k].key, "CRAFTED_ANISO"))
+            aniso_row = &settings_tabs[TAB_GRAPHICS].rows[k];
+    CHECK(aniso_row != NULL && settings_tabs[TAB_GRAPHICS].n <= ROWS_MAX && ROWS_MAX == 16);
+    if (aniso_row) {
+        static const char *const aniso_values[6] = {"game", "off", "2", "4", "8", "16"};
+        static const char *const aniso_names[6] = {"Game", "Off", "2x", "4x", "8x", "16x"};
+        CHECK(!strcmp(aniso_row->label, "Anisotropic filtering") && aniso_row->n == 6 &&
+              aniso_row->choices != NULL && aniso_row->restart == 0 && aniso_row->apply == NULL);
+        for (int k = 0; k < 6; k++)
+            CHECK(!strcmp(aniso_row->choices[k].value, aniso_values[k]) &&
+                  !strcmp(aniso_row->choices[k].name, aniso_names[k]));
+        CHECK(strstr(aniso_row->desc, "Game keeps the original filtering.") != NULL);
+        CHECK(strstr(aniso_row->desc, "Off disables the added filtering.") != NULL);
+        CHECK(strstr(aniso_row->desc, "Takes effect on Apply.") != NULL);
+        CHECK(!strstr(aniso_row->desc, "next time you start"));
+    }
+    char an_help[600];
+    const char *an_en_help = prefs_help(1, find(1, "Anisotropic filtering"), an_help, sizeof an_help);
+    CHECK(strstr(an_en_help, "Game keeps the original filtering.") &&
+          !strstr(an_en_help, "Takes effect on Apply."));
+    int aniso = find(1, "Anisotropic filtering");
+    CHECK(aniso >= 0);
+    prefs_discard();
+    static const struct { const char *ini; const char *shown; int idx; } aniso_ini_cases[] = {
+        {"# aniso\n", "Game", 0},
+        {"# aniso\naniso =\n", "Game", 0},
+        {"# aniso\naniso = game\n", "Game", 0},
+        {"# aniso\naniso = GAME\n", "Game", 0},
+        {"# aniso\naniso = banana\n", "Game", 0},
+        {"# aniso\naniso = off\n", "Off", 1},
+        {"# aniso\naniso = OFF\n", "Off", 1},
+        {"# aniso\naniso = 1\n", "Off", 1},
+        {"# aniso\naniso = 1x\n", "Off", 1},
+        {"# aniso\naniso = 0\n", "Off", 1},
+        {"# aniso\naniso = 2\n", "2x", 2},
+        {"# aniso\naniso = 2x\n", "2x", 2},
+        {"# aniso\naniso = 4x\n", "4x", 3},
+        {"# aniso\naniso = 8\n", "8x", 4},
+        {"# aniso\naniso = 8X\n", "8x", 4},
+        {"# aniso\naniso = 16\n", "16x", 5},
+        {"# aniso\naniso = 16x\n", "16x", 5},
+    };
+    for (unsigned i = 0; i < sizeof aniso_ini_cases / sizeof *aniso_ini_cases; i++) {
+        CHECK(!write_file_atomic(p, aniso_ini_cases[i].ini, strlen(aniso_ini_cases[i].ini)));
+        prefs_load();
+        prefs_position(1, aniso, &pos, &cnt);
+        CHECK(pos == aniso_ini_cases[i].idx && cnt == 6 && !prefs_pending(1, aniso) &&
+              !strcmp(prefs_value(1, aniso, b, sizeof b), aniso_ini_cases[i].shown));
+    }
+    {
+        const char *ini = "# aniso step\naniso = 1\n";
+        CHECK(!write_file_atomic(p, ini, strlen(ini)));
+        prefs_load();
+        prefs_step(1, aniso, 1, 0);   // off -> 2x
+        CHECK(prefs_pending(1, aniso) && !strcmp(prefs_value(1, aniso, b, sizeof b), "2x"));
+        prefs_step(1, aniso, 1, 0);
+        prefs_step(1, aniso, 1, 0);
+        prefs_step(1, aniso, 1, 0);
+        CHECK(prefs_pending(1, aniso) && !strcmp(prefs_value(1, aniso, b, sizeof b), "16x"));
+        prefs_step(1, aniso, 1, 0);   // already at 16x: stays
+        CHECK(!strcmp(prefs_value(1, aniso, b, sizeof b), "16x"));
+        CHECK(prefs_apply() == 1 && prefs_pending_count() == 0);
+        free(txt);
+        txt = read_file(p, NULL);
+        CHECK(txt && strstr(txt, "aniso = 16\n") && strstr(txt, "# aniso step"));
+        free(txt);
+        txt = NULL;
+        prefs_load();
+        prefs_position(1, aniso, &pos, &cnt);
+        CHECK(pos == 5 && !prefs_pending(1, aniso) && !strcmp(prefs_value(1, aniso, b, sizeof b), "16x"));
+        prefs_step(1, aniso, 1, 1);   // wrap to game
+        CHECK(prefs_pending(1, aniso) && !strcmp(prefs_value(1, aniso, b, sizeof b), "Game"));
+        prefs_discard();
+        // An alias shows its canonical choice, steps from it, and Apply writes the canonical value
+        const char *ini2 = "# aniso apply\naniso = 2x\n";
+        CHECK(!write_file_atomic(p, ini2, strlen(ini2)));
+        prefs_load();
+        prefs_position(1, aniso, &pos, &cnt);
+        CHECK(pos == 2 && !strcmp(prefs_value(1, aniso, b, sizeof b), "2x") && !prefs_pending(1, aniso));
+        prefs_step(1, aniso, 1, 0);
+        prefs_step(1, aniso, 1, 0);
+        prefs_step(1, aniso, 1, 0);
+        CHECK(prefs_apply() == 1);
+        free(txt);
+        txt = read_file(p, NULL);
+        CHECK(txt && strstr(txt, "aniso = 16\n") && !strstr(txt, "2x") && strstr(txt, "# aniso apply"));
+        free(txt);
+        txt = NULL;
+        // Restore defaults stages Game for aniso and the sharpen/vignette defaults
+        prefs_reset_tab(1);
+        CHECK(!strcmp(prefs_value(1, aniso, b, sizeof b), "Game") && prefs_pending(1, aniso));
+        prefs_discard();
+    }
+    // ---- CRAFTED_SHARPEN: 0 (off) to 100 in steps of 25, live; parsing/clamping, F1 row and launcher
+    CHECK(!strcmp(cfg_default_of("CRAFTED_SHARPEN"), "0"));
+    CHECK(CFG_SHARPEN_MIN == 0 && CFG_SHARPEN_MAX == 100);
+    static const struct { const char *in; int out; } sharpen_cases[] = {
+        {NULL, 0}, {"", 0}, {"abc", 0}, {"abc%", 0}, {"%", 0}, {"12x", 0},
+        {"0", 0}, {"0%", 0}, {" 0 ", 0}, {"25", 25}, {"25%", 25}, {"30", 30}, {"50", 50}, {"50%", 50},
+        {"75", 75}, {"100", 100}, {"100%", 100}, {"+50", 50}, {" 75 % ", 75},
+        {"-10", 0}, {"-1%", 0}, {"101", 100}, {"150", 100}, {"999", 100},
+    };
+    for (unsigned i = 0; i < sizeof sharpen_cases / sizeof *sharpen_cases; i++)
+        CHECK(cfg_sharpen_parse(sharpen_cases[i].in) == sharpen_cases[i].out);
+    CHECK(cfg_sharpen_clamp(-5) == 0 && cfg_sharpen_clamp(40) == 40 &&
+          cfg_sharpen_clamp(100) == 100 && cfg_sharpen_clamp(140) == 100);
+    const Row *sharpen_row = NULL;
+    for (int k = 0; k < settings_tabs[TAB_GRAPHICS].n; k++)
+        if (!strcmp(settings_tabs[TAB_GRAPHICS].rows[k].key, "CRAFTED_SHARPEN"))
+            sharpen_row = &settings_tabs[TAB_GRAPHICS].rows[k];
+    CHECK(sharpen_row != NULL && sharpen_row != aniso_row);
+    if (sharpen_row) {
+        static const char *const sharpen_values[5] = {"0", "25", "50", "75", "100"};
+        static const char *const sharpen_names[5] = {"Off", "25%", "50%", "75%", "100%"};
+        CHECK(!strcmp(sharpen_row->label, "Sharpening") && sharpen_row->choices == sharpen_choices &&
+              sharpen_row->n == 5);
+        CHECK(!sharpen_row->restart && !sharpen_row->apply && !sharpen_row->act && sharpen_row->bind == 0);
+        CHECK(strstr(sharpen_row->desc, "Sharpens the final picture.") != NULL &&
+              strstr(sharpen_row->desc, "Off keeps the image unchanged.") != NULL &&
+              strstr(sharpen_row->desc, "Takes effect on Apply.") != NULL &&
+              !strstr(sharpen_row->desc, "next time you start"));
+        for (int k = 0; k < 5; k++)
+            CHECK(!strcmp(sharpen_choices[k].value, sharpen_values[k]) &&
+                  !strcmp(sharpen_choices[k].name, sharpen_names[k]));
+    }
+    int sharpen = find(1, "Sharpening");
+    CHECK(sharpen >= 0);
+    char sh_help[600];
+    const char *sh_en_help = prefs_help(1, sharpen, sh_help, sizeof sh_help);
+    CHECK(strstr(sh_en_help, "Sharpens the final picture.") && !strstr(sh_en_help, "Takes effect on Apply."));
+    prefs_discard();
+    {
+        const char *ini = "# sharpen check\nshadows = off\n";
+        CHECK(!write_file_atomic(p, ini, strlen(ini)));
+        prefs_load();
+        prefs_position(1, sharpen, &pos, &cnt);
+        CHECK(pos == 0 && cnt == 5 && !strcmp(prefs_value(1, sharpen, b, sizeof b), "Off") &&
+              !prefs_pending(1, sharpen));
+        prefs_step(1, sharpen, 1, 0);
+        CHECK(!strcmp(prefs_value(1, sharpen, b, sizeof b), "25%") && prefs_pending(1, sharpen));
+        prefs_step(1, sharpen, 1, 0);
+        CHECK(!strcmp(prefs_value(1, sharpen, b, sizeof b), "50%") && prefs_pending(1, sharpen));
+        prefs_step(1, sharpen, 1, 0);
+        CHECK(!strcmp(prefs_value(1, sharpen, b, sizeof b), "75%"));
+        prefs_step(1, sharpen, 1, 0);
+        CHECK(!strcmp(prefs_value(1, sharpen, b, sizeof b), "100%"));
+        prefs_step(1, sharpen, 1, 0);   // already at 100%: stays
+        CHECK(!strcmp(prefs_value(1, sharpen, b, sizeof b), "100%") && prefs_pending(1, sharpen));
+        prefs_step(1, sharpen, 1, 1);   // wrap to Off, the value in use: nothing pending
+        CHECK(!strcmp(prefs_value(1, sharpen, b, sizeof b), "Off") && !prefs_pending(1, sharpen));
+        prefs_step(1, sharpen, -1, 1);  // wrap back to 100%
+        CHECK(!strcmp(prefs_value(1, sharpen, b, sizeof b), "100%") && prefs_pending(1, sharpen));
+        for (int k = 0; k < 4; k++) prefs_step(1, sharpen, -1, 0);   // 100 -> 75 -> 50 -> 25 -> Off
+        CHECK(!strcmp(prefs_value(1, sharpen, b, sizeof b), "Off") && !prefs_pending(1, sharpen));
+        for (int k = 0; k < 2; k++) prefs_step(1, sharpen, 1, 0);   // Off -> 25% -> 50%
+        CHECK(prefs_pending(1, sharpen) && prefs_pending_count() == 1 &&
+              !strcmp(prefs_value(1, sharpen, b, sizeof b), "50%"));
+        CHECK(prefs_apply() == 1 && prefs_pending_count() == 0);
+        free(txt);
+        txt = read_file(p, NULL);
+        CHECK(txt && strstr(txt, "sharpen = 50\n") && strstr(txt, "# sharpen check") &&
+              strstr(txt, "shadows = off"));
+        free(txt);
+        txt = NULL;
+        prefs_load();   // persists across a fresh load
+        prefs_position(1, sharpen, &pos, &cnt);
+        CHECK(pos == 2 && cnt == 5 && !strcmp(prefs_value(1, sharpen, b, sizeof b), "50%") &&
+              !prefs_pending(1, sharpen));
+    }
+    static const struct { const char *ini; const char *shown; int idx; } sharpen_ini_cases[] = {
+        {"# sharpen\n", "Off", 0},
+        {"# sharpen\nsharpen = 0\n", "Off", 0},
+        {"# sharpen\nsharpen = 0%\n", "Off", 0},
+        {"# sharpen\nsharpen = 25\n", "25%", 1},
+        {"# sharpen\nsharpen = 25%\n", "25%", 1},
+        {"# sharpen\nsharpen = 50\n", "50%", 2},
+        {"# sharpen\nsharpen = 75\n", "75%", 3},
+        {"# sharpen\nsharpen = 100\n", "100%", 4},
+        {"# sharpen\nsharpen = 100%\n", "100%", 4},
+        {"# sharpen\nsharpen = 150\n", "100%", 4},          // clamped high
+        {"# sharpen\nsharpen = -5\n", "Off", 0},            // clamped low
+        {"# sharpen\nsharpen = banana\n", "Off", 0},        // invalid -> off
+        {"# sharpen\nsharpen = 30\n", "Custom (30%)", -1},  // between ticks
+    };
+    for (unsigned i = 0; i < sizeof sharpen_ini_cases / sizeof *sharpen_ini_cases; i++) {
+        CHECK(!write_file_atomic(p, sharpen_ini_cases[i].ini, strlen(sharpen_ini_cases[i].ini)));
+        prefs_load();
+        prefs_position(1, sharpen, &pos, &cnt);
+        CHECK(pos == sharpen_ini_cases[i].idx && cnt == 5 && !prefs_pending(1, sharpen) &&
+              !strcmp(prefs_value(1, sharpen, b, sizeof b), sharpen_ini_cases[i].shown));
+    }
+    {
+        const char *ini = "# sharpen step\nsharpen = 30\n";
+        CHECK(!write_file_atomic(p, ini, strlen(ini)));
+        prefs_load();
+        prefs_step(1, sharpen, 1, 0);
+        CHECK(!strcmp(prefs_value(1, sharpen, b, sizeof b), "50%") && prefs_pending(1, sharpen));
+        prefs_discard();
+        prefs_step(1, sharpen, -1, 0);
+        CHECK(!strcmp(prefs_value(1, sharpen, b, sizeof b), "25%") && prefs_pending(1, sharpen));
+        prefs_discard();
+        CHECK(!prefs_pending(1, sharpen) && !strcmp(prefs_value(1, sharpen, b, sizeof b), "Custom (30%)"));
+        prefs_step(1, sharpen, 1, 0);
+        prefs_reset_tab(1);   // restore defaults stages Off for sharpen
+        CHECK(!strcmp(prefs_value(1, sharpen, b, sizeof b), "Off") && prefs_apply() == 1);
+        free(txt);
+        txt = read_file(p, NULL);
+        CHECK(txt && strstr(txt, "sharpen = 0\n"));
+        free(txt);
+        txt = NULL;
+    }
+    // ---- CRAFTED_VIGNETTE: on (default) / off, live; F1 row and launcher
+    CHECK(!strcmp(cfg_default_of("CRAFTED_VIGNETTE"), "on"));
+    CHECK(!strcmp(cfg_vignette_normalize(NULL), "on") && !strcmp(cfg_vignette_normalize("off"), "off") &&
+          !strcmp(cfg_vignette_normalize("0"), "off") && !strcmp(cfg_vignette_normalize("on"), "on") &&
+          !strcmp(cfg_vignette_normalize("false"), "off") && !strcmp(cfg_vignette_normalize("1"), "on") &&
+          !strcmp(cfg_vignette_normalize("banana"), "on"));
+    const Row *vignette_row = NULL;
+    for (int k = 0; k < settings_tabs[TAB_GRAPHICS].n; k++)
+        if (!strcmp(settings_tabs[TAB_GRAPHICS].rows[k].key, "CRAFTED_VIGNETTE"))
+            vignette_row = &settings_tabs[TAB_GRAPHICS].rows[k];
+    CHECK(vignette_row != NULL && vignette_row != aniso_row && vignette_row != sharpen_row);
+    if (vignette_row) {
+        CHECK(!strcmp(vignette_row->label, "Vignette") && vignette_row->choices == onoff_choices &&
+              vignette_row->n == 2);
+        CHECK(!vignette_row->restart && !vignette_row->apply && !vignette_row->act && vignette_row->bind == 0);
+        CHECK(strstr(vignette_row->desc, "Adds a soft darkening around the edges of the final picture.") != NULL &&
+              strstr(vignette_row->desc, "Off keeps the whole picture at full brightness.") != NULL &&
+              strstr(vignette_row->desc, "Takes effect on Apply.") != NULL &&
+              !strstr(vignette_row->desc, "next time you start"));
+        CHECK(!strcmp(onoff_choices[0].value, "on") && !strcmp(onoff_choices[0].name, "On") &&
+              !strcmp(onoff_choices[1].value, "off") && !strcmp(onoff_choices[1].name, "Off"));
+    }
+    int vignette = find(1, "Vignette");
+    CHECK(vignette >= 0);
+    prefs_discard();
+    {
+        const char *ini = "# vignette check\nshadows = off\n";
+        CHECK(!write_file_atomic(p, ini, strlen(ini)));
+        prefs_load();
+        prefs_position(1, vignette, &pos, &cnt);
+        CHECK(pos == 0 && cnt == 2 && !strcmp(prefs_value(1, vignette, b, sizeof b), "On") &&
+              !prefs_pending(1, vignette));
+        prefs_step(1, vignette, 1, 0);
+        CHECK(!strcmp(prefs_value(1, vignette, b, sizeof b), "Off") && prefs_pending(1, vignette));
+        prefs_step(1, vignette, 1, 0);   // already at Off: stays
+        CHECK(!strcmp(prefs_value(1, vignette, b, sizeof b), "Off") && prefs_pending(1, vignette));
+        prefs_step(1, vignette, 1, 1);   // wrap to On, the value in use: nothing pending
+        CHECK(!strcmp(prefs_value(1, vignette, b, sizeof b), "On") && !prefs_pending(1, vignette));
+        prefs_step(1, vignette, -1, 1);  // wrap back to Off
+        CHECK(!strcmp(prefs_value(1, vignette, b, sizeof b), "Off") && prefs_pending(1, vignette));
+        CHECK(prefs_pending_count() == 1 && prefs_apply() == 1 && prefs_pending_count() == 0);
+        free(txt);
+        txt = read_file(p, NULL);
+        CHECK(txt && strstr(txt, "vignette = off\n") && strstr(txt, "# vignette check") &&
+              strstr(txt, "shadows = off"));
+        free(txt);
+        txt = NULL;
+        prefs_load();
+        prefs_position(1, vignette, &pos, &cnt);
+        CHECK(pos == 1 && cnt == 2 && !strcmp(prefs_value(1, vignette, b, sizeof b), "Off") &&
+              !prefs_pending(1, vignette));
+        prefs_reset_tab(1);
+        CHECK(!strcmp(prefs_value(1, vignette, b, sizeof b), "On") && prefs_apply() == 1);
+        free(txt);
+        txt = read_file(p, NULL);
+        CHECK(txt && strstr(txt, "vignette = on\n"));
+        free(txt);
+        txt = NULL;
+    }
+    static const struct { const char *alias, *label; int idx; } vignette_cases[] = {
+        {"on", "On", 0}, {"ON", "On", 0}, {"1", "On", 0}, {"true", "On", 0},
+        {"off", "Off", 1}, {"OFF", "Off", 1}, {"0", "Off", 1}, {"false", "Off", 1},
+    };
+    for (unsigned i = 0; i < sizeof vignette_cases / sizeof *vignette_cases; i++) {
+        char ini[128];
+        int len = snprintf(ini, sizeof ini, "# vignette alias\nvignette = %s\n", vignette_cases[i].alias);
+        CHECK(!write_file_atomic(p, ini, (size_t)len));
+        prefs_load();
+        prefs_position(1, vignette, &pos, &cnt);
+        CHECK(pos == vignette_cases[i].idx && cnt == 2 && !prefs_pending(1, vignette) &&
+              !strcmp(prefs_value(1, vignette, b, sizeof b), vignette_cases[i].label));
+    }
+    // ---- EN/ES parity for the new rows: runtime table (F1) and launcher table carry the same strings
+    const LocaleEntry *r_sharpen = locale_find_key("row.sharpen");
+    const LocaleEntry *r_vignette = locale_find_key("row.vignette");
+    const LocaleEntry *h_sharpen = locale_find_key("help.SHARPEN");
+    const LocaleEntry *h_vignette = locale_find_key("help.VIGNETTE");
+    const LocaleEntry *h_aniso = locale_find_key("help.ANISO");
+    CHECK(r_sharpen && !strcmp(r_sharpen->en, "Sharpening") && !strcmp(r_sharpen->es, "Nitidez"));
+    CHECK(r_vignette && !strcmp(r_vignette->en, "Vignette") && !strcmp(r_vignette->es, "Viñeta"));
+    CHECK(h_sharpen && sharpen_row && !strcmp(h_sharpen->en, sharpen_row->desc));
+    CHECK(h_vignette && vignette_row && !strcmp(h_vignette->en, vignette_row->desc));
+    CHECK(h_aniso && aniso_row && !strcmp(h_aniso->en, aniso_row->desc));
+    CHECK(!strcmp(ui_key_name(UI_LABEL_SHARPEN), "schema.label.sharpen") &&
+          r_sharpen && !strcmp(ui_en_text(UI_LABEL_SHARPEN), r_sharpen->en) &&
+          !strcmp(ui_es_text(UI_LABEL_SHARPEN), r_sharpen->es));
+    CHECK(!strcmp(ui_key_name(UI_LABEL_VIGNETTE), "schema.label.vignette") &&
+          r_vignette && !strcmp(ui_en_text(UI_LABEL_VIGNETTE), r_vignette->en) &&
+          !strcmp(ui_es_text(UI_LABEL_VIGNETTE), r_vignette->es));
+    CHECK(!strcmp(ui_key_name(UI_HELP_SHARPEN), "schema.help.sharpen") &&
+          h_sharpen && !strcmp(ui_en_text(UI_HELP_SHARPEN), h_sharpen->en) &&
+          !strcmp(ui_es_text(UI_HELP_SHARPEN), h_sharpen->es));
+    CHECK(!strcmp(ui_key_name(UI_HELP_VIGNETTE), "schema.help.vignette") &&
+          h_vignette && !strcmp(ui_en_text(UI_HELP_VIGNETTE), h_vignette->en) &&
+          !strcmp(ui_es_text(UI_HELP_VIGNETTE), h_vignette->es));
+    CHECK(!strcmp(ui_key_name(UI_HELP_ANISO), "schema.help.aniso") &&
+          h_aniso && !strcmp(ui_en_text(UI_HELP_ANISO), h_aniso->en) &&
+          !strcmp(ui_es_text(UI_HELP_ANISO), h_aniso->es));
+    // Runtime Spanish text for the new rows, choices and help
+    test_language = "es";
+    CHECK(!strcmp(menu_label("Sharpening"), "Nitidez") && !strcmp(menu_label("Vignette"), "Viñeta"));
+    CHECK(!strcmp(menu_label("Game"), "Juego") && !strcmp(menu_label("Off"), "No") &&
+          !strcmp(menu_label("On"), "Sí"));
+    const char *sh_es_help = menu_help("CRAFTED_SHARPEN", NULL);
+    const char *vg_es_help = menu_help("CRAFTED_VIGNETTE", NULL);
+    const char *an_es_help = menu_help("CRAFTED_ANISO", NULL);
+    CHECK(sh_es_help && strstr(sh_es_help, "nitidez") && strstr(sh_es_help, "Aplicar"));
+    CHECK(vg_es_help && strstr(vg_es_help, "oscurecimiento") && strstr(vg_es_help, "Aplicar"));
+    CHECK(an_es_help && strstr(an_es_help, "filtrado añadido") && strstr(an_es_help, "Aplicar"));
+    CHECK(!strcmp(menu_value("Custom (30%)", b, sizeof b), "Personalizado (30%)"));
+    test_language = "en-US";
+    // Launcher Spanish text for the new rows and their help
+    g_ui_lang = UI_LANG_ES;
+    g_ui_test_langid = 0x0C0A;
+    {
+        const char *ini = "# es check\n";
+        CHECK(!write_file_atomic(p, ini, strlen(ini)));
+        prefs_load();
+        int sh_es = find(1, "Nitidez"), vg_es = find(1, "Viñeta"), an_es = find(1, "Filtro anisotrópico");
+        CHECK(sh_es >= 0 && vg_es >= 0 && an_es >= 0);
+        char eh[600], vh[600];
+        CHECK(sh_es >= 0 && !strcmp(prefs_value(1, sh_es, b, sizeof b), "No") &&
+              strstr(prefs_help(1, sh_es, eh, sizeof eh), "Aumenta la nitidez de la imagen final") &&
+              !strstr(eh, "Se aplica con Aplicar."));
+        CHECK(vg_es >= 0 && !strcmp(prefs_value(1, vg_es, b, sizeof b), "Sí") &&
+              strstr(prefs_help(1, vg_es, vh, sizeof vh), "oscurecimiento suave") &&
+              !strstr(vh, "Se aplica con Aplicar."));
+        CHECK(an_es >= 0 && !strcmp(prefs_value(1, an_es, b, sizeof b), "Juego") &&
+              strstr(prefs_help(1, an_es, vh, sizeof vh), "No: desactiva el filtrado añadido"));
+        prefs_position(1, sh_es, &pos, &cnt);
+        CHECK(pos == 0 && cnt == 5);
+    }
+    g_ui_test_langid = 0x0409;
+    g_ui_lang = UI_LANG_EN;
+    prefs_discard();
+    prefs_load();
 
     printf(fails ? "%d failed\n" : "Launcher settings tests passed\n", fails);
     return fails != 0;

@@ -267,6 +267,8 @@ typedef enum {
     UI_LABEL_AA,
     UI_LABEL_SHADOWS,
     UI_LABEL_BLOOM,
+    UI_LABEL_SHARPEN,
+    UI_LABEL_VIGNETTE,
     UI_LABEL_MASTER_VOLUME,
     UI_LABEL_GAME_MIX,
     UI_LABEL_MUSIC,
@@ -353,6 +355,8 @@ typedef enum {
     UI_HELP_AA,
     UI_HELP_SHADOWS,
     UI_HELP_BLOOM,
+    UI_HELP_SHARPEN,
+    UI_HELP_VIGNETTE,
     UI_HELP_VOLUME,
     UI_HELP_GAME_VOLUME,
     UI_HELP_MUSIC_VOLUME,
@@ -637,6 +641,8 @@ static inline const char *ui_key_name(UiKey k) {
         "schema.label.aa",   // UI_LABEL_AA
         "schema.label.shadows",   // UI_LABEL_SHADOWS
         "schema.label.bloom",   // UI_LABEL_BLOOM
+        "schema.label.sharpen",   // UI_LABEL_SHARPEN
+        "schema.label.vignette",   // UI_LABEL_VIGNETTE
         "schema.label.master_volume",   // UI_LABEL_MASTER_VOLUME
         "schema.label.game_mix",   // UI_LABEL_GAME_MIX
         "schema.label.music",   // UI_LABEL_MUSIC
@@ -723,6 +729,8 @@ static inline const char *ui_key_name(UiKey k) {
         "schema.help.aa",   // UI_HELP_AA
         "schema.help.shadows",   // UI_HELP_SHADOWS
         "schema.help.bloom",   // UI_HELP_BLOOM
+        "schema.help.sharpen",   // UI_HELP_SHARPEN
+        "schema.help.vignette",   // UI_HELP_VIGNETTE
         "schema.help.volume",   // UI_HELP_VOLUME
         "schema.help.game_volume",   // UI_HELP_GAME_VOLUME
         "schema.help.music_volume",   // UI_HELP_MUSIC_VOLUME
@@ -1003,6 +1011,8 @@ static inline const char *ui_en_text(UiKey k) {
         "Anti-aliasing",
         "Shadows",
         "Bloom",
+        "Sharpening",
+        "Vignette",
         "Master volume",
         "Game mix",
         "Music",
@@ -1082,13 +1092,15 @@ static inline const char *ui_en_text(UiKey k) {
         "How much FSR sharpens the upscaled 3D scene. 0 turns its sharpening pass off. Takes effect on Apply.",
         "Experimental. Scales each side of the 3D scene against the game's own resolution, from 50% to 200%. Dynamic resolution uses this as its ceiling. The HUD keeps its resolution. Takes effect on Apply.",
         "Off keeps the internal 3D resolution fixed during gameplay and turns the engine's dynamic resolution off. On follows the Switch behavior. Takes effect on Apply.",
-        "Keeps tiled textures sharper at an angle. Higher levels can cost GPU time. Game keeps the original filtering. Applies the next time you start the game.",
+        "Keeps tiled textures sharper at an angle. Higher levels can cost GPU time. Game keeps the original filtering. Off disables the added filtering. Takes effect on Apply.",
         "Adjusts the final picture. 100% keeps the original brightness. Takes effect on Apply.",
         "Adjusts the colours' intensity. 0% is grey, 100% keeps the original colours. Takes effect on Apply.",
         "Off disables depth of field for a sharper image and better performance. Native keeps the Switch blur scale. Full scales depth-of-field blur with resolution. Takes effect on Apply.",
         "SMAA 1x smooths edges with a small cost. FXAA is cheaper and softer. Off disables anti-aliasing. Takes effect on Apply.",
         "Turns the scene's dynamic shadows on or off. Takes effect on Apply.",
         "Adds a soft glow around bright lights and highlights. Takes effect on Apply.",
+        "Sharpens the final picture. Off keeps the image unchanged. Higher values add a stronger edge boost. Takes effect on Apply.",
+        "Adds a soft darkening around the edges of the final picture. Off keeps the whole picture at full brightness. Takes effect on Apply.",
         "Adjusts all game audio. Muted is silence. Your system volume stays the same. Takes effect on Apply.",
         "Overall gameplay level after Music, Voices and Effects. Master volume also applies. Takes effect on Apply.",
         "Music routed through the game's music bus. Movie soundtracks follow Movie mix. Takes effect on Apply.",
@@ -1369,6 +1381,8 @@ static inline const char *ui_es_text(UiKey k) {
         "Antialiasing",
         "Sombras",
         "Resplandor",
+        "Nitidez",
+        "Viñeta",
         "Volumen general",
         "Audio del juego",
         "Música",
@@ -1448,13 +1462,15 @@ static inline const char *ui_es_text(UiKey k) {
         "Cuánto enfoca FSR la escena 3D reescalada. 0 desactiva su pase de enfoque. Se aplica con Aplicar.",
         "Experimental. Escala cada lado de la escena 3D respecto a la resolución del propio juego, de 50% a 200%. La resolución dinámica usa este valor como límite máximo. El HUD conserva su resolución. Se aplica con Aplicar.",
         "No mantiene fija la resolución interna 3D durante el juego y desactiva la resolución dinámica del motor. Sí sigue el comportamiento de Switch. Se aplica con Aplicar.",
-        "Mantiene las texturas repetidas más nítidas en ángulo. Los niveles altos pueden costar tiempo de GPU. Juego conserva el filtrado original. Se aplica la próxima vez que inicies el juego.",
+        "Mantiene las texturas repetidas más nítidas en ángulo. Los niveles altos pueden costar tiempo de GPU. Juego conserva el filtrado original. No: desactiva el filtrado añadido. Se aplica con Aplicar.",
         "Ajusta la imagen final. 100% conserva el brillo original. Se aplica con Aplicar.",
         "Ajusta la intensidad de los colores. 0% es gris, 100% conserva los colores originales. Se aplica con Aplicar.",
         "No: desactiva la profundidad de campo para una imagen más nítida y mejor rendimiento. Nativa mantiene la escala de desenfoque de Switch. Completa escala el desenfoque con la resolución. Se aplica con Aplicar.",
         "SMAA 1x suaviza los bordes con un coste pequeño. FXAA es más económico y suave. No desactiva el antialiasing. Se aplica con Aplicar.",
         "Activa o desactiva las sombras dinámicas de la escena. Se aplica con Aplicar.",
         "Añade un resplandor suave alrededor de luces y brillos. Se aplica con Aplicar.",
+        "Aumenta la nitidez de la imagen final. No: mantiene la imagen tal cual. Los valores altos añaden un realce de bordes más fuerte. Se aplica con Aplicar.",
+        "Añade un oscurecimiento suave alrededor de los bordes de la imagen final. No: mantiene toda la imagen a pleno brillo. Se aplica con Aplicar.",
         "Ajusta todo el audio del juego. Silencio no deja oír nada. El volumen del sistema no cambia. Se aplica con Aplicar.",
         "Nivel general del juego después de Música, Voces y Efectos. El volumen general también cuenta. Se aplica con Aplicar.",
         "Música que pasa por el bus de música del juego. Las bandas sonoras de los videos siguen Audio de videos. Se aplica con Aplicar.",
