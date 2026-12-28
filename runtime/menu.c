@@ -51,6 +51,7 @@
 #include "gfx_wsys.h"
 #include "host.h"
 #include "input.h"
+#include "locale.h"
 #include "menu.h"
 #include "menu_locale.h"
 #include "settings_model.h"
@@ -59,7 +60,7 @@
 
 // ---- the quit panel
 enum { ITEM_RESUME, ITEM_SETTINGS, ITEM_QUIT, ITEM_COUNT };
-static const char *const item_text[ITEM_COUNT] = {"Resume", "PC Settings", "Quit game"};
+static const char *const item_text[ITEM_COUNT] = {"ui.quit.resume", "ui.pc_settings", "ui.quit.quit"};
 
 // ---- state, written on the window thread
 enum { SCREEN_QUIT, SCREEN_SETTINGS };
@@ -594,7 +595,10 @@ _Static_assert(PAGE_H <= REF_H, "the page fits the height a panel is laid out in
 static int panel_w(int screen) { return screen == SCREEN_SETTINGS ? PAGE_W : QUIT_W; }
 static int panel_h(int screen) { return screen == SCREEN_SETTINGS ? PAGE_H : QUIT_H + (settings_any_restart_due() ? 10 : 0); }
 
-static const char *T(const char *s) { return menu_ascii(menu_label(s)); }   // the panels' text is ASCII
+// The panels' text is drawn in ASCII form. L reads a key of the locale table; E translates an English label, choice or
+// sentence that settings_schema.c and settings_model.c keep in canonical English.
+static const char *L(const char *key) { return menu_ascii(locale_t(key)); }
+static const char *E(const char *en) { return menu_ascii(locale_en(en)); }
 static void text_c(const Canvas *cv, float x, float w, float y, const char *s, Rgb c) {
     ui_text_c(cv, x, w, y, s, c, UI_FONT_BODY);
 }
@@ -734,7 +738,7 @@ static void page_mouse(const SDL_Event *e, float u, float v, int click, int righ
     if (v >= TABS_Y && v < TABS_Y + TAB_H && !right) {   // the tabs, the shoulder hints, or Map controls' way back
         if (!click) return;
         if (tab == TAB_MAP) {
-            if (u >= MARGIN && u < MARGIN + 2 + ui_text_w(T("Controls"))) back();
+            if (u >= MARGIN && u < MARGIN + 2 + ui_text_w(E("Controls"))) back();
             return;
         }
         int count = settings_tab_count(), tw = (PAGE_W - 2 * MARGIN - 2 * HINT_W) / count, x0 = MARGIN + HINT_W;
@@ -883,10 +887,9 @@ int menu_layout(int sw, int sh, int *w, int *h) {
     return 1;
 }
 
-// The title, at the left of the title band over a divider, with a DEBUG badge in its top right corner while
-// settings.ini turns the Debug tab on
+// The title, at the left of the title band over a divider
 static void header(const Canvas *cv, int w, const char *title) {
-    ui_text_ex(cv, MARGIN + 2, TITLE_Y, T(title), UI_TEXT, UI_FONT_TITLE);
+    ui_text_ex(cv, MARGIN + 2, TITLE_Y, title, UI_TEXT, UI_FONT_TITLE);
     divider(cv, MARGIN, HEAD_H, w - 2 * MARGIN);
 }
 
@@ -897,11 +900,12 @@ static void paint_quit(const Canvas *cv) {
         int y = ITEMS_Y + i * ITEM_H;
         if (i == sel) cursor(cv, MARGIN, y, QUIT_W - 2 * MARGIN, ITEM_H - 3);
         else button(cv, MARGIN, y, QUIT_W - 2 * MARGIN, ITEM_H - 3, NULL);
-        ui_text_c(cv, MARGIN, QUIT_W - 2 * MARGIN, y + 2.5f, T(item_text[i]), UI_TEXT,
+        ui_text_c(cv, MARGIN, QUIT_W - 2 * MARGIN, y + 2.5f, L(item_text[i]), UI_TEXT,
                   i == sel ? UI_FONT_BOLD : UI_FONT_BODY);
     }
     ui_text_c(cv, 0, QUIT_W, NOTE_Y, CRAFTED_GAME_TITLE, UI_TEXT3, UI_FONT_SMALL);
-    if (settings_any_restart_due()) ui_text_c(cv, 0, QUIT_W, NOTE_Y + 10, T("Restart to apply"), UI_WARN, UI_FONT_SMALL);
+    if (settings_any_restart_due())
+        ui_text_c(cv, 0, QUIT_W, NOTE_Y + 10, L("ui.restart_to_apply"), UI_WARN, UI_FONT_SMALL);
 }
 
 // Input names as input.c spells them ("RETURN / SPACE", "D-PAD UP") in title case ("Return / Space", "D-Pad Up"). A
@@ -927,7 +931,7 @@ static void paint_bind(const Canvas *cv, int a, int y, int selected) {
     char name[32];
     snprintf(name, sizeof name, "%s", input_action_label(a));
     title_case(name);
-    ui_text_at(cv, MARGIN + 6, y + 2, name, UI_TEXT);
+    ui_text_at(cv, MARGIN + 6, y + 2, E(name), UI_TEXT);
     int col = bind_col(a), capture = selected && ld(&g_capture);
     for (int d = BIND_KEY; d <= BIND_PAD; d++) {
         int x = d == BIND_KEY ? KEY_X : PAD_X, w = d == BIND_KEY ? KEY_W : PAD_W;
@@ -935,10 +939,10 @@ static void paint_bind(const Canvas *cv, int a, int y, int selected) {
         const char *v = buf;
         Rgb c = UI_TEXT2;
         if (d == BIND_PAD && !input_action_has_pad(a)) {
-            v = input_action_label(a)[0] == 'L' ? "L Stick" : "R Stick";
+            v = input_action_label(a)[0] == 'L' ? L("ui.map.lstick") : L("ui.map.rstick");
             c = UI_TEXT3;
         } else if (capture && d == col) {
-            v = d == BIND_KEY ? "Press a key" : "Press a button";
+            v = d == BIND_KEY ? L("ui.map.press_key") : L("ui.map.press_button");
             c = UI_ACCENT;
         } else {
             int32_t p = settings_shown_bind(a, d);
@@ -957,19 +961,20 @@ static const char *bind_desc(int a, char *buf, size_t cap) {
     char label[32];
     snprintf(label, sizeof label, "%s", input_action_label(a));
     title_case(label);
+    const char *name = locale_en(label);
     int dev = bind_col(a);
     char ok[32], clear[32];
     if (ld(&g_capture)) {
-        snprintf(buf, cap, dev == BIND_KEY ? "Press the key for %s. Escape cancels."
-                                           : "Press the gamepad button or trigger for %s. Escape cancels.", label);
+        const char *fmt = dev == BIND_KEY ? locale_t("ui.map.press_key_for") : locale_t("ui.map.press_button_for");
+        snprintf(buf, cap, fmt, name);
     } else if (ld(&settings_locked_binding) == 1 + a * 2 + dev) {
-        snprintf(buf, cap, "That input is locked to another action by an environment variable. Choose a different input.");
+        snprintf(buf, cap, "%s", locale_t("ui.map.locked"));
     } else if (cfg_from_env(input_bind_cfg(a, dev))) {
-        snprintf(buf, cap, "%s is set in the environment, which wins over this page.", input_bind_cfg(a, dev));
+        snprintf(buf, cap, locale_t("ui.help.env_override"), input_bind_cfg(a, dev));
     } else {
-        snprintf(buf, cap, "Left / Right pick a column. %s, then press the new key or button. %s or Delete clears.%s",
+        snprintf(buf, cap, locale_t("ui.map.hint"),
                  input_button_hint(INPUT_ACT_A, ok, sizeof ok), input_button_hint(INPUT_ACT_X, clear, sizeof clear),
-                 input_action_has_pad(a) ? "" : " The gamepad's stick always works.");
+                 input_action_has_pad(a) ? "" : locale_t("ui.map.hint_pad_always"));
     }
     return buf;
 }
@@ -979,43 +984,42 @@ static void row_help(const Canvas *cv, int tab, int sel, const Row *r) {
     int x = MARGIN + 4, w = PAGE_W - 2 * MARGIN - 8;
     const char *unused = r->act ? NULL : settings_row_unused(r);
     if (!r->act && cfg_from_env(r->key)) {
-        char note[160];
-        snprintf(note, sizeof note, "%s is set in the environment, which wins over this page.", r->key);
-        text_wrap(cv, x, DESC_Y, w, DESC_LINES, note, UI_WARN);
+        char note[192];
+        snprintf(note, sizeof note, locale_t("ui.help.env_override"), r->key);
+        text_wrap(cv, x, DESC_Y, w, DESC_LINES, menu_ascii(note), UI_WARN);
     } else if (!r->act && !ld(&settings_pending[tab][sel]) && settings_restart_due(tab, sel)) {
-        text_wrap(cv, x, DESC_Y, w, DESC_LINES, menu_spanish() ?
-                  "Guardado. El juego usa este valor desde su proximo inicio: sal del juego y vuelve a abrirlo." :
-                  "Saved. The game uses this value from its next start: quit the game and start it again.", UI_WARN);
+        text_wrap(cv, x, DESC_Y, w, DESC_LINES, L("ui.help.saved_restart"), UI_WARN);
     } else if (unused) {
-        text_wrap(cv, x, DESC_Y, w, DESC_LINES, unused, UI_WARN);
+        text_wrap(cv, x, DESC_Y, w, DESC_LINES, E(unused), UI_WARN);
     } else {
-        text_wrap(cv, x, DESC_Y, w, DESC_LINES, r->act ? r->desc : menu_ascii(menu_help(r->key, r->desc)), UI_TEXT2);
+        text_wrap(cv, x, DESC_Y, w, DESC_LINES,
+                  r->act ? E(r->desc) : menu_ascii(locale_help(r->key, r->desc)), UI_TEXT2);
     }
 }
 
 // The button bar's hints for what is on the page: B's, A's, and whether the tab switch shows
-static void bar_texts(const char **ok_text, const char **back_text, int *tabs) {
+static void bar_texts(const char **ok_key, const char **back_key, int *tabs) {
     *tabs = 0;
-    if (menu_previewing()) *ok_text = "Keep", *back_text = "Revert";
-    else if (ld(&g_prompt) == PROMPT_LEAVE) *ok_text = "Confirm", *back_text = "Keep editing";
-    else if (ld(&g_prompt) == PROMPT_FAILED) *ok_text = "OK", *back_text = "Back";
+    if (menu_previewing()) *ok_key = "ui.bar.keep", *back_key = "ui.bar.revert";
+    else if (ld(&g_prompt) == PROMPT_LEAVE) *ok_key = "ui.bar.confirm", *back_key = "ui.bar.keep_editing";
+    else if (ld(&g_prompt) == PROMPT_FAILED) *ok_key = "ui.bar.ok", *back_key = "ui.bar.back";
     else {
-        *ok_text = "Confirm", *back_text = "Back";
+        *ok_key = "ui.bar.confirm", *back_key = "ui.bar.back";
         *tabs = ld(&g_tab) != TAB_MAP && settings_tab_count() > 1;
     }
 }
 
 // The bar's text into line, and the units its B part (*back_w) and its B and A parts (*ok_end) take from its start
 static void bar_line(char *line, size_t cap, int *back_w, int *ok_end) {
-    const char *ok_text, *back_text;
+    const char *ok_key, *back_key;
     int tabs;
     char a[32], b[32], part[96];
-    bar_texts(&ok_text, &back_text, &tabs);
-    snprintf(part, sizeof part, "%s %s", input_button_hint(INPUT_ACT_B, b, sizeof b), T(back_text));
+    bar_texts(&ok_key, &back_key, &tabs);
+    snprintf(part, sizeof part, "%s %s", input_button_hint(INPUT_ACT_B, b, sizeof b), L(back_key));
     *back_w = ui_text_w(part);
-    int n = snprintf(line, cap, "%s   %s %s", part, input_button_hint(INPUT_ACT_A, a, sizeof a), T(ok_text));
+    int n = snprintf(line, cap, "%s   %s %s", part, input_button_hint(INPUT_ACT_A, a, sizeof a), L(ok_key));
     *ok_end = ui_text_w(line);
-    if (tabs && n > 0 && n < (int)cap) snprintf(line + n, cap - n, "   %s %s", input_shoulder_text(), T("Tab"));
+    if (tabs && n > 0 && n < (int)cap) snprintf(line + n, cap - n, "   %s %s", input_shoulder_text(), L("ui.bar.tab"));
 }
 
 static void hint_bar(const Canvas *cv) {
@@ -1035,48 +1039,47 @@ static int bar_hint_at(float u) {
 }
 
 // A prompt's card over the page, the page behind it dimmed
-static void box(const Canvas *cv, const char *title) {
+static void box(const Canvas *cv, const char *title_key) {
     ui_round(cv, 0, 0, PAGE_W, PAGE_H, UI_RADIUS, UI_BLACK, 0.45f);
     ui_round(cv, BOX_X, BOX_Y, BOX_W, BOX_H, UI_RADIUS, UI_CARD_HI, 1);
     ui_round_line(cv, BOX_X, BOX_Y, BOX_W, BOX_H, UI_RADIUS, 0.35f, UI_WHITE, 0.10f);
-    ui_text_c(cv, BOX_X, BOX_W, BOX_Y + 6, T(title), UI_TEXT, UI_FONT_BOLD);
+    ui_text_c(cv, BOX_X, BOX_W, BOX_Y + 6, L(title_key), UI_TEXT, UI_FONT_BOLD);
     divider(cv, BOX_X + 8, BOX_Y + 19, BOX_W - 16);
 }
 
-static void box_button(const Canvas *cv, int i, int count, const char *s, int selected) {
+static void box_button(const Canvas *cv, int i, int count, const char *key, int selected) {
     int gap = (BOX_W - count * BOX_BTN_W) / (count + 1), x = BOX_X + gap + i * (BOX_BTN_W + gap), y = BOX_Y + BOX_H - 19;
     if (selected) button_on(cv, x, y, BOX_BTN_W, ITEM_H - 3);
     else button(cv, x, y, BOX_BTN_W, ITEM_H - 3, NULL);
-    ui_text_c(cv, x, BOX_BTN_W, y + 2.5f, T(s), selected ? UI_ON_ACCENT : UI_TEXT, selected ? UI_FONT_BOLD : UI_FONT_BODY);
+    ui_text_c(cv, x, BOX_BTN_W, y + 2.5f, L(key), selected ? UI_ON_ACCENT : UI_TEXT,
+              selected ? UI_FONT_BOLD : UI_FONT_BODY);
 }
 
 // The display prompt, the leave prompt or a failed Apply, over the page
 static void paint_prompt(const Canvas *cv) {
-    char line[96];
+    char line[128];
     uint64_t until = __atomic_load_n(&settings_preview_until, __ATOMIC_ACQUIRE);
     if (until) {
         uint64_t now = plat_now_ns();
         unsigned left = until > now ? (unsigned)((until - now + 999999999) / 1000000000) : 0;
-        box(cv, "Keep display settings?");
-        snprintf(line, sizeof line, menu_spanish() ? "Se restaura en %u segundos" : "Reverting in %u seconds", left);
-        text_c(cv, BOX_X, BOX_W, BOX_Y + 27, line, UI_CHANGED);
-        box_button(cv, 0, 2, "Keep", 1);
-        box_button(cv, 1, 2, "Revert", 0);
+        box(cv, "ui.prompt.keep_display");
+        snprintf(line, sizeof line, locale_t("ui.prompt.reverting"), left);
+        text_c(cv, BOX_X, BOX_W, BOX_Y + 27, menu_ascii(line), UI_CHANGED);
+        box_button(cv, 0, 2, "ui.bar.keep", 1);
+        box_button(cv, 1, 2, "ui.bar.revert", 0);
     } else if (ld(&g_prompt) == PROMPT_LEAVE) {
         int n = settings_pending_count();
-        box(cv, "Apply your changes?");
-        snprintf(line, sizeof line, menu_spanish() ? "%d %s sin aplicar" : "%d %s not applied", n,
-                 menu_spanish() ? (n == 1 ? "cambio" : "cambios") : (n == 1 ? "change" : "changes"));
-        text_c(cv, BOX_X, BOX_W, BOX_Y + 27, line, UI_TEXT2);
-        static const char *const leave_text[LEAVE_COUNT] = {"Apply", "Discard", "Keep editing"};
-        for (int i = 0; i < LEAVE_COUNT; i++) box_button(cv, i, LEAVE_COUNT, leave_text[i], i == ld(&g_prompt_sel));
+        box(cv, "ui.prompt.apply_changes");
+        snprintf(line, sizeof line, locale_t(n == 1 ? "ui.prompt.not_applied_one" : "ui.prompt.not_applied_many"), n);
+        text_c(cv, BOX_X, BOX_W, BOX_Y + 27, menu_ascii(line), UI_TEXT2);
+        static const char *const leave_key[LEAVE_COUNT] = {"ui.apply", "ui.prompt.discard", "ui.bar.keep_editing"};
+        for (int i = 0; i < LEAVE_COUNT; i++)
+            box_button(cv, i, LEAVE_COUNT, leave_key[i], i == ld(&g_prompt_sel));
     } else {
-        box(cv, "Could not apply");
-        text_wrap(cv, BOX_X + 8, BOX_Y + 24, BOX_W - 16, 3, T(ld(&settings_save_failed) == 2 ?
-                  "The window could not switch modes. Try another mode or size. Your changes are still waiting." :
-                  "Could not save settings.ini. Check the profile folder and its permissions, then apply again. "
-                  "Your changes are still waiting."), UI_WARN);
-        box_button(cv, 0, 1, "OK", 1);
+        box(cv, "ui.prompt.could_not_apply");
+        text_wrap(cv, BOX_X + 8, BOX_Y + 24, BOX_W - 16, 3,
+                  L(ld(&settings_save_failed) == 2 ? "ui.prompt.mode_failed" : "ui.prompt.save_failed"), UI_WARN);
+        box_button(cv, 0, 1, "ui.bar.ok", 1);
     }
 }
 
@@ -1093,11 +1096,12 @@ static void keycap(const Canvas *cv, float x, float w, float y, const char *s) {
 static void tab_bar(const Canvas *cv, int tab) {
     if (tab == TAB_MAP) {
         float x = MARGIN + 2;
-        ui_text_at(cv, x, TABS_Y + 3, T("Controls"), UI_TEXT2);
-        x += ui_text_wf(T("Controls"), UI_FONT_BODY) + 3;
+        const char *controls = L("tab.controls");
+        ui_text_at(cv, x, TABS_Y + 3, controls, UI_TEXT2);
+        x += ui_text_wf(controls, UI_FONT_BODY) + 3;
         ui_text_at(cv, x, TABS_Y + 3, ">", UI_TEXT3);
         x += ui_text_wf(">", UI_FONT_BODY) + 3;
-        ui_text_ex(cv, x, TABS_Y + 3, T("Map controls"), UI_TEXT, UI_FONT_BOLD);
+        ui_text_ex(cv, x, TABS_Y + 3, L("tab.map_controls"), UI_TEXT, UI_FONT_BOLD);
         return;
     }
     int count = settings_tab_count(), tw = (PAGE_W - 2 * MARGIN - 2 * HINT_W) / count;
@@ -1113,7 +1117,7 @@ static void tab_bar(const Canvas *cv, int tab) {
     keycap(cv, PAGE_W - MARGIN - HINT_W, HINT_W, TABS_Y + 1.5f, right);
     for (int i = 0; i < count; i++) {
         int x = MARGIN + HINT_W + i * tw;
-        const char *name = T(settings_tabs[i].name);
+        const char *name = E(settings_tabs[i].name);
         if (i == tab) {   // the open tab: bold, a pill of the accent under it
             float w = ui_text_wf(name, UI_FONT_BOLD);
             ui_round(cv, x + (tw - w) / 2, TABS_Y + TAB_H - 1.5f, w, 1.1f, 0.55f, UI_ACCENT, 1);
@@ -1130,10 +1134,10 @@ static void paint_row(const Canvas *cv, int tab, int i, int y, int on) {
         return;
     }
     int unused = !r->act && settings_row_unused(r) != NULL;
-    ui_text_at(cv, MARGIN + 6, y + 2, T(r->label), unused ? UI_TEXT3 : UI_TEXT);
+    ui_text_at(cv, MARGIN + 6, y + 2, E(r->label), unused ? UI_TEXT3 : UI_TEXT);
     char buf[48];
     if (r->act) {
-        const char *v = T(r->act->text(buf, sizeof buf));
+        const char *v = E(r->act->text(buf, sizeof buf));
         text_c(cv, VALUE_X, VALUE_W, y + 2, v, r->act == &settings_map_act ? UI_TEXT3 : on ? UI_TEXT : UI_TEXT2);   // Open is a hint
         if (on && r->act->step) {
             ui_text_at(cv, VALUE_X + 2, y + 2, "<", UI_TEXT);
@@ -1142,10 +1146,10 @@ static void paint_row(const Canvas *cv, int tab, int i, int y, int on) {
         return;
     }
     int idx = settings_shown_index(tab, i), due = !ld(&settings_pending[tab][i]) && settings_restart_due(tab, i);
-    char lbuf[128];   // the value in Spanish, with its live state (menu_value)
-    const char *v = menu_ascii(menu_value(settings_row_text(r, idx, buf, sizeof buf), lbuf, sizeof lbuf));
+    char lbuf[128];   // the value in the active interface language, with its live state
+    const char *v = menu_ascii(locale_value(settings_row_text(r, idx, buf, sizeof buf), lbuf, sizeof lbuf));
     char vbuf[64];
-    if (due) snprintf(vbuf, sizeof vbuf, "%.21s (%s)", v, menu_spanish() ? "reiniciar" : "restart"), v = vbuf;
+    if (due) snprintf(vbuf, sizeof vbuf, "%.21s (%s)", v, locale_t("ui.restart_marker")), v = vbuf;
     Rgb vc = ld(&settings_pending[tab][i]) ? UI_CHANGED : cfg_from_env(r->key) || due ? UI_WARN : unused ? UI_TEXT3 :
              on ? UI_TEXT : UI_TEXT2;
     text_c(cv, VALUE_X, VALUE_W, y + 2, v, vc);
@@ -1158,13 +1162,13 @@ static void paint_row(const Canvas *cv, int tab, int i, int y, int on) {
 static void paint_settings(const Canvas *cv) {
     int tab = ld(&g_tab), sel = ld(&g_row), prompt = ld(&g_prompt) || menu_previewing();
     const Tab *t = &settings_tabs[tab];
-    header(cv, PAGE_W, tab == TAB_MAP ? "Map controls" : "PC Settings");
+    header(cv, PAGE_W, tab == TAB_MAP ? L("tab.map_controls") : L("ui.pc_settings"));
     tab_bar(cv, tab);
     divider(cv, MARGIN, TABS_Y + TAB_H + 1, PAGE_W - 2 * MARGIN);
     int sc = ld(&g_scroll), vis = rows_vis(tab);
     if (t->controls) {
-        ui_text_c(cv, KEY_X, KEY_W, ROWS_Y + 2, T("Keyboard"), UI_TEXT3, UI_FONT_SMALL_BOLD);
-        ui_text_c(cv, PAD_X, PAD_W, ROWS_Y + 2, T("Gamepad"), UI_TEXT3, UI_FONT_SMALL_BOLD);
+        ui_text_c(cv, KEY_X, KEY_W, ROWS_Y + 2, L("ui.map.keyboard"), UI_TEXT3, UI_FONT_SMALL_BOLD);
+        ui_text_c(cv, PAD_X, PAD_W, ROWS_Y + 2, L("ui.map.gamepad"), UI_TEXT3, UI_FONT_SMALL_BOLD);
     }
     if (t->n > vis) {   // the scroll bar, in the right margin
         int top = ROWS_Y + rows_top(tab) * ROW_H, h = vis * ROW_H - 3;
@@ -1175,28 +1179,24 @@ static void paint_settings(const Canvas *cv) {
         paint_row(cv, tab, i, ROWS_Y + (i - sc + rows_top(tab)) * ROW_H, i == sel && !prompt);
     // Apply (N changes), shared by every tab
     int pending = settings_pending_count(), ax = (PAGE_W - APPLY_W) / 2, on = sel == t->n && !prompt;
-    char apply_text[48];
-    if (!pending) snprintf(apply_text, sizeof apply_text, "%s", T("Apply"));
-    else if (menu_spanish()) snprintf(apply_text, sizeof apply_text, "Aplicar (%d %s)", pending, pending == 1 ? "cambio" : "cambios");
-    else snprintf(apply_text, sizeof apply_text, "Apply (%d change%s)", pending, pending == 1 ? "" : "s");
+    char apply_text[64];
+    if (!pending) snprintf(apply_text, sizeof apply_text, "%s", L("ui.apply"));
+    else snprintf(apply_text, sizeof apply_text, locale_t(pending == 1 ? "ui.apply_one" : "ui.apply_many"), pending);
     if (on) button_on(cv, ax, APPLY_Y, APPLY_W, ITEM_H - 3);
     else button(cv, ax, APPLY_Y, APPLY_W, ITEM_H - 3, pending ? &UI_CHANGED : NULL);
-    ui_text_c(cv, ax, APPLY_W, APPLY_Y + 2.5f, apply_text, on ? UI_ON_ACCENT : pending ? UI_CHANGED : UI_TEXT3,
+    ui_text_c(cv, ax, APPLY_W, APPLY_Y + 2.5f, menu_ascii(apply_text), on ? UI_ON_ACCENT : pending ? UI_CHANGED : UI_TEXT3,
               on || pending ? UI_FONT_BOLD : UI_FONT_BODY);
     // the help line
     divider(cv, MARGIN, DESC_Y - 4, PAGE_W - 2 * MARGIN);
     if (sel < t->n && t->rows[sel].bind) {
-        char d[320];
+        char d[360];
         int a = t->rows[sel].bind - 1;
-        text_wrap(cv, MARGIN + 4, DESC_Y, PAGE_W - 2 * MARGIN - 8, DESC_LINES, bind_desc(a, d, sizeof d),
+        text_wrap(cv, MARGIN + 4, DESC_Y, PAGE_W - 2 * MARGIN - 8, DESC_LINES, menu_ascii(bind_desc(a, d, sizeof d)),
                   ld(&g_capture) ? UI_ACCENT : cfg_from_env(input_bind_cfg(a, bind_col(a))) ? UI_WARN : UI_TEXT2);
     } else if (sel < t->n) {
         row_help(cv, tab, sel, &t->rows[sel]);
     } else {
-        text_wrap(cv, MARGIN + 4, DESC_Y, PAGE_W - 2 * MARGIN - 8, DESC_LINES, menu_spanish() ?
-                  "Guarda los valores cambiados (en amarillo) de todas las pestanas en settings.ini y los aplica." :
-                  "Saves the changed values (in yellow) of every tab to settings.ini in the profile folder and puts "
-                  "them in effect. Rows marked for the next start need a restart.", UI_TEXT2);
+        text_wrap(cv, MARGIN + 4, DESC_Y, PAGE_W - 2 * MARGIN - 8, DESC_LINES, L("ui.help.apply_row"), UI_TEXT2);
     }
     if (prompt) paint_prompt(cv);
     hint_bar(cv);   // over a prompt's dimming: it names the prompt's buttons

@@ -142,3 +142,20 @@ static inline int cfg_glyphs_mode(const char *v) {
 }
 const char *cfg_glyphs_normalize(const char *v);
 int cfg_glyphs(void);
+
+// CRAFTED_UI_LANG (locale.h): interface language. Canonical values: auto, en, es. An English or Spanish tag matches
+// its language (en-US -> en, es-419 -> es); an empty or unknown value falls back to auto.
+static inline const char *cfg_ui_lang_canonical(const char *v) {
+    if (!v || !*v || cfg_ci_eq(v, "auto") || cfg_ci_eq(v, "system") || cfg_ci_eq(v, "default")) return "auto";
+    if ((v[0] == 'e' || v[0] == 'E') && (v[1] == 'n' || v[1] == 'N') &&
+        (v[2] == 0 || v[2] == '-' || v[2] == '_'))
+        return "en";
+    if (cfg_ci_eq(v, "english") || cfg_ci_eq(v, "eng")) return "en";
+    if ((v[0] == 'e' || v[0] == 'E') && (v[1] == 's' || v[1] == 'S') &&
+        (v[2] == 0 || v[2] == '-' || v[2] == '_'))
+        return "es";
+    if (cfg_ci_eq(v, "spanish") || cfg_ci_eq(v, "espanol") || cfg_ci_eq(v, "español") || cfg_ci_eq(v, "castellano") ||
+        cfg_ci_eq(v, "esp"))
+        return "es";
+    return "auto";
+}

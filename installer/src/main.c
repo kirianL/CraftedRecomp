@@ -13,6 +13,7 @@
 //   --preview-install [STEP]                       show made-up install progress from STEP (1-8); nothing runs
 //   --after PID                                    wait up to 15 s for that process to end first (relaunch)
 #include "launcher.h"
+#include "locale.h"
 #include "../../runtime/game_profile.h"
 #include "../../runtime/settings_ini.h"
 
@@ -169,9 +170,9 @@ static void SDLCALL picked(void *ud, const char *const *files, int filter) {
 }
 
 static void choose(Pick what) {
-    static const SDL_DialogFileFilter game[] = {{"Switch game (NSP, XCI)", "nsp;xci"}, {"All files", "*"}};
-    static const SDL_DialogFileFilter upd[] = {{"Switch update (NSP)", "nsp"}, {"All files", "*"}};
-    static const SDL_DialogFileFilter keys[] = {{"Keys (prod.keys)", "keys;txt"}, {"All files", "*"}};
+    SDL_DialogFileFilter game[] = {{ui_text(UI_FILTER_GAME), "nsp;xci"}, {ui_text(UI_FILTER_ALL_FILES), "*"}};
+    SDL_DialogFileFilter upd[] = {{ui_text(UI_FILTER_UPDATE), "nsp"}, {ui_text(UI_FILTER_ALL_FILES), "*"}};
+    SDL_DialogFileFilter keys[] = {{ui_text(UI_FILTER_KEYS), "keys;txt"}, {ui_text(UI_FILTER_ALL_FILES), "*"}};
     const SDL_DialogFileFilter *f = what == PICK_BASE ? game : what == PICK_UPDATE ? upd : keys;
     SDL_ShowOpenFileDialog(picked, (void *)(intptr_t)what, g_win, f, 2, NULL, what == PICK_UPDATE);
 }
@@ -192,11 +193,10 @@ static void set_dlss(const char *v) {
 // yes (tasks.c do_dlss). The yes is kept in launcher.toml, so an install or update that finds the DLL gone fetches it
 // again (tasks.c ensure_dlss).
 static void ask_dlss(void) {
-    modal(MODAL_DLSS, "Download NVIDIA DLSS?",
-          "The launcher fetches nvngx_dlss.dll " DLSS_VERSION " (56 MB) from NVIDIA's own repository, "
-          "github.com/NVIDIA/DLSS, checks its SHA-256 and puts it in game/. This launcher does not ship it; NVIDIA's RTX "
-          "SDK license applies to it.",
-          "Download", "Read the license", "Cancel", 0, 2);
+    char text[700];
+    snprintf(text, sizeof text, ui_text(UI_DLSS_MODAL_TEXT), DLSS_VERSION);
+    modal(MODAL_DLSS, ui_text(UI_DLSS_MODAL_TITLE), text, ui_text(UI_DOWNLOAD), ui_text(UI_READ_LICENSE),
+          ui_text(UI_CANCEL), 0, 2);
 }
 
 // Safe display: a 1280x720 window at 60 FPS with the plainest graphics, for when the game shows nothing. Turning it
@@ -344,10 +344,11 @@ static void go(int page) {
     if (page == g_page) return;
     if (g_page == PAGE_SETTINGS && prefs_pending_count()) {
         g_leave_to = page;
-        char msg[200];
-        snprintf(msg, sizeof msg, "You changed %d setting%s. Apply saves them for the next time you play.",
-                 prefs_pending_count(), prefs_pending_count() == 1 ? "" : "s");
-        modal(MODAL_LEAVE, "Apply your changes?", msg, "Apply", "Discard", "Keep editing", 0, 2);
+        char msg[240];
+        int pending = prefs_pending_count();
+        snprintf(msg, sizeof msg, ui_text(UI_LEAVE_MODAL_TEXT), pending, pending == 1 ? "" : "s");
+        modal(MODAL_LEAVE, ui_text(UI_LEAVE_MODAL_TITLE), msg, ui_text(UI_APPLY), ui_text(UI_DISCARD),
+              ui_text(UI_KEEP_EDITING), 0, 2);
         return;
     }
     if (page == PAGE_SETTINGS) prefs_load();
@@ -412,18 +413,18 @@ static void sidebar(const Status *st, const Settings *se) {
     if (rail_icon(cx, ry, ICON_FOLDER, 0, 1, 0)) plat_open_folder(g_dir);
 
     // Top-right floating status & profile pill (matching the reference)
-    const char *st_label = st->running == TASK_PLAY ? "Playing"
-                         : busy ? "Working..."
-                         : st->update_available ? "Update ready"
-                         : installed ? "Ready to play"
-                         : "Setup needed";
+    const char *st_label = st->running == TASK_PLAY ? ui_text(UI_STATUS_PLAYING)
+                         : busy ? ui_text(UI_STATUS_WORKING)
+                         : st->update_available ? ui_text(UI_STATUS_UPDATE_READY)
+                         : installed ? ui_text(UI_STATUS_READY)
+                         : ui_text(UI_STATUS_SETUP);
     SDL_Color st_dot = st->running == TASK_PLAY ? C_LEAF : busy ? C_GOLD : st->update_available ? C_GOLD
                      : installed ? C_LEAF : C_AMBER;
     SDL_FRect top_pill = {994, 20, 260, 42};
     pill(top_pill, 21);
     draw_circle(1022, 41, 13, (SDL_Color){255, 255, 255, 26});
     draw_circle(1022, 41, 5.5f, st_dot);
-    text_draw(1044, text_base(34, 14), 14, C_TEXT, "Crafted Recomp");
+    text_draw(1044, text_base(34, 14), 14, C_TEXT, ui_text(UI_APP_NAME));
     text_draw(1044, text_base(50, 12), 12, C_DIM, st_label);
     // Tiny quick-settings icon inside top-right pill
     SDL_FRect qs = {1208, 25, 32, 32};
@@ -455,15 +456,15 @@ static float status_block(SDL_FRect r, const Status *st, int measure_only, int s
         draw_rrect_line(b, 18, 1, (SDL_Color){255, 140, 120, 70});
         draw_circle(b.x + 30, b.y + 30, 16, C_RED);
         draw_icon(ICON_ALERT, b.x + 30, b.y + 30, 22, (SDL_Color){255, 240, 236, 255});
-        text_draw(b.x + 56, text_base(b.y + 30, 20), 20, C_TEXT, "Something went wrong");
+        text_draw(b.x + 56, text_base(b.y + 30, 20), 20, C_TEXT, ui_text(UI_SOMETHING_WRONG));
         text_wrap(b.x + 56, b.y + 66, r.w - 70, 15, 21, (SDL_Color){255, 226, 218, 255}, st->error, 7, 1);
         float by = b.y + h - 46;
-        if (button((SDL_FRect){b.x + 56, by, 170, 36}, "Open logs", ICON_FOLDER, BTN_GLASS, 1)) {
+        if (button((SDL_FRect){b.x + 56, by, 170, 36}, ui_text(UI_OPEN_LOGS), ICON_FOLDER, BTN_GLASS, 1)) {
             char logs[PATH_CAP];
             path_join(logs, sizeof logs, g_dir, "logs");
             plat_open_folder(logs);
         }
-        if (button((SDL_FRect){b.x + 236, by, 120, 36}, "Dismiss", -1, BTN_GHOST, 1)) dismiss_error();
+        if (button((SDL_FRect){b.x + 236, by, 120, 36}, ui_text(UI_DISMISS), -1, BTN_GHOST, 1)) dismiss_error();
         return h;
     }
     if (!busy) return 0;
@@ -471,8 +472,8 @@ static float status_block(SDL_FRect r, const Status *st, int measure_only, int s
     float h = 92 + (lines ? 14.0f + 19.0f * (float)lines : 0);
     if (measure_only) return h;
     char head[220];
-    if (st->step_n > 1) snprintf(head, sizeof head, "Step %d of %d", st->step_i, st->step_n);
-    else snprintf(head, sizeof head, "%s", st->running == TASK_PLAY ? "The game is running" : "Working");
+    if (st->step_n > 1) snprintf(head, sizeof head, ui_text(UI_STEP_OF), st->step_i, st->step_n);
+    else snprintf(head, sizeof head, "%s", ui_text(st->running == TASK_PLAY ? UI_GAME_RUNNING : UI_WORKING));
     text_draw(r.x, text_base(y + 12, 14), 14, C_LEAF, head);
     char fit[256];
     text_draw(r.x, text_base(y + 38, 22), 22, C_TEXT, text_fit(22, st->step, r.w - 80, 0, fit, sizeof fit));
@@ -536,11 +537,11 @@ static void page_home(const Status *st, const Settings *se) {
 
     // ---- Hero column (left) matching the reference layout
     const float hx = 114;
-    const char *hero_badge = st->running == TASK_PLAY ? "Now Playing"
-                           : busy ? "Working"
-                           : st->update_available ? "Update Available"
-                           : installed ? "Ready to Play"
-                           : "Setup Required";
+    const char *hero_badge = st->running == TASK_PLAY ? ui_text(UI_NOW_PLAYING)
+                           : busy ? ui_text(UI_WORKING)
+                           : st->update_available ? ui_text(UI_UPDATE_AVAILABLE)
+                           : installed ? ui_text(UI_READY_TO_PLAY)
+                           : ui_text(UI_SETUP_REQUIRED);
     float bw = text_width(13, hero_badge) + 26;
     SDL_FRect bp = {hx, 118, bw, 28};
     draw_rrect(bp, 14, (SDL_Color){10, 14, 22, 160});
@@ -560,25 +561,23 @@ static void page_home(const Status *st, const Settings *se) {
         SDL_RenderTexture(g_ren, g_logo, NULL, &lr);
         after_logo_y = lr.y + lr.h + 14;
     } else {
-        text_draw(hx, text_base(220, 62), 62, C_TEXT, "Crafted");
-        text_draw(hx, text_base(278, 54), 54, C_GOLD, "Recomp");
+        text_draw(hx, text_base(220, 62), 62, C_TEXT, ui_text(UI_HERO_CRAFTED));
+        text_draw(hx, text_base(278, 54), 54, C_GOLD, ui_text(UI_HERO_RECOMP));
         after_logo_y = 326;
     }
 
     // Crisp description with subtle dark shadow for readability
-    const char *desc = installed
-        ? "Native PC port of Yoshi's Crafted World. High resolution, unlocked frame rates, FSR upscaling, and your saves kept safely in profile/."
-        : "Fan-made native PC recompilation of Yoshi's Crafted World. Choose your own game dump and keys to build and play on Windows.";
+    const char *desc = ui_text(installed ? UI_DESC_INSTALLED : UI_DESC_NOT_INSTALLED);
     text_wrap(hx + 1, after_logo_y + 1, 410, 16, 23, (SDL_Color){0, 0, 0, 180}, desc, 3, 1);
     text_wrap(hx, after_logo_y, 410, 16, 23, (SDL_Color){248, 250, 252, 245}, desc, 3, 1);
 
     // Primary white pill PLAY button + secondary ghost action
     float by = after_logo_y + 88;
     SDL_FRect pr = {hx, by, 174, 52};
-    const char *play_label = st->running == TASK_PLAY ? "PLAYING"
-                           : busy ? "WORKING..."
-                           : installed ? (update_pending ? "UPDATE FIRST" : "PLAY")
-                           : files_chosen(se) ? "INSTALL" : "SET UP";
+    const char *play_label = st->running == TASK_PLAY ? ui_text(UI_BTN_PLAYING)
+                           : busy ? ui_text(UI_BTN_WORKING)
+                           : installed ? ui_text(update_pending ? UI_BTN_UPDATE_FIRST : UI_BTN_PLAY)
+                           : files_chosen(se) ? ui_text(UI_BTN_INSTALL) : ui_text(UI_BTN_SET_UP);
     int play_icon = installed && update_pending ? ICON_DOWNLOAD
                     : installed || busy ? ICON_PLAY : files_chosen(se) ? ICON_DOWNLOAD : ICON_SPROUT;
     if (button(pr, play_label, play_icon, BTN_PRIMARY, !busy && !update_pending)) {
@@ -590,38 +589,38 @@ static void page_home(const Status *st, const Settings *se) {
         float t = 0.5f + 0.5f * sinf((float)SDL_GetTicks() / 400.0f);
         draw_rrect_line((SDL_FRect){pr.x - 4, pr.y - 4, pr.w + 8, pr.h + 8}, 30, 2, alpha(C_LEAF, (int)(90 + 130 * t)));
     }
-    if (button((SDL_FRect){hx + 190, by, 180, 52}, installed ? "SETTINGS" : "GAME FILES",
+    if (button((SDL_FRect){hx + 190, by, 180, 52}, ui_text(installed ? UI_BTN_SETTINGS : UI_BTN_GAME_FILES),
                installed ? ICON_GEAR : ICON_CART, BTN_GLASS, 1)) {
         go(installed ? PAGE_SETTINGS : PAGE_FILES);
     }
     if (update_pending)
-        text_draw(hx + 2, text_base(by + 66, 13), 13, C_GOLD, "Install the update before playing.");
+        text_draw(hx + 2, text_base(by + 66, 13), 13, C_GOLD, ui_text(UI_UPDATE_HINT));
 
     // ---- Right stack of frosted glass quick cards (matching the reference)
     float rx = 972, rw = 282, ry = 132;
-    if (quick_card((SDL_FRect){rx, ry, rw, 64}, installed ? "Installed" : "Pending",
-                   installed ? (update_pending ? "Update required" : "Ready to Play") : "Set up game",
+    if (quick_card((SDL_FRect){rx, ry, rw, 64}, ui_text(installed ? UI_INSTALLED : UI_BADGE_PENDING),
+                   installed ? ui_text(update_pending ? UI_UPDATE_REQUIRED : UI_READY_TO_PLAY) : ui_text(UI_SETUP_GAME),
                    ICON_PLAY, g_ic_play, installed ? (update_pending ? C_GOLD : C_LEAF) : C_GOLD,
                    !busy && !update_pending)) {
         if (installed) task_start(TASK_PLAY);
         else go(PAGE_FILES);
     }
     ry += 72;
-    if (quick_card((SDL_FRect){rx, ry, rw, 64}, "Update 1.0.1", "Game Files", ICON_CART, g_ic_files, C_RED, 1))
+    if (quick_card((SDL_FRect){rx, ry, rw, 64}, ui_text(UI_UPDATE_1_0_1), ui_text(UI_GAME_FILES_TITLE), ICON_CART, g_ic_files, C_RED, 1))
         go(PAGE_FILES);
     ry += 72;
-    if (quick_card((SDL_FRect){rx, ry, rw, 64}, "PC Options", "Graphics & Audio", ICON_GEAR, g_ic_settings, C_BLUE, 1))
+    if (quick_card((SDL_FRect){rx, ry, rw, 64}, ui_text(UI_PC_OPTIONS), ui_text(UI_GRAPHICS_AUDIO), ICON_GEAR, g_ic_settings, C_BLUE, 1))
         go(PAGE_SETTINGS);
     ry += 72;
-    if (quick_card((SDL_FRect){rx, ry, rw, 64}, st->update_available ? st->latest : "Releases",
-                   st->update_available ? "Install Update" : "Check Updates",
+    if (quick_card((SDL_FRect){rx, ry, rw, 64}, st->update_available ? st->latest : ui_text(UI_RELEASES),
+                   ui_text(st->update_available ? UI_INSTALL_UPDATE : UI_CHECK_UPDATES),
                    st->update_available ? ICON_DOWNLOAD : ICON_REFRESH, g_ic_updates, C_GOLD, !busy))
         task_start(st->update_available ? TASK_UPDATE : TASK_CHECK);
     ry += 72;
-    if (quick_card((SDL_FRect){rx, ry, rw, 64}, "Local Folder", "Saves & Logs", ICON_FOLDER, g_ic_folder, C_LEAF, 1))
+    if (quick_card((SDL_FRect){rx, ry, rw, 64}, ui_text(UI_LOCAL_FOLDER), ui_text(UI_SAVES_LOGS), ICON_FOLDER, g_ic_folder, C_LEAF, 1))
         plat_open_folder(g_dir);
     ry += 74;
-    if (button((SDL_FRect){rx + 28, ry, 226, 40}, "OPEN SETTINGS  >", -1, BTN_GLASS, 1))
+    if (button((SDL_FRect){rx + 28, ry, 226, 40}, ui_text(UI_OPEN_SETTINGS), -1, BTN_GLASS, 1))
         go(PAGE_SETTINGS);
 
     // ---- Minimalist status indicator when working/failed (never covers hero when Playing)
@@ -668,19 +667,16 @@ static void page_files(const Status *st, const Settings *se) {
     card(c, 26);
     int busy = st->running != TASK_NONE, installed = tasks_installed();
     float x = c.x + 32, w = c.w - 64;
-    text_draw(x, text_base(c.y + 46, 30), 30, C_TEXT, "Game files");
-    text_draw(x, text_base(c.y + 80, 15), 15, C_DIM,
-              "Builds Yoshi's Crafted World from your own dump. Your files and keys never leave this PC.");
+    text_draw(x, text_base(c.y + 46, 30), 30, C_TEXT, ui_text(UI_GAME_FILES_HEADING));
+    text_draw(x, text_base(c.y + 80, 15), 15, C_DIM, ui_text(UI_GAME_FILES_SUB));
 
     char upd[PATH_CAP * 2] = "";
     for (int i = 0; i < se->update_count; i++) {
         size_t k = strlen(upd);
         snprintf(upd + k, sizeof upd - k, "%s%s", i ? " + " : "", se->updates[i]);
     }
-    static const char *const labels[3] = {"Base game", "Update 1.0.1", "Keys"};
-    static const char *const hints[3] = {"NSP or XCI, from your cartridge or the eShop",
-                                         "NSP, not needed if merged into the base game",
-                                         "prod.keys, dumped from your own console"};
+    static const UiKey labels[3] = {UI_BASE_GAME, UI_UPDATE_1_0_1, UI_KEYS};
+    static const UiKey hints[3] = {UI_HINT_BASE, UI_HINT_UPDATE, UI_HINT_KEYS};
     static const int icons[3] = {ICON_CART, ICON_LAYERS, ICON_KEY};
     const SDL_Color tints[3] = {C_RED, C_BLUE, C_GOLD};
     const char *vals[3] = {se->base, upd, se->keys};
@@ -696,24 +692,24 @@ static void page_files(const Status *st, const Settings *se) {
             draw_circle(x + 58, cy + 17, 10, C_LEAF);
             draw_icon(ICON_CHECK, x + 58, cy + 17, 13, C_LEAF_DARK);
         }
-        text_draw(x + 80, text_base(y + 22, 18), 18, C_TEXT, labels[i]);
-        float lw = text_width(18, labels[i]);
+        text_draw(x + 80, text_base(y + 22, 18), 18, C_TEXT, ui_text(labels[i]));
+        float lw = text_width(18, ui_text(labels[i]));
         char fit[PATH_CAP];
-        text_draw(x + 92 + lw, text_base(y + 22, 13), 13, C_FAINT, text_fit(13, hints[i], w - 320 - lw, 0, fit, sizeof fit));
-        const char *v = vals[i][0] ? vals[i] : i == PICK_UPDATE ? "Not chosen (optional)" : "Not chosen";
+        text_draw(x + 92 + lw, text_base(y + 22, 13), 13, C_FAINT,
+                  text_fit(13, ui_text(hints[i]), w - 320 - lw, 0, fit, sizeof fit));
+        const char *v = vals[i][0] ? vals[i] : ui_text(i == PICK_UPDATE ? UI_NOT_CHOSEN_OPTIONAL : UI_NOT_CHOSEN);
         text_draw(x + 80, text_base(y + 52, 15), 15, vals[i][0] ? C_DIM : alpha(C_FAINT, 220),
                   text_fit(15, v, w - 260, 1, fit, sizeof fit));
-        if (button((SDL_FRect){x + w - 136, cy - 21, 120, 42}, "Choose", -1, BTN_GLASS, !busy)) choose((Pick)i);
+        if (button((SDL_FRect){x + w - 136, cy - 21, 120, 42}, ui_text(UI_CHOOSE), -1, BTN_GLASS, !busy)) choose((Pick)i);
     }
 
     // What the install needs, as three small facts.
-    static const char *const facts[3] = {"About 20 GB free disk space", "4 GB free memory (8 GB builds faster)",
-                                         "20 to 30 minutes the first time"};
+    static const UiKey facts[3] = {UI_FACT_DISK, UI_FACT_MEMORY, UI_FACT_TIME};
     float fx = x;
     for (int i = 0; i < 3; i++) {
         draw_icon(ICON_INFO, fx + 9, y + 12, 16, C_FAINT);
-        text_draw(fx + 24, text_base(y + 12, 14), 14, C_FAINT, facts[i]);
-        fx += text_width(14, facts[i]) + 52;
+        text_draw(fx + 24, text_base(y + 12, 14), 14, C_FAINT, ui_text(facts[i]));
+        fx += text_width(14, ui_text(facts[i])) + 52;
     }
 
     // The running task or its error; when there is none, the three steps from here to playing.
@@ -721,9 +717,9 @@ static void page_files(const Status *st, const Settings *se) {
     float need = status_block(sb, st, 1, 0);
     if (need > 0 && sb.y + need < c.y + c.h - 92) status_block(sb, st, 0, 0);
     else if (need <= 0) {
-        static const char *const steps[3][2] = {{"Choose your files", "Your dump and your keys"},
-                                                {"Install", "Builds a native PC game"},
-                                                {"Play", "Saves stay in profile/"}};
+        static const UiKey steps[3][2] = {{UI_STEP_CHOOSE_FILES, UI_STEP_CHOOSE_FILES_SUB},
+                                          {UI_INSTALL, UI_STEP_INSTALL_SUB},
+                                          {UI_PLAY, UI_STEP_PLAY_SUB}};
         const SDL_Color dots[3] = {C_RED, C_GOLD, C_BLUE};
         int done[3] = {files_chosen(se), installed, 0};
         float sw = (w - 32) / 3, sy = y + 60;
@@ -738,20 +734,17 @@ static void page_files(const Status *st, const Settings *se) {
                 snprintf(num, sizeof num, "%d", i + 1);
                 text_center(sx + 38, sy + 38, 20, i == 1 ? C_GOLD_INK : (SDL_Color){255, 255, 255, 255}, num);
             }
-            text_draw(sx + 72, text_base(sy + 28, 18), 18, C_TEXT, steps[i][0]);
-            text_draw(sx + 72, text_base(sy + 52, 14), 14, C_FAINT, steps[i][1]);
+            text_draw(sx + 72, text_base(sy + 28, 18), 18, C_TEXT, ui_text(steps[i][0]));
+            text_draw(sx + 72, text_base(sy + 52, 14), 14, C_FAINT, ui_text(steps[i][1]));
         }
     }
     SDL_FRect ib = {x + w - 260, c.y + c.h - 84, 260, 56};
     int ready = files_chosen(se);
-    if (button(ib, installed ? "Rebuild" : "Install", installed ? ICON_REFRESH : ICON_DOWNLOAD,
+    if (button(ib, ui_text(installed ? UI_REBUILD : UI_INSTALL), installed ? ICON_REFRESH : ICON_DOWNLOAD,
                installed ? BTN_GLASS : BTN_PRIMARY, !busy && ready))
         task_start(TASK_INSTALL);
     text_wrap(x, text_base(ib.y + 28, 14) - 9, w - 300, 14, 19, C_FAINT,
-              installed ? "Rebuild makes the game again from these files, keeping your saves and the shader cache."
-              : ready   ? "Install downloads the build tools (about 190 MB), unpacks your game and compiles it."
-                        : "Choose the base game and the keys to install. The update is needed unless merged in.",
-              2, 1);
+              ui_text(installed ? UI_REBUILD_NOTE : ready ? UI_INSTALL_NOTE_READY : UI_INSTALL_NOTE_NEED), 2, 1);
 }
 
 // ---- Settings
@@ -825,8 +818,7 @@ static void settings_rows(SDL_FRect area, int locked, char *help, size_t help_ca
     if (t == 3) {   // Controls: the bindings are mapped in the game, which captures the inputs
         y += 2;
         draw_icon(ICON_INFO, area.x + 16, y + 12, 16, C_FAINT);
-        text_draw(area.x + 32, text_base(y + 12, 14), 14, C_FAINT,
-                  "Key and button mapping is in the game: Options, PC Settings, Controls, Map controls.");
+        text_draw(area.x + 32, text_base(y + 12, 14), 14, C_FAINT, ui_text(UI_CONTROLS_NOTE));
     }
 }
 
@@ -835,27 +827,24 @@ static void launcher_rows(SDL_FRect area, const Status *st, int locked, char *he
     char dll[PATH_CAP];
     path_join(dll, sizeof dll, g_dir, "game/nvngx_dlss.dll");   // any nvngx_dlss.dll counts, ours or the player's
     int have = file_exists(dll), busy = st->running != TASK_NONE;
-    char progress[64] = "Downloading...";
+    char progress[64];
+    snprintf(progress, sizeof progress, "%s", ui_text(UI_DOWNLOADING));
     if (st->running == TASK_DLSS && st->frac >= 0)
-        snprintf(progress, sizeof progress, "Downloading... %d%%", (int)(st->frac * 100 + 0.5f));
+        snprintf(progress, sizeof progress, ui_text(UI_DOWNLOADING_PCT), (int)(st->frac * 100 + 0.5f));
 #ifdef _WIN32
-    const char *no_ngx = "Not available: this PC has no NVIDIA driver with DLSS support.";
+    const char *no_ngx = ui_text(UI_NO_NGX_WIN);
 #else
-    const char *no_ngx = "Not offered on Linux yet: the game upscales with FSR.";
+    const char *no_ngx = ui_text(UI_NO_NGX_LINUX);
 #endif
-    const char *dlss_state = have ? "Installed: game/nvngx_dlss.dll is in place."
+    const char *dlss_state = have ? ui_text(UI_DLSS_INSTALLED_STATE)
                              : !g_ngx ? no_ngx
                              : st->running == TASK_DLSS ? progress
-                                                        : "Not downloaded. The game uses AMD FSR, which is built in.";
+                                                        : ui_text(UI_DLSS_NOT_DOWNLOADED);
     struct { const char *title, *desc; int icon; SDL_Color tint; } rows[] = {
-        {"NVIDIA DLSS (experimental)", dlss_state, ICON_DOWNLOAD, C_LEAF},
-        {"Safe display", safe_display_on()
-                             ? "On: a 1280 x 720 window at 60 FPS with VSync and plain graphics. Off puts your own display settings back."
-                             : "A 1280 x 720 window at 60 FPS with VSync and plain graphics, for when the game shows nothing.",
-         ICON_CHECK, C_BLUE},
-        {"Reset all settings", "Every PC setting back to its default, key bindings included. Your saves are kept.",
-         ICON_REFRESH, C_RED},
-        {"Profile folder", "Your saves and settings.ini.", ICON_FOLDER, C_GOLD},
+        {ui_text(UI_DLSS_ROW_TITLE), dlss_state, ICON_DOWNLOAD, C_LEAF},
+        {ui_text(UI_SAFE_DISPLAY), ui_text(safe_display_on() ? UI_SAFE_ON_DESC : UI_SAFE_OFF_DESC), ICON_CHECK, C_BLUE},
+        {ui_text(UI_RESET_ALL_SETTINGS), ui_text(UI_RESET_ALL_DESC), ICON_REFRESH, C_RED},
+        {ui_text(UI_PROFILE_FOLDER), ui_text(UI_PROFILE_FOLDER_DESC), ICON_FOLDER, C_GOLD},
     };
     float y = area.y;
     for (int i = 0; i < 4; i++, y += 92) {
@@ -868,30 +857,28 @@ static void launcher_rows(SDL_FRect area, const Status *st, int locked, char *he
         text_wrap(r.x + 74, r.y + 52, area.w - 360, 14, 18, i == 0 && have ? C_LEAF : C_DIM, rows[i].desc, 2, 1);
         float bx = r.x + r.w - 16, by = r.y + 19;
         if (i == 0) {
-            if (button((SDL_FRect){bx - 110, by, 110, 42}, "License", -1, BTN_GHOST, 1)) SDL_OpenURL(DLSS_LICENSE_URL);
+            if (button((SDL_FRect){bx - 110, by, 110, 42}, ui_text(UI_LICENSE), -1, BTN_GHOST, 1)) SDL_OpenURL(DLSS_LICENSE_URL);
             if (have) {
                 SDL_FRect b = {bx - 270, by, 150, 42};
                 draw_rrect(b, 14, (SDL_Color){0, 0, 0, 120});
                 draw_icon(ICON_CHECK, b.x + 30, b.y + 21, 16, C_FAINT);
-                text_draw(b.x + 44, text_base(b.y + 21, 16), 16, C_FAINT, "Installed");
-            } else if (button((SDL_FRect){bx - 270, by, 150, 42}, "Download", ICON_DOWNLOAD, BTN_PRIMARY, g_ngx && !busy))
+                text_draw(b.x + 44, text_base(b.y + 21, 16), 16, C_FAINT, ui_text(UI_INSTALLED));
+            } else if (button((SDL_FRect){bx - 270, by, 150, 42}, ui_text(UI_DOWNLOAD), ICON_DOWNLOAD, BTN_PRIMARY, g_ngx && !busy))
                 ask_dlss();
         } else if (i == 1) {
             int on = safe_display_on();
-            text_right(bx - 90, by + 21, 16, on ? C_LEAF : C_FAINT, on ? "On" : "Off");
+            text_right(bx - 90, by + 21, 16, on ? C_LEAF : C_FAINT, ui_text(on ? UI_ON : UI_OFF));
             if (toggle((SDL_FRect){bx - 76, by + 3, 76, 36}, on, !locked)) {
-                if (!set_safe_display(!on)) toast(1, "Could not write profile/settings.ini.");
-                else if (!on) toast(0, "Safe display is on: a 720p window at 60 FPS the next time you play.");
-                else toast(0, "Safe display is off: your own display settings are back.");
+                if (!set_safe_display(!on)) toast(1, ui_text(UI_WRITE_SETTINGS_FAIL));
+                else if (!on) toast(0, ui_text(UI_SAFE_ON_TOAST));
+                else toast(0, ui_text(UI_SAFE_OFF_TOAST));
                 prefs_load();
             }
         } else if (i == 2) {
-            if (button((SDL_FRect){bx - 200, by, 200, 42}, "Reset...", -1, BTN_DANGER, !locked))
-                modal(MODAL_RESET, "Reset every setting?",
-                      "Every PC setting goes back to its default, including window, graphics, audio and key bindings. "
-                      "Your saves are not touched. This cannot be undone.",
-                      "Reset", "Cancel", NULL, 1, 1);
-        } else if (button((SDL_FRect){bx - 200, by, 200, 42}, "Open", ICON_FOLDER, BTN_GLASS, 1)) {
+            if (button((SDL_FRect){bx - 200, by, 200, 42}, ui_text(UI_RESET_ELLIPSIS), -1, BTN_DANGER, !locked))
+                modal(MODAL_RESET, ui_text(UI_RESET_MODAL_TITLE), ui_text(UI_RESET_MODAL_TEXT),
+                      ui_text(UI_RESET_BUTTON), ui_text(UI_CANCEL), NULL, 1, 1);
+        } else if (button((SDL_FRect){bx - 200, by, 200, 42}, ui_text(UI_OPEN), ICON_FOLDER, BTN_GLASS, 1)) {
             char prof[PATH_CAP];
             path_join(prof, sizeof prof, g_dir, "profile");
             mkdirs(prof);
@@ -906,9 +893,9 @@ static void page_settings(const Status *st) {
     card(c, 26);
     int locked = st->running != TASK_NONE;
     float x = c.x + 24, w = c.w - 48;
-    text_draw(x + 8, text_base(c.y + 46, 30), 30, C_TEXT, "Settings");
-    const char *state = locked ? (st->running == TASK_PLAY ? "Close the game to change settings here" : "Wait for the task to finish")
-                               : "Changes apply the next time you play";
+    text_draw(x + 8, text_base(c.y + 46, 30), 30, C_TEXT, ui_text(UI_SETTINGS));
+    const char *state = locked ? ui_text(st->running == TASK_PLAY ? UI_STATE_CLOSE_GAME : UI_STATE_WAIT_TASK)
+                               : ui_text(UI_STATE_CHANGES_NEXT);
     float sw = text_width(14, state) + 40;
     SDL_FRect chip = {x + w - sw, c.y + 30, sw, 30};
     draw_rrect(chip, 15, locked ? (SDL_Color){255, 196, 92, 40} : (SDL_Color){255, 255, 255, 16});
@@ -918,7 +905,7 @@ static void page_settings(const Status *st) {
     // The tabs: Q and E, or the shoulder buttons, go through them too.
     float tx = x + 4, ty = c.y + 80;
     for (int t = 0; t <= TAB_LAUNCHER; t++) {
-        const char *name = t == TAB_LAUNCHER ? "Launcher" : prefs_tab_name(t);
+        const char *name = t == TAB_LAUNCHER ? ui_text(UI_LAUNCHER) : prefs_tab_name(t);
         float tw = text_width(16, name) + 32;
         SDL_FRect r = {tx, ty, tw, 38};
         int on = t == g_tab, hv = hit(r);
@@ -929,7 +916,7 @@ static void page_settings(const Status *st) {
         tx += tw + 6;
     }
     if (g_kb) {
-        text_right(x + w - 4, ty + 19, 13, C_FAINT, "Q / E  or  LB / RB  switch tabs");
+        text_right(x + w - 4, ty + 19, 13, C_FAINT, ui_text(UI_SWITCH_TABS));
     }
     draw_rect((SDL_FRect){x, ty + 52, w, 1}, C_LINE);
 
@@ -950,21 +937,21 @@ static void page_settings(const Status *st) {
     // Restore defaults, Discard, Apply.
     float by = c.y + c.h - 64;
     if (g_tab != TAB_LAUNCHER) {
-        if (button((SDL_FRect){x, by, 210, 44}, "Restore defaults", ICON_REFRESH, BTN_GHOST, !locked)) {
+        if (button((SDL_FRect){x, by, 210, 44}, ui_text(UI_RESTORE_DEFAULTS), ICON_REFRESH, BTN_GHOST, !locked)) {
             prefs_reset_tab(g_tab);
-            toast(0, "This tab's defaults are staged: Apply saves them.");
+            toast(0, ui_text(UI_TAB_DEFAULT_TOAST));
         }
         int pend = prefs_pending_count();
         char al[48];
-        if (pend) snprintf(al, sizeof al, "Apply %d change%s", pend, pend == 1 ? "" : "s");
-        else snprintf(al, sizeof al, "All saved");
+        if (pend) snprintf(al, sizeof al, ui_text(UI_APPLY_CHANGES), pend, pend == 1 ? "" : "s");
+        else snprintf(al, sizeof al, "%s", ui_text(UI_ALL_SAVED));
         if (button((SDL_FRect){x + w - 230, by, 230, 44}, al, pend ? ICON_CHECK : -1, BTN_PRIMARY, pend && !locked)) {
-            if (prefs_apply()) toast(0, "Saved. Your settings apply the next time you play.");
-            else toast(1, "Could not write profile/settings.ini. Check that the folder is writable.");
+            if (prefs_apply()) toast(0, ui_text(UI_SAVED_TOAST));
+            else toast(1, ui_text(UI_SAVE_BAD_TOAST));
         }
-        if (pend && button((SDL_FRect){x + w - 360, by, 120, 44}, "Discard", -1, BTN_GHOST, 1)) prefs_discard();
+        if (pend && button((SDL_FRect){x + w - 360, by, 120, 44}, ui_text(UI_DISCARD), -1, BTN_GHOST, 1)) prefs_discard();
     } else
-        text_draw(x + 8, text_base(by + 22, 14), 14, C_FAINT, "These act at once. Press F1 in-game to open the overlay.");
+        text_draw(x + 8, text_base(by + 22, 14), 14, C_FAINT, ui_text(UI_LAUNCHER_TAB_NOTE));
 }
 
 // ---- the dialog and the toast over everything
@@ -989,16 +976,16 @@ static void modal_answer(int b) {
         }
         prefs_discard();
         prefs_load();
-        if (r > 0) toast(0, count ? "Every setting is back to its default." : "Nothing to reset: every setting is at its default.");
-        else toast(1, "Reset failed. Check profile/settings.ini permissions.");
+        if (r > 0) toast(0, ui_text(count ? UI_RESET_DONE_TOAST : UI_NOTHING_TO_RESET_TOAST));
+        else toast(1, ui_text(UI_RESET_FAILED_TOAST));
     } else if (what == MODAL_LEAVE) {
         int to = g_leave_to;
         g_leave_to = -1;
         if (b == 0 && !prefs_apply()) {
-            toast(1, "Could not write profile/settings.ini; your changes are kept.");
+            toast(1, ui_text(UI_SAVE_KEPT_TOAST));
             return;
         }
-        if (b == 0) toast(0, "Saved. Your settings apply the next time you play.");
+        if (b == 0) toast(0, ui_text(UI_SAVED_TOAST));
         if (b == 1) prefs_discard();
         if (b <= 1 && to >= 0) go(to);
     } else if (what == MODAL_QUIT && b == 0) g_quit = 1;
@@ -1099,15 +1086,15 @@ static int g_preview;   // 0, or the step the preview starts at
 static Uint64 g_preview_t0;
 static void preview_install(Status *st) {
     enum { PLAIN, FILES, CHUNKS, NINJA };
-    static const struct { const char *step; float secs; int kind; const char *lines[4]; } steps[] = {
-        {"Checking settings and space", 3, PLAIN, {"free disk 212.4 GB (need 60), memory 21.3 of 31.9 GB free"}},
-        {"Toolchain", 3, PLAIN, {"toolchain 3f9a1c2e7b4d8a10 is there", "work/src synced from versions/" CRAFTED_VERSION ": 0 files changed"}},
-        {"Checking the game files", 4, PLAIN, {"checking the update's version", "the base game and update 1.0.1 match"}},
-        {"Extracting the game data", 7, FILES, {0}},
-        {"Generating C from the game code", 8, CHUNKS, {0}},
-        {"Compiling the game", 14, NINJA, {0}},
-        {"Shader translator", 2, PLAIN, {"translator from versions/" CRAFTED_VERSION "/xlate"}},
-        {"Installing", 3, PLAIN, {"copying the game into game/", "committed version " CRAFTED_VERSION}},
+    static const struct { UiKey step; float secs; int kind; const char *lines[4]; } steps[] = {
+        {UI_STEP_CHECK_SPACE, 3, PLAIN, {"free disk 212.4 GB (need 60), memory 21.3 of 31.9 GB free"}},
+        {UI_STEP_TOOLCHAIN, 3, PLAIN, {"toolchain 3f9a1c2e7b4d8a10 is there", "work/src synced from versions/" CRAFTED_VERSION ": 0 files changed"}},
+        {UI_STEP_CHECK_FILES, 4, PLAIN, {"checking the update's version", "the base game and update 1.0.1 match"}},
+        {UI_STEP_EXTRACT, 7, FILES, {0}},
+        {UI_STEP_GENERATE, 8, CHUNKS, {0}},
+        {UI_STEP_COMPILE, 14, NINJA, {0}},
+        {UI_STEP_TRANSLATOR, 2, PLAIN, {"translator from versions/" CRAFTED_VERSION "/xlate"}},
+        {UI_STEP_INSTALLING, 3, PLAIN, {"copying the game into game/", "committed version " CRAFTED_VERSION}},
     };
     enum { N = (int)(sizeof steps / sizeof *steps) };
     float total = 0;
@@ -1120,14 +1107,14 @@ static void preview_install(Status *st) {
     float u = t / steps[i].secs;
     st->running = TASK_INSTALL, st->failed = 0, st->notice[0] = 0;
     st->step_i = i + 1, st->step_n = N;
-    str_copy(st->step, sizeof st->step, steps[i].step);
+    str_copy(st->step, sizeof st->step, ui_text(steps[i].step));
     st->frac = steps[i].kind == PLAIN ? -1 : u;
     st->line_head = 0, st->line_count = 0;
     // The log holds the steps before this one too, as a real install's does.
 #define LINE(...) snprintf(st->lines[st->line_count++], sizeof st->lines[0], __VA_ARGS__)
     for (int j = 0; j <= i; j++) {
         float uj = j < i ? 1 : u;
-        LINE("== %s", steps[j].step);
+        LINE("== %s", ui_text(steps[j].step));
         if (steps[j].kind == PLAIN) {
             for (int k = 0; k < 4 && steps[j].lines[k] && uj * 3 >= k; k++) LINE("%s", steps[j].lines[k]);
             continue;
@@ -1340,6 +1327,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     g_status.restart = 0;
+    prefs_load();
     if (headless) return first == TASK_NONE ? 2 : task_run(first) ? 1 : 0;
 
     // The gamepad drives the window; the audio subsystem only names the output devices on the Settings page.
@@ -1375,9 +1363,8 @@ int main(int argc, char **argv) {
                 if (e.type == SDL_EVENT_QUIT) {
                     if (!g_status.running || g_status.running == TASK_PLAY) g_quit = 1;
                     else
-                        modal(MODAL_QUIT, "Stop and quit?",
-                              "A task is running. Quitting stops it; the game you had before stays as it was.",
-                              "Stop and quit", "Keep going", NULL, 0, 1);
+                        modal(MODAL_QUIT, ui_text(UI_QUIT_MODAL_TITLE), ui_text(UI_QUIT_MODAL_TEXT),
+                              ui_text(UI_STOP_AND_QUIT), ui_text(UI_KEEP_GOING), NULL, 0, 1);
                 } else if (e.type == SDL_EVENT_KEY_DOWN) {
                     key(e.key.key);
                 } else if (e.type == SDL_EVENT_MOUSE_MOTION) {

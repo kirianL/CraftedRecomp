@@ -181,7 +181,8 @@ Set via environment variables or `profile/settings.ini` (keys without the `CRAFT
   coherent combinations of `CRAFTED_SCENE_SCALE`, `CRAFTED_UPSCALER`, `CRAFTED_AA`, `CRAFTED_DOF`,
   `CRAFTED_SHADOWS`, `CRAFTED_BLOOM` and `CRAFTED_DYNAMIC_RES` without overwriting manual settings on startup.
 - `CRAFTED_DOF` (`off` default / alias `0`, `native` / alias `half`, `full` / aliases `on`/`1`)
-- `CRAFTED_LANG` (`auto` or any of the 14 NACP `0x7bff` language codes)
+- `CRAFTED_LANG` (`auto` or any of the 14 NACP `0x7bff` game language codes) and `CRAFTED_UI_LANG` (`auto`,
+  `en`, `es`; selects F1 overlay and launcher UI language, defaulting to OS locale when `auto`)
 
 ## Building from Source
 

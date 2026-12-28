@@ -9,6 +9,7 @@
 // comments and other lines (runtime/settings_ini.h ini_edit). Map controls (key bindings) and the Debug tab stay in the
 // game, which can capture the inputs they need.
 #include "launcher.h"
+#include "locale.h"
 #include "../../runtime/cfg_defaults.h"
 #include "../../runtime/settings_ini.h"
 #include "../../runtime/settings_schema.h"
@@ -16,6 +17,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+// The launcher's interface language and the Windows UI language the tests feed it (0: ask Windows).
+int g_ui_lang = UI_LANG_EN;
+unsigned short g_ui_test_langid = 0;
 
 void input_select_controller(void);   // schema_stubs.c: the hook that marks the Controller row
 void audio_apply_volume(void);        // and the volume rows
@@ -86,6 +91,8 @@ static const char *current(const Row *r) {
     if (r->choices == aa_choices) return cfg_aa_canonical(value_of(r->key));
     if (r->choices == onoff_choices) return cfg_onoff_canonical(value_of(r->key));
     if (r->choices == glyphs_choices) return cfg_glyphs_canonical(value_of(r->key));
+    if (!strcmp(r->key, "CRAFTED_LANG")) return ui_game_lang_value(value_of(r->key));
+    if (!strcmp(r->key, "CRAFTED_UI_LANG")) return ui_lang_value(value_of(r->key));
     return value_of(r->key);
 }
 
@@ -138,6 +145,11 @@ void prefs_load(void) {
         str_copy(file_vals[i].value, sizeof file_vals[i].value, v);
     }
     free(text);
+    // The launcher follows CRAFTED_UI_LANG and CRAFTED_LANG (environment first, then settings.ini; auto asks Windows).
+    const char *ui_lang = getenv("CRAFTED_UI_LANG");
+    if (!ui_lang || !*ui_lang) ui_lang = file_get("CRAFTED_UI_LANG");
+    if (!ui_lang || !*ui_lang) ui_lang = "auto";
+    ui_apply_languages(ui_lang, value_of("CRAFTED_LANG"));
     // Changes that now match the file leave nothing to apply.
     for (int t = 0; t < TABS; t++) {
         rows_n[t] = 0;
@@ -151,9 +163,9 @@ void prefs_load(void) {
 }
 
 int prefs_tabs(void) { return TABS; }
-const char *prefs_tab_name(int t) { return settings_tabs[t].name; }
+const char *prefs_tab_name(int t) { return ui_label(settings_tabs[t].name); }
 int prefs_rows(int t) { return rows_n[t]; }
-const char *prefs_label(int t, int r) { return row(t, r)->label; }
+const char *prefs_label(int t, int r) { return ui_label(row(t, r)->label); }
 int prefs_pending(int t, int r) { return pend[t][r][0] != 0; }
 int prefs_typing(int t, int r) { return t == typing_tab && r == typing_row ? typing_val : 0; }
 int prefs_is_fps(int t, int r) { return row(t, r)->choices == fps_choices; }
@@ -163,15 +175,22 @@ const char *prefs_help(int t, int r, char *buf, size_t cap) {
     static const char *const drop[] = {" Takes effect on Apply.", " Applies the next time you start CraftedRecomp.",
                                        " Applies the next time you start the game.",
                                        " You confirm the new mode within 15 seconds.",
-                                       " You confirm the new size within 15 seconds.", " F11 switches too."};
-    str_copy(buf, cap, row(t, r)->desc ? row(t, r)->desc : "");
+                                       " You confirm the new size within 15 seconds.", " F11 switches too.",
+                                       " Se aplica con Aplicar.",
+                                       " Se aplica la próxima vez que inicies CraftedRecomp.",
+                                       " Se aplica la próxima vez que inicies el juego.",
+                                       " Confirmas el modo nuevo en 15 segundos.",
+                                       " Confirmas el tamaño nuevo en 15 segundos.",
+                                       " F11 también cambia de modo.", " F11 también alterna."};
+    const char *desc = row(t, r)->desc ? row(t, r)->desc : "";
+    str_copy(buf, cap, ui_is_spanish() ? ui_label(desc) : desc);
     for (size_t i = 0; i < sizeof drop / sizeof *drop; i++) {
         char *p = strstr(buf, drop[i]);
         if (p) memmove(p, p + strlen(drop[i]), strlen(p + strlen(drop[i])) + 1);
     }
     if (prefs_is_fps(t, r)) {
         size_t n = strlen(buf);
-        snprintf(buf + n, cap - n, " Type a number from 30 to 240 for a custom limit.");
+        snprintf(buf + n, cap - n, "%s", ui_text(UI_FPS_TYPED_HINT));
     }
     return buf;
 }
@@ -197,9 +216,11 @@ const char *prefs_value(int t, int r, char *buf, size_t cap) {
     const char *v = shown(t, r);
     int i = index_of(rw, v);
     if (i < 0) {   // a value typed into settings.ini or here that the list does not have
-        if (rw->choices == preset_choices) snprintf(buf, cap, "Custom");
-        else if (rw->choices == scene_choices) snprintf(buf, cap, "Custom (%d%%)", cfg_scene_scale_parse(v));
-        else if (rw->choices == fps_choices && atoi(v) > 0) snprintf(buf, cap, "Custom (%d FPS)", atoi(v));
+        if (rw->choices == preset_choices) snprintf(buf, cap, "%s", ui_text(UI_CUSTOM));
+        else if (rw->choices == scene_choices)
+            snprintf(buf, cap, ui_text(UI_CUSTOM_PERCENT), cfg_scene_scale_parse(v));
+        else if (rw->choices == fps_choices && atoi(v) > 0)
+            snprintf(buf, cap, ui_text(UI_CUSTOM_FPS), atoi(v));
         else snprintf(buf, cap, "%.31s", v);
         return buf;
     }
@@ -215,35 +236,35 @@ const char *prefs_value(int t, int r, char *buf, size_t cap) {
             if (ids && i <= n) name = SDL_GetAudioDeviceName(ids[i - 1]);
             SDL_free(ids);
         }
-        snprintf(buf, cap, "%d %.24s", i, name ? name : "(not connected)");
+        snprintf(buf, cap, "%d %.24s", i, name ? name : ui_text(UI_NOT_CONNECTED));
         return buf;
     }
     if (rw->choices == fps_choices && !strcmp(v, "display")) {
-        snprintf(buf, cap, "Display (%d FPS)", refresh_rate());
+        snprintf(buf, cap, ui_text(UI_DISPLAY_FPS), refresh_rate());
         return buf;
     }
-    return rw->choices[i].name;
+    return ui_label(rw->choices[i].name);
 }
 
 // Why a row has no effect with the values shown, else NULL (runtime/settings_model.c settings_row_unused).
 const char *prefs_unused(int t, int r) {
     const Row *rw = row(t, r);
-    if (from_env(rw->key)) return "Set by an environment variable, which wins over settings.ini.";
+    if (from_env(rw->key)) return ui_text(UI_UNUSED_ENV);
     if (!strcmp(rw->key, "CRAFTED_WINDOW_SIZE") && !strcmp(shown_key("CRAFTED_WINDOW_MODE"), "borderless"))
-        return "Borderless fills your monitor. Choose Windowed or Fullscreen to set a size.";
+        return ui_text(UI_UNUSED_BORDERLESS);
     if (!strcmp(rw->key, "CRAFTED_BACKGROUND_INPUT") && !strcmp(shown_key("CRAFTED_ASSUME_FOCUS"), "0"))
-        return "Turn on Run in background to control the game while another window has focus.";
+        return ui_text(UI_UNUSED_BG_INPUT);
     if (!strcmp(rw->key, "CRAFTED_SCENE_SCALE") && from_env("CRAFTED_RENDER_SCALE"))
-        return "The CRAFTED_RENDER_SCALE test override controls the scene.";
+        return ui_text(UI_UNUSED_RENDER_SCALE);
     if (!strcmp(rw->key, "CRAFTED_MOUSE_SENSITIVITY") && !strcmp(shown_key("CRAFTED_MOUSE_CAMERA"), "0"))
-        return "Turn on Mouse camera first.";
+        return ui_text(UI_UNUSED_MOUSE_CAMERA);
     if ((rw->apply == audio_apply_volume || !strcmp(rw->key, "CRAFTED_OUTPUT_DEVICE")) &&
         !strcmp(value_of("CRAFTED_AUDIO"), "0"))
-        return "Audio output is off (CRAFTED_AUDIO=0 in your environment or settings.ini).";
+        return ui_text(UI_UNUSED_AUDIO_OFF);
     if (!strcmp(rw->key, "CRAFTED_FSR_SHARPNESS")) {
         const char *u = shown_key("CRAFTED_UPSCALER");
-        if (!strcmp(u, "game")) return "Not used: the upscaler is bilinear.";
-        if (!strcmp(u, "dlss")) return "Not used: DLSS does not sharpen.";
+        if (!strcmp(u, "game")) return ui_text(UI_UNUSED_BILINEAR);
+        if (!strcmp(u, "dlss")) return ui_text(UI_UNUSED_DLSS_SHARP);
     }
     return NULL;
 }

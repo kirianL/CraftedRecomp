@@ -7,6 +7,7 @@
 // through update.journal. Update: the newest GitHub release, its release.json, the launcher zip checked against it,
 // unpacked into versions/<new>/; then the install's steps from that version, with the new launcher in the journal.
 #include "launcher.h"
+#include "locale.h"
 #include "../../runtime/game_profile.h"
 
 #include <stdio.h>
@@ -116,7 +117,7 @@ static int fail(const char *fmt, ...) {
     SDL_LockMutex(g_status.mu);
     if (!g_status.failed) {
         g_status.failed = 1;
-        snprintf(g_status.error, sizeof g_status.error, "%s: %s", g_status.step[0] ? g_status.step : "Launcher", msg);
+        snprintf(g_status.error, sizeof g_status.error, "%s: %s", g_status.step[0] ? g_status.step : ui_text(UI_LAUNCHER), msg);
     }
     SDL_UnlockMutex(g_status.mu);
     ui_log("error: %s", msg);
@@ -150,7 +151,7 @@ static int read_game(const char *ver, Game *g) {
     Json *v = json_get(j, "version"), *r = json_get(j, "romfs_bytes");
     if (!b || !u || !d || !v) {
         json_free(j);
-        return fail("versions/%s/game.json is missing or damaged; unzip the release again", ver);
+        return fail(ui_text(UI_ERR_GAME_JSON), ver);
     }
     str_copy(g->base_id, sizeof g->base_id, b);
     str_copy(g->update_id, sizeof g->update_id, u);
@@ -240,12 +241,12 @@ static int apply_journal(void) {
                         ok = !file_exists(old) && !plat_rename(dst, old);
                     }
                     if (!ok) {
-                        rc = fail("cannot move %s aside (is the game running?)", dst);
+                        rc = fail(ui_text(UI_ERR_MOVE_ASIDE), dst);
                         break;
                     }
                 }
                 if (plat_rename(src, dst)) {
-                    rc = fail("cannot move %s to %s", src, dst);
+                    rc = fail(ui_text(UI_ERR_MOVE_TO), src, dst);
                     break;
                 }
             }
@@ -256,7 +257,7 @@ static int apply_journal(void) {
     }
     free(text);
     if (rc) return -1;
-    if (cur[0] && write_current(cur, prev)) return fail("cannot write current.txt");
+    if (cur[0] && write_current(cur, prev)) return fail(ui_text(UI_ERR_WRITE_CURRENT));
     if (cur[0]) str_copy(g_version, sizeof g_version, cur);
     SDL_RemovePath(P("update.journal"));
     remove_tree(P("game/.stage"));
@@ -381,8 +382,8 @@ static Json *get_json_ex(const char *url, int quiet) {
             if (status > 0) launcher_log("update check: %s answered HTTP %d", url, status);
             else launcher_log("update check: %s (%s)", url, err);
         } else {
-            if (status == 404) fail("not found: %s", url);
-            else if (status > 0) fail("%s answered HTTP %d", url, status);
+            if (status == 404) fail(ui_text(UI_ERR_NOT_FOUND), url);
+            else if (status > 0) fail(ui_text(UI_ERR_HTTP_URL), url, status);
             else fail("%s", err);
         }
         buf_free(&s.mem);
@@ -392,7 +393,7 @@ static Json *get_json_ex(const char *url, int quiet) {
     buf_free(&s.mem);
     if (!j) {
         if (quiet) launcher_log("update check: %s did not answer JSON", url);
-        else fail("%s did not answer JSON", url);
+        else fail(ui_text(UI_ERR_NOT_JSON), url);
     }
     return j;
 }
@@ -410,7 +411,7 @@ static int download_once(const char *url, const char *part, const char *dest, co
     sha256_init(&s.sha);
     s.file = SDL_IOFromFile(part, "wb");
     if (!s.file) {
-        snprintf(why, whycap, "cannot write the file to disk");
+        snprintf(why, whycap, "%s", ui_text(UI_ERR_WRITE_DISK));
         snprintf(detail, detailcap, "cannot write %s: %s", part, SDL_GetError());
         return -2;
     }
@@ -419,17 +420,17 @@ static int download_once(const char *url, const char *part, const char *dest, co
     int closed = SDL_CloseIO(s.file);
     if (s.failed || !closed) {
         SDL_RemovePath(part);
-        snprintf(why, whycap, "out of disk space writing the file");
+        snprintf(why, whycap, "%s", ui_text(UI_ERR_DISK_FULL_WRITE));
         snprintf(detail, detailcap, "out of disk space writing %s", part);
         return -2;
     }
     if (status != 200) {
         SDL_RemovePath(part);
         if (status > 0) {
-            snprintf(why, whycap, "the server answered HTTP %d", status);
+            snprintf(why, whycap, ui_text(UI_ERR_HTTP), status);
             snprintf(detail, detailcap, "%s answered HTTP %d", url, status);
         } else {
-            snprintf(why, whycap, "the connection failed");
+            snprintf(why, whycap, "%s", ui_text(UI_ERR_CONNECTION));
             snprintf(detail, detailcap, "%s: %s", url, err[0] ? err : "download failed");
         }
         return -1;
@@ -438,7 +439,7 @@ static int download_once(const char *url, const char *part, const char *dest, co
     sha256_hex(&s.sha, hex);
     if (strcmp(hex, sha256) || (size && s.got != size)) {
         SDL_RemovePath(part);
-        snprintf(why, whycap, "the downloaded file could not be verified");
+        snprintf(why, whycap, "%s", ui_text(UI_ERR_VERIFY));
         snprintf(detail, detailcap,
                  "the download of %s does not match its SHA-256 (got %s, %llu bytes; expected %s, %llu bytes)", url, hex,
                  (unsigned long long)s.got, sha256, (unsigned long long)size);
@@ -446,7 +447,7 @@ static int download_once(const char *url, const char *part, const char *dest, co
     }
     if (plat_rename(part, dest)) {
         SDL_RemovePath(part);
-        snprintf(why, whycap, "the downloaded file could not be saved");
+        snprintf(why, whycap, "%s", ui_text(UI_ERR_SAVE_DOWNLOAD));
         snprintf(detail, detailcap, "cannot rename %s", part);
         return -2;
     }
@@ -480,7 +481,7 @@ static int download(const char *url, const char *dest, const char *sha256, uint6
         }
     }
     ui_log("download error: %s", detail);
-    return fail("could not download the file after %d attempts (%s). Try again.", DOWNLOAD_TRIES, why);
+    return fail(ui_text(UI_ERR_DOWNLOAD_ATTEMPTS), DOWNLOAD_TRIES, why);
 }
 
 static void repo_url(char *out, size_t cap, const char *fmt, const char *arg) {
@@ -513,12 +514,12 @@ static int fetch_dlss(const char *dll) {
 
 // The settings panel's Download (main.c ask_dlss, after the player's yes): puts nvngx_dlss.dll into game/.
 static int do_dlss(void) {
-    step(1, 1, "Downloading NVIDIA DLSS");
+    step(1, 1, ui_text(UI_STEP_DOWNLOAD_DLSS));
     char dll[PATH_CAP];
     str_copy(dll, sizeof dll, P("game/nvngx_dlss.dll"));
     if (!file_exists(dll) && fetch_dlss(dll)) return -1;
     SDL_LockMutex(g_status.mu);
-    snprintf(g_status.notice, sizeof g_status.notice, "DLSS is in place. Pick it in the game: Options, PC Settings, Graphics.");
+    snprintf(g_status.notice, sizeof g_status.notice, "%s", ui_text(UI_NOTICE_DLSS_PLACE));
     SDL_UnlockMutex(g_status.mu);
     return 0;
 }
@@ -570,7 +571,7 @@ static int ensure_toolchain(const char *ver, char *tc, size_t cap) {
     Json *size = json_get(j, "size");
     if (!id || !asset || !sha) {
         json_free(j);
-        return fail("versions/%s/toolchain.json is missing or damaged; unzip the release again", ver);
+        return fail(ui_text(UI_ERR_TOOLCHAIN_JSON), ver);
     }
     char name[TC_NAME_CAP];
     tc_name(name, id);
@@ -606,7 +607,7 @@ static int ensure_toolchain(const char *ver, char *tc, size_t cap) {
             Json *rel = get_json(url);
             const char *found = rel ? asset_url(rel, asset) : NULL;
             if (!rel) rc = -1;
-            else if (!found) rc = fail("release %s has no %s", tag, asset);
+            else if (!found) rc = fail(ui_text(UI_ERR_RELEASE_NO_ASSET), tag, asset);
             else {
                 str_copy(dl, sizeof dl, found);
                 rc = download(dl, zip, sha, size ? (uint64_t)size->num : 0);
@@ -622,8 +623,8 @@ static int ensure_toolchain(const char *ver, char *tc, size_t cap) {
         if (unzip(zip, partial, zip_progress, err, sizeof err)) rc = fail("%s", err);
         else {
             char *got = read_file(P("toolchain/%s.partial/toolchain.id", name), NULL);
-            if (!got || strncmp(got, id, strlen(id))) rc = fail("%s holds another toolchain", asset);
-            else if (remove_tree(tc), plat_rename(partial, tc)) rc = fail("cannot rename %s", partial);
+            if (!got || strncmp(got, id, strlen(id))) rc = fail(ui_text(UI_ERR_OTHER_TOOLCHAIN), asset);
+            else if (remove_tree(tc), plat_rename(partial, tc)) rc = fail(ui_text(UI_ERR_RENAME), partial);
             free(got);
         }
         if (!rc) SDL_RemovePath(zip);
@@ -674,27 +675,23 @@ static int explain(const char *what, long long code, const Tail *t) {
     unsigned long long c = (unsigned long long)code & 0xffffffffull;
     if (c == 0xC0000017ull || c == 0xC000012Dull || has(t, "memoryerror") || has(t, "out of memory") ||
         has(t, "bad_alloc") || has(t, "cannot allocate memory") || has(t, "not enough memory"))
-        return fail("out of memory. %s needs about 1.5 GB per worker and %.1f GB are free now; close other programs "
-                    "and try again (log: logs/task.log)",
-                    what, (double)plat_avail_memory() / GIB);
+        return fail(ui_text(UI_ERR_OOM_EXPLAIN), what, (double)plat_avail_memory() / GIB);
     if (has(t, "no space left") || has(t, "not enough space on the disk") || has(t, "errno 28") ||
         has(t, "winerror 112") || has(t, "disk full"))
-        return fail("out of disk space on the launcher's drive: %.1f GB free. Free some space and try again",
-                    (double)plat_free_disk(g_dir) / GIB);
+        return fail(ui_text(UI_ERR_NO_DISK_EXPLAIN), (double)plat_free_disk(g_dir) / GIB);
     if ((i = has(t, "keys file is not usable")))
         return fail("%s", strstr(t->tail[i - 1], "the keys") ? strstr(t->tail[i - 1], "the keys") : t->tail[i - 1]);
     if ((i = has(t, "keys file")) || (i = has(t, "expected 'name = hex'")) || (i = has(t, "is not hex")))
-        return fail("the keys file is not usable: %s", t->tail[i - 1]);
+        return fail(ui_text(UI_ERR_KEYS_UNUSABLE), t->tail[i - 1]);
     if ((i = has(t, "title key")) || (i = has(t, "rights id")))
-        return fail("a title key is missing (keys file or ticket): %s", t->tail[i - 1]);
+        return fail(ui_text(UI_ERR_TITLE_KEY), t->tail[i - 1]);
     if ((i = has(t, "decompress")))
         return fail("%s", t->tail[i - 1]);
     if ((i = has(t, "mismatch")))
-        return fail("the game files do not match the known-good dump of this version (%s). Dump them again",
-                    t->tail[i - 1]);
+        return fail(ui_text(UI_ERR_DUMP_MISMATCH), t->tail[i - 1]);
     if ((i = has(t, "error:")))
-        return fail("%s failed (exit code %lld): %s", what, code, t->tail[i - 1]);
-    return fail("%s failed (exit code %lld): %s", what, code, t->n ? t->tail[t->n - 1] : "no output");
+        return fail(ui_text(UI_ERR_TOOL_FAILED), what, code, t->tail[i - 1]);
+    return fail(ui_text(UI_ERR_TOOL_FAILED), what, code, t->n ? t->tail[t->n - 1] : ui_text(UI_NO_OUTPUT));
 }
 
 static void tail_add(Tail *t, const char *line) {
@@ -759,7 +756,7 @@ static int run_cmd(const char *tc, const char *const *argv, const char *cwd, Pro
     const char *env[] = {path, ossl, tcvar, NULL};
 #endif
     PlatProc *proc = plat_run_piped(argv, cwd ? cwd : P("work/src"), env, err, sizeof err);
-    if (!proc) return fail("cannot start %s: %s", argv[0], err);
+    if (!proc) return fail(ui_text(UI_ERR_START_TOOL), argv[0], err);
     char chunk[4096], line[4096];
     size_t ln = 0;
     Uint64 polled = 0;
@@ -835,38 +832,30 @@ static int preflight(const Game *g) {
     // The toolchain's programs are Ubuntu 24.04's and run on the host's glibc. The newest symbol version they and
     // their libraries ask for is GLIBC_2.38, the same as the game's (docs/building.md, What the binary needs).
     if (version_cmp(gnu_get_libc_version(), "2.38") < 0)
-        return fail("this system's C library is glibc %s, and the build tools and the game need 2.38 or newer. Update "
-                    "the system and try again",
-                    gnu_get_libc_version());
+        return fail(ui_text(UI_ERR_GLIBC), gnu_get_libc_version());
 #endif
 #ifdef _WIN32
     size_t dir_len = utf16_len(g_dir);
     if (dir_len > INSTALL_DIR_MAX)
-        return fail("the launcher's folder path is %zu characters long, and the install takes at most %d, because "
-                    "Windows opens no file whose path is longer than %d. Move the launcher's folder to a shorter path, "
-                    "such as C:\\CraftedRecomp, and try again",
-                    dir_len, INSTALL_DIR_MAX, WIN_PATH_MAX);
+        return fail(ui_text(UI_ERR_PATH_LONG), dir_len, INSTALL_DIR_MAX, WIN_PATH_MAX);
 #endif
-    if (!s->base[0]) return fail("choose your base game file (NSP or XCI) first");
-    if (!s->keys[0]) return fail("choose your keys file first");
-    if (!file_exists(s->base)) return fail("the base game file is not there: %s", s->base);
-    if (!file_exists(s->keys)) return fail("the keys file is not there: %s", s->keys);
+    if (!s->base[0]) return fail(ui_text(UI_ERR_CHOOSE_BASE));
+    if (!s->keys[0]) return fail(ui_text(UI_ERR_CHOOSE_KEYS));
+    if (!file_exists(s->base)) return fail(ui_text(UI_ERR_BASE_MISSING), s->base);
+    if (!file_exists(s->keys)) return fail(ui_text(UI_ERR_KEYS_MISSING), s->keys);
     // No update file is allowed: a base game XCI or NSP with the update merged in holds the update's title, and
     // check_version says what is missing after the files are read.
     for (int i = 0; i < s->update_count; i++)
-        if (!file_exists(s->updates[i])) return fail("the update file is not there: %s", s->updates[i]);
+        if (!file_exists(s->updates[i])) return fail(ui_text(UI_ERR_UPDATE_MISSING), s->updates[i]);
     // 20 GB on a first install (RomFS, generated C, objects, game, toolchain), less once the RomFS is out.
     int romfs = dir_exists(P("work/extract/%s/v%ld/romfs", g->update_id, g->version));
     double need = romfs ? 6.0 : 20.0, free_gb = (double)plat_free_disk(g_dir) / GIB;
     ui_log("free disk %.1f GB (need %.0f), memory %.1f of %.1f GB free", free_gb, need,
            (double)plat_avail_memory() / GIB, (double)plat_total_memory() / GIB);
     if (free_gb < need)
-        return fail("out of disk space: the install needs about %.0f GB free on the launcher's drive and %.1f GB are",
-                    need, free_gb);
+        return fail(ui_text(UI_ERR_DISK_INSTALL), need, free_gb);
     if ((double)plat_avail_memory() / GIB < 2.5)
-        return fail("out of memory: building needs at least 2.5 GB of free memory and %.1f GB are free. Close other "
-                    "programs and try again",
-                    (double)plat_avail_memory() / GIB);
+        return fail(ui_text(UI_ERR_MEM_INSTALL), (double)plat_avail_memory() / GIB);
     return 0;
 }
 
@@ -896,7 +885,7 @@ static int write_extract_config(void) {
     buf_printf(&b, "\n");
     int rc = write_file(P("work/extract.toml"), b.s, b.n);
     buf_free(&b);
-    return rc ? fail("cannot write work/extract.toml") : 0;
+    return rc ? fail(ui_text(UI_ERR_WRITE_EXTRACT)) : 0;
 }
 
 static int check_version(const Game *g) {
@@ -913,14 +902,10 @@ static int check_version(const Game *g) {
     }
     SDL_free(list);
     if (found[0])
-        return fail("unsupported game version: the update files are %s; only %s (v%ld) is supported. Choose "
-                    "the %s update",
-                    found, g->display, g->version, g->display);
+        return fail(ui_text(UI_ERR_UNSUPPORTED_VERSION), found, g->display, g->version, g->display);
     if (!dir_exists(P("work/extract/%s", g->base_id)))
-        return fail("the base game file holds no " CRAFTED_GAME_TITLE " (title %s)", g->base_id);
-    return fail("no " CRAFTED_GAME_TITLE " update among your files; %s (v%ld) is required: choose its file as the "
-                "update, or a base game file with it merged in",
-                g->display, g->version);
+        return fail(ui_text(UI_ERR_BASE_NO_GAME), g->base_id);
+    return fail(ui_text(UI_ERR_NO_UPDATE_FOUND), g->display, g->version);
 }
 
 // What an install puts into game/ from the build, and what an update takes of the new launcher. On Linux the game
@@ -964,17 +949,17 @@ static int build_and_install(const char *ver, int first, int total, const char *
     Game g;
     if (read_game(ver, &g)) return -1;
     int i = first;
-    step(i++, total, "Checking settings and space");
+    step(i++, total, ui_text(UI_STEP_CHECK_SPACE));
     kill_point("step:check");
     if (preflight(&g)) return -1;
 
-    step(i++, total, "Toolchain");
+    step(i++, total, ui_text(UI_STEP_TOOLCHAIN));
     kill_point("step:toolchain");
     char tc[PATH_CAP];
     if (ensure_toolchain(ver, tc, sizeof tc)) return -1;
     int changed = 0;
     mkdirs(P("work"));
-    if (sync_tree(P("versions/%s", ver), P("work/src"), &changed)) return fail("cannot sync work/src: %s", SDL_GetError());
+    if (sync_tree(P("versions/%s", ver), P("work/src"), &changed)) return fail(ui_text(UI_ERR_SYNC), SDL_GetError());
     ui_log("work/src synced from versions/%s: %d files changed", ver, changed);
     if (write_extract_config()) return -1;
 
@@ -986,9 +971,9 @@ static int build_and_install(const char *ver, int first, int total, const char *
     str_copy(cfg, sizeof cfg, P("work/extract.toml"));
     Tail t = {0};
 
-    step(i++, total, "Checking the game files");
+    step(i++, total, ui_text(UI_STEP_CHECK_FILES));
     kill_point("step:exefs");
-    int failed = run_py(tc, "Checking the game files", "tools/extract.py",
+    int failed = run_py(tc, ui_text(UI_WHAT_CHECK_FILES), "tools/extract.py",
                         (const char *[]){"--config", cfg, "--no-romfs", NULL}, PK_NONE, g.romfs_bytes, &t, NULL);
     if (failed && !dir_exists(P("work/extract/%s/v%ld", g.update_id, g.version)) &&
         dir_exists(P("work/extract/%s", g.update_id))) {
@@ -1001,41 +986,41 @@ static int build_and_install(const char *ver, int first, int total, const char *
     if (failed) return -1;
     if (check_version(&g)) return -1;
 
-    step(i++, total, "Extracting the game data");
+    step(i++, total, ui_text(UI_STEP_EXTRACT));
     kill_point("step:extract");
     t.n = 0;
     char partial[PATH_CAP];
     str_copy(partial, sizeof partial, P("work/extract/%s/v%ld.partial/romfs", g.update_id, g.version));
-    if (run_py(tc, "Extracting", "tools/extract.py", (const char *[]){"--config", cfg, NULL}, PK_EXTRACT,
+    if (run_py(tc, ui_text(UI_WHAT_EXTRACT), "tools/extract.py", (const char *[]){"--config", cfg, NULL}, PK_EXTRACT,
                g.romfs_bytes, &t, partial))
         return -1;
 
-    step(i++, total, "Generating C from the game code");
+    step(i++, total, ui_text(UI_STEP_GENERATE));
     kill_point("step:generate");
     t.n = 0;
-    if (run_py(tc, "The generator", "recomp/gen.py",
+    if (run_py(tc, ui_text(UI_WHAT_GENERATOR), "recomp/gen.py",
                (const char *[]){"--exefs", exefs, "--out", gen, "--fpnative", "--v-trust", NULL}, PK_GEN,
                g.romfs_bytes, &t, NULL))
         return -1;
 
-    step(i++, total, "Compiling the game");
+    step(i++, total, ui_text(UI_STEP_COMPILE));
     kill_point("step:compile");
     const char *arch = build_arch();
     ui_log("build target architecture: %s (from this CPU's features)", arch);
     t.n = 0;
-    if (run_py(tc, "The compile", "tools/build_game.py",
+    if (run_py(tc, ui_text(UI_WHAT_COMPILE), "tools/build_game.py",
                (const char *[]){"--gen", gen, "--out", out, "--exefs", exefs, "--romfs", romfs, "--arch", arch, NULL},
                PK_NINJA, g.romfs_bytes, &t, NULL))
         return -1;
 
-    step(i++, total, "Shader translator");
+    step(i++, total, ui_text(UI_STEP_TRANSLATOR));
     kill_point("step:translator");
     // Prebuilt in the release: building it takes the .NET SDK and MSVC (docs/architecture.md, Launcher).
     const char *xl = P("versions/%s/xlate/" XLATE_EXE, ver), *xid = P("versions/%s/xlate/CraftedRecomp_xlate.id", ver);
-    if (!file_exists(xl) || !file_exists(xid)) return fail("versions/%s/xlate/ has no translator; unzip the release again", ver);
+    if (!file_exists(xl) || !file_exists(xid)) return fail(ui_text(UI_ERR_NO_TRANSLATOR), ver);
     ui_log("translator from versions/%s/xlate", ver);
 
-    step(i++, total, "Installing");
+    step(i++, total, ui_text(UI_STEP_INSTALLING));
     kill_point("step:install");
     remove_tree(P("game/.stage"));
     remove_tree(P(".stage"));
@@ -1069,13 +1054,13 @@ static int build_and_install(const char *ver, int first, int total, const char *
         snprintf(staged, sizeof staged, "%s/%s", strncmp(files[k].to, "game/", 5) ? ".stage" : "game/.stage", name);
         if (copy_file(files[k].from, P("%s", staged))) {
             buf_free(&j);
-            return fail("cannot copy %s (out of disk space?)", files[k].from);
+            return fail(ui_text(UI_ERR_COPY), files[k].from);
         }
         // A copy is not executable on Linux: the programs get their mode back before they are moved into place.
         if ((!strcmp(name, GAME_EXE) || !strcmp(name, XLATE_EXE) || !strcmp(name, LAUNCHER_EXE)) &&
             plat_make_executable(P("%s", staged))) {
             buf_free(&j);
-            return fail("cannot make %s executable", staged);
+            return fail(ui_text(UI_ERR_CHMOD), staged);
         }
         // The folder a move goes into (game/licenses/ on Linux) must be there before the journal runs.
         char parent[PATH_CAP];
@@ -1089,7 +1074,7 @@ static int build_and_install(const char *ver, int first, int total, const char *
     kill_point("step:commit");
     int rc = write_file_atomic(P("update.journal"), j.s, j.n);   // the commit point
     buf_free(&j);
-    if (rc) return fail("cannot write update.journal");
+    if (rc) return fail(ui_text(UI_ERR_WRITE_JOURNAL));
     ui_log("committed version %s", ver);
     if (apply_journal() < 0) return -1;
     mkdirs(P("profile"));
@@ -1100,12 +1085,12 @@ static int do_install(void) {
     char prev[64];
     read_current(prev, sizeof prev, NULL, 0);
     if (!dir_exists(P("versions/%s", g_version)))
-        return fail("this folder has no versions/%s: unzip the whole release archive here", g_version);
+        return fail(ui_text(UI_ERR_NO_VERSIONS), g_version);
     if (build_and_install(g_version, 1, 8, NULL, NULL)) return -1;
     int dlss = ensure_dlss();
     SDL_LockMutex(g_status.mu);
-    snprintf(g_status.notice, sizeof g_status.notice,
-             dlss ? "Installed, without DLSS: its download failed. Press Play." : "Installed. Press Play.");
+    snprintf(g_status.notice, sizeof g_status.notice, "%s",
+             ui_text(dlss ? UI_NOTICE_INSTALLED_NO_DLSS : UI_NOTICE_INSTALLED));
     SDL_UnlockMutex(g_status.mu);
     return 0;
 }
@@ -1123,7 +1108,7 @@ static int check_latest_url(const char *url, char *ver, size_t cap, Json **relea
             launcher_log("update check: latest release has no tag");
             return -1;
         }
-        return fail("the latest release has no tag");
+        return fail(ui_text(UI_ERR_LATEST_NO_TAG));
     }
     str_copy(ver, cap, tag[0] == 'v' ? tag + 1 : tag);
     SDL_LockMutex(g_status.mu);
@@ -1132,7 +1117,7 @@ static int check_latest_url(const char *url, char *ver, size_t cap, Json **relea
     g_status.update_available = available;
     // Startup check: show the notice only if the player has not started anything and there is no notice yet.
     if (quiet && available && g_status.running == TASK_NONE && !g_status.failed && !g_status.notice[0])
-        snprintf(g_status.notice, sizeof g_status.notice, "Version %s is available. Install it before playing.", ver);
+        snprintf(g_status.notice, sizeof g_status.notice, ui_text(UI_NOTICE_VERSION_AVAILABLE), ver);
     SDL_UnlockMutex(g_status.mu);
     if (quiet) {
         if (available) launcher_log("update check: version %s is available (using %s)", ver, g_version);
@@ -1181,15 +1166,15 @@ void task_check_auto(void) {
 }
 
 static int do_check(void) {
-    step(1, 1, "Checking for updates");
+    step(1, 1, ui_text(UI_STEP_CHECK_UPDATES));
     char ver[64];
     Json *rel = NULL;
     if (check_latest(ver, sizeof ver, &rel)) return -1;
     json_free(rel);
     SDL_LockMutex(g_status.mu);
     if (g_status.update_available)
-        snprintf(g_status.notice, sizeof g_status.notice, "Version %s is available. Install it before playing.", ver);
-    else snprintf(g_status.notice, sizeof g_status.notice, "Up to date (%s).", g_version);
+        snprintf(g_status.notice, sizeof g_status.notice, ui_text(UI_NOTICE_VERSION_AVAILABLE), ver);
+    else snprintf(g_status.notice, sizeof g_status.notice, ui_text(UI_NOTICE_UP_TO_DATE), g_version);
     SDL_UnlockMutex(g_status.mu);
     return 0;
 }
@@ -1198,13 +1183,13 @@ static int do_check(void) {
 // top-level launcher files and versions/<ver> are already unpacked, so a journal swaps the launcher in place and the
 // new version starts ready to install with its own toolchain. The game, profile and launcher.toml are untouched.
 static int install_launcher_only(const char *ver, const char *stage) {
-    step(4, 4, "Updating the launcher");
+    step(4, 4, ui_text(UI_STEP_UPDATE_LAUNCHER));
     kill_point("step:launcher");
     remove_tree(P(".stage"));
     mkdirs(P(".stage"));
     int n = 0;
     char **list = SDL_GlobDirectory(stage, "*", 0, &n);
-    if (!list) return fail("cannot list %s: %s", stage, SDL_GetError());
+    if (!list) return fail(ui_text(UI_ERR_CANNOT_LIST), stage, SDL_GetError());
     Buf j = {0};
     buf_printf(&j, "# Written by the launcher: the moves that update the launcher to %s before its first install.\n", ver);
     int moved = 0;
@@ -1218,13 +1203,13 @@ static int install_launcher_only(const char *ver, const char *stage) {
             if (copy_file(from, P("%s", staged))) {
                 SDL_free(list);
                 buf_free(&j);
-                return fail("cannot copy %s (out of disk space?)", from);
+                return fail(ui_text(UI_ERR_COPY), from);
             }
             if ((!strcmp(list[i], LAUNCHER_EXE) || !strcmp(list[i], XLATE_EXE)) &&
                 plat_make_executable(P("%s", staged))) {
                 SDL_free(list);
                 buf_free(&j);
-                return fail("cannot make %s executable", staged);
+                return fail(ui_text(UI_ERR_CHMOD), staged);
             }
             buf_printf(&j, "move\t%s\t%s\n", staged, to);
             moved++;
@@ -1233,19 +1218,19 @@ static int install_launcher_only(const char *ver, const char *stage) {
     SDL_free(list);
     if (!moved) {
         buf_free(&j);
-        return fail("%s holds no launcher files", stage);
+        return fail(ui_text(UI_ERR_NO_LAUNCHER_FILES), stage);
     }
     buf_printf(&j, "current\t%s\nprevious\t%s\n", ver, g_version);
     int rc = write_file_atomic(P("update.journal"), j.s, j.n);
     buf_free(&j);
-    if (rc) return fail("cannot write update.journal");
+    if (rc) return fail(ui_text(UI_ERR_WRITE_JOURNAL));
     if (apply_journal() < 0) return -1;
     return 0;
 }
 
 static int do_update(void) {
     const int total = 11;
-    step(1, total, "Checking for updates");
+    step(1, total, ui_text(UI_STEP_CHECK_UPDATES));
     kill_point("step:update-check");
     char ver[64];
     Json *rel = NULL;
@@ -1253,7 +1238,7 @@ static int do_update(void) {
     if (version_cmp(ver, g_version) <= 0) {
         json_free(rel);
         SDL_LockMutex(g_status.mu);
-        snprintf(g_status.notice, sizeof g_status.notice, "Up to date (%s).", g_version);
+        snprintf(g_status.notice, sizeof g_status.notice, ui_text(UI_NOTICE_UP_TO_DATE), g_version);
         SDL_UnlockMutex(g_status.mu);
         return 0;
     }
@@ -1264,7 +1249,7 @@ static int do_update(void) {
     const char *zip_url = asset_url(rel, zipname);
     if (!manifest_url || !zip_url) {
         json_free(rel);
-        return fail("release %s has no release.json or %s", ver, zipname);
+        return fail(ui_text(UI_ERR_RELEASE_ASSETS), ver, zipname);
     }
     char murl[1024], zurl[1024];
     str_copy(murl, sizeof murl, manifest_url);
@@ -1278,14 +1263,14 @@ static int do_update(void) {
     Json *size = json_get(asset, "size");
     if (!mver || strcmp(mver, ver) || !sha) {
         json_free(man);
-        return fail("release.json of %s does not describe %s", ver, zipname);
+        return fail(ui_text(UI_ERR_RELEASE_MISMATCH), ver, zipname);
     }
     char sha_copy[80];
     str_copy(sha_copy, sizeof sha_copy, sha);
     uint64_t zsize = size ? (uint64_t)size->num : 0;
     json_free(man);
 
-    step(2, total, "Downloading");
+    step(2, total, ui_text(UI_STEP_DOWNLOADING));
     kill_point("step:download");
     mkdirs(P("downloads"));
     char zip[PATH_CAP];
@@ -1294,7 +1279,7 @@ static int do_update(void) {
     if (!(file_exists(zip) && !sha256_file(zip, hex) && !strcmp(hex, sha_copy)))
         if (download(zurl, zip, sha_copy, zsize)) return -1;
 
-    step(3, total, "Unpacking");
+    step(3, total, ui_text(UI_STEP_UNPACKING));
     kill_point("step:unpack");
     char stage[PATH_CAP], err[512];
     str_copy(stage, sizeof stage, P("downloads/stage-%s", ver));
@@ -1303,19 +1288,19 @@ static int do_update(void) {
     char staged_ver[PATH_CAP], launcher[PATH_CAP];
     snprintf(staged_ver, sizeof staged_ver, "%s/versions/%s", stage, ver);
     snprintf(launcher, sizeof launcher, "%s/" LAUNCHER_EXE, stage);
-    if (!dir_exists(staged_ver) || !file_exists(launcher)) return fail("%s does not hold version %s", zipname, ver);
+    if (!dir_exists(staged_ver) || !file_exists(launcher)) return fail(ui_text(UI_ERR_ZIP_CONTENT), zipname, ver);
     remove_tree(P("versions/%s", ver));
     mkdirs(P("versions"));
     if (plat_rename(staged_ver, P("versions/%s", ver))) {
         // Different drives or a folder rename refused: copy instead.
-        if (copy_tree(staged_ver, P("versions/%s", ver))) return fail("cannot put versions/%s in place", ver);
+        if (copy_tree(staged_ver, P("versions/%s", ver))) return fail(ui_text(UI_ERR_PUT_VERSIONS), ver);
     }
     if (!tasks_installed()) {
         if (install_launcher_only(ver, stage)) return -1;
         remove_tree(stage);
         SDL_RemovePath(zip);
         SDL_LockMutex(g_status.mu);
-        snprintf(g_status.notice, sizeof g_status.notice, "Launcher updated to %s. Press Install to set up the game.", ver);
+        snprintf(g_status.notice, sizeof g_status.notice, ui_text(UI_NOTICE_LAUNCHER_UPDATED), ver);
         g_status.restart = 1;
         g_status.update_available = 0;
         SDL_UnlockMutex(g_status.mu);
@@ -1328,8 +1313,8 @@ static int do_update(void) {
     SDL_RemovePath(zip);
     int dlss = ensure_dlss();
     SDL_LockMutex(g_status.mu);
-    snprintf(g_status.notice, sizeof g_status.notice, "Updated to %s%s.", ver,
-             dlss ? ", without DLSS: its download failed" : "");
+    snprintf(g_status.notice, sizeof g_status.notice, ui_text(UI_NOTICE_UPDATED), ver,
+             dlss ? ui_text(UI_UPDATED_NO_DLSS) : "");
     g_status.restart = 1;
     g_status.update_available = 0;
     SDL_UnlockMutex(g_status.mu);
@@ -1339,19 +1324,19 @@ static int do_update(void) {
 // ---- play
 
 static int do_play(void) {
-    step(1, 1, "Playing");
+    step(1, 1, ui_text(UI_STATUS_PLAYING));
     SDL_LockMutex(g_status.mu);
     int pending = g_status.update_available;
     char latest[64];
     str_copy(latest, sizeof latest, g_status.latest);
     SDL_UnlockMutex(g_status.mu);
     if (pending) {
-        if (latest[0]) return fail("version %s is available: install the update before playing", latest);
-        return fail("an update is available: install it before playing");
+        if (latest[0]) return fail(ui_text(UI_ERR_NO_UPDATE_BEFORE_PLAY_VER), latest);
+        return fail(ui_text(UI_ERR_NO_UPDATE_BEFORE_PLAY));
     }
     Game g;
     if (read_game(g_version, &g)) return -1;
-    if (!tasks_installed()) return fail("the game is not installed yet: press Install");
+    if (!tasks_installed()) return fail(ui_text(UI_ERR_NOT_INSTALLED));
     const char *args[48];
     int n = 0;
     char exefs[PATH_CAP], romfs[PATH_CAP], profile[PATH_CAP];
@@ -1365,14 +1350,14 @@ static int do_play(void) {
     args[n] = NULL;
     if (ensure_dlss()) {
         SDL_LockMutex(g_status.mu);
-        snprintf(g_status.notice, sizeof g_status.notice, "DLSS could not be downloaded; FSR stands in for it.");
+        snprintf(g_status.notice, sizeof g_status.notice, "%s", ui_text(UI_NOTICE_DLSS_DL_FAILED));
         SDL_UnlockMutex(g_status.mu);
     }
     char exe[PATH_CAP];
     str_copy(exe, sizeof exe, P("game/" GAME_EXE));
     ui_log("starting %s", exe);
     long long code = 0;
-    if (plat_spawn_detached(exe, args, P("game"), 1, &code)) return fail("cannot start %s", exe);
+    if (plat_spawn_detached(exe, args, P("game"), 1, &code)) return fail(ui_text(UI_ERR_START_GAME), exe);
     ui_log("the game exited with code %lld", code);
     if (code == 0) return 0;
     // The game's own log says why; show its last lines.
@@ -1383,8 +1368,8 @@ static int do_play(void) {
         if (*--from == '\n') lines++;
     if (from && *from == '\n') from++;
     char msg[1600];
-    snprintf(msg, sizeof msg, "the game stopped with exit code %lld (0x%llx). The end of game/logs/yoshi_game.log:\n%s",
-             code, (unsigned long long)code & 0xffffffffull, from ? from : "(no log)");
+    snprintf(msg, sizeof msg, ui_text(UI_ERR_GAME_EXIT), code, (unsigned long long)code & 0xffffffffull,
+             from ? from : ui_text(UI_NO_LOG));
     free(log);
     return fail("%s", msg);
 }

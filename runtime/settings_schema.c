@@ -36,6 +36,11 @@ static const Choice language_choices[] = {
     {"it", "Italian"}, {"nl", "Dutch"}, {"ru", "Russian"}, {"ko", "Korean"},
     {"zh-Hans", "Chinese (simplified)"}, {"zh-Hant", "Chinese (traditional)"},
 };
+// CRAFTED_UI_LANG (locale.h locale_lang): the language of the CraftedRecomp interface itself, independent of the
+// game's text language. Read live, so an Apply switches the F1 panel and the launcher without a restart. Auto follows
+// the system language (Spanish when it is Spanish, English otherwise); the game's text language still applies when
+// this is Auto and the game is set to es or es-419.
+static const Choice ui_lang_choices[] = {{"auto", "Auto"}, {"en", "English"}, {"es", "Spanish"}};
 static const Choice focus_choices[] = {{"1", "On"}, {"0", "Off"}};
 const Choice overlay_choices[] = {{"0", "Off"}, {"1", "On"}};
 static const Choice resolution_choices[] = {
@@ -263,6 +268,9 @@ static const Row general_rows[] = {
     {"CRAFTED_LANG", "Text language", language_choices, N(language_choices),
      "The language of the game's text. Auto: your system's language, or English (US) when the game does not have "
      "it." NEXT_START, 1},
+    {"CRAFTED_UI_LANG", "Interface language", ui_lang_choices, N(ui_lang_choices),
+     "The language of the CraftedRecomp menus and overlay. Auto uses Spanish when the system is in Spanish and English "
+     "otherwise." ON_APPLY, 0},
     {"CRAFTED_ASSUME_FOCUS", "Run in background", focus_choices, N(focus_choices),
      "On keeps the game running when you switch windows. Off pauses gameplay and loading until you return."
      ON_APPLY, 0, input_apply_background},

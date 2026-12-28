@@ -2,6 +2,7 @@
 // read from settings.ini, a hand-typed frame limit shown as Custom and stepped to the nearest preset, rows with no
 // effect, a typed frame limit, Apply keeping comments and other lines, and Restore defaults. Run by prefs_test.py.
 #include "launcher.h"
+#include "../../installer/src/locale.h"
 #include "../../runtime/cfg.h"
 #include "../../runtime/cfg_defaults.h"
 #include "../../runtime/menu_locale.h"
@@ -16,9 +17,30 @@ const char *ov_language(void) { return test_language; }
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
 static int find(int t, const char *label) { for (int r = 0; r < prefs_rows(t); r++) if (!strcmp(prefs_label(t, r), label)) return r; return -1; }
+static unsigned fmt_specs(const char *s, char *out, unsigned cap) {
+    unsigned n = 0;
+    for (; *s; s++) {
+        if (*s != '%') continue;
+        const char *p = s + 1;
+        while (*p == '-' || *p == '+' || *p == '#' || *p == '0') p++;
+        while (*p >= '0' && *p <= '9') p++;
+        if (*p == '.') { p++; while (*p >= '0' && *p <= '9') p++; }
+        if (p[0] == 'l' && p[1] == 'l') p += 2;
+        else if (p[0] == 'h' && p[1] == 'h') p += 2;
+        else if (*p == 'h' || *p == 'l' || *p == 'z' || *p == 'j' || *p == 't') p++;
+        if (*p == '%') { s = p; continue; }
+        if (*p && strchr("diuoxXfFeEgGaAcspn", *p)) {
+            if (n + 2 < cap) out[n++] = '%', out[n++] = *p;
+            s = p;
+        }
+    }
+    if (cap) out[n < cap ? n : cap - 1] = 0;
+    return n;
+}
 int main(int argc, char **argv) {
     if (argc < 2) return 2;
     str_copy(g_dir, sizeof g_dir, argv[1]);
+    g_ui_test_langid = 0x0409;   // English Windows UI: the existing tests below run in English
     SDL_Init(SDL_INIT_VIDEO);
     prefs_load();
     char b[128];
@@ -750,6 +772,240 @@ int main(int argc, char **argv) {
         prefs_position(1, preset, &pos, &cnt);
         CHECK(pos == 1 && cnt == 4 && prefs_pending_count() == 0 &&
               !strcmp(prefs_value(1, preset, b, sizeof b), "Balanced"));
+    }
+    // ---- Launcher interface language: EN/ES string table parity, language sync and CRAFTED_LANG persistence
+    g_ui_test_langid = 0x0409;
+    int ui_bad_key = 0, ui_missing_en = 0, ui_missing_es = 0, ui_empty = 0, ui_forbidden = 0, ui_fmt_bad = 0;
+    for (int i = 0; i < UI_KEY_COUNT; i++) {
+        const char *k = ui_key_name((UiKey)i), *en = ui_en_text((UiKey)i), *es = ui_es_text((UiKey)i);
+        if (!k || !*k) ui_bad_key++;
+        if (!en || !*en) ui_missing_en++;
+        if (!es || !*es) ui_missing_es++;
+        if ((en && !*en) || (es && !*es) || (k && !*k)) ui_empty++;
+        const char *all[3] = {k, en, es};
+        for (int a = 0; a < 3; a++)
+            if (all[a] && (strstr(all[a], "\xE2\x80\x94") || strstr(all[a], "\xC2\xB7"))) ui_forbidden++;
+        char fe[256], fs[256];
+        fmt_specs(en ? en : "", fe, sizeof fe);
+        fmt_specs(es ? es : "", fs, sizeof fs);
+        if (strcmp(fe, fs)) {
+            printf("format mismatch %s: %s vs %s\n", k ? k : "?", fe, fs);
+            ui_fmt_bad++;
+        }
+        for (int j = i + 1; j < UI_KEY_COUNT; j++)
+            if (k && ui_key_name((UiKey)j) && !strcmp(k, ui_key_name((UiKey)j))) ui_bad_key++;
+    }
+    printf("locale table: %d keys, key parity / empty / forbidden / format errors: %d / %d / %d / %d\n", UI_KEY_COUNT,
+           ui_bad_key + ui_missing_en + ui_missing_es, ui_empty, ui_forbidden, ui_fmt_bad);
+    CHECK(ui_bad_key == 0 && ui_missing_en == 0 && ui_missing_es == 0 && ui_empty == 0 && ui_forbidden == 0 &&
+          ui_fmt_bad == 0);
+    CHECK(!strcmp(ui_pick(UI_LANG_EN, "Hello", "Hola"), "Hello") && !strcmp(ui_pick(UI_LANG_ES, "Hello", "Hola"), "Hola"));
+    CHECK(!strcmp(ui_pick(UI_LANG_ES, "Hello", NULL), "Hello") && !strcmp(ui_pick(UI_LANG_ES, "Hello", ""), "Hello") &&
+          !strcmp(ui_pick(UI_LANG_ES, "", ""), ""));
+    CHECK(!strcmp(ui_lookup(UI_LANG_ES, (UiKey)-1), "") && !strcmp(ui_lookup(UI_LANG_ES, (UiKey)UI_KEY_COUNT), ""));
+    CHECK(!strcmp(ui_lookup(UI_LANG_EN, UI_SAFE_DISPLAY), "Safe display") &&
+          !strcmp(ui_lookup(UI_LANG_ES, UI_SAFE_DISPLAY), "Pantalla segura"));
+    CHECK(strstr(ui_lookup(UI_LANG_ES, UI_HELP_SCENE_SCALE), "resolución") != NULL &&
+          strstr(ui_lookup(UI_LANG_ES, UI_HELP_SCENE_SCALE), "límite máximo") != NULL);
+    // Pure language rule: explicit CRAFTED_UI_LANG, then CRAFTED_LANG, then the Windows UI language id
+    static const struct { const char *ui, *game; unsigned short langid; int want; } lang_cases[] = {
+        {"auto", "auto", 0x0409, UI_LANG_EN}, {"auto", "auto", 0x0C0A, UI_LANG_ES},
+        {"auto", "auto", 0x080A, UI_LANG_ES}, {"auto", "auto", 0x0C0C, UI_LANG_EN},
+        {"auto", "auto", 0x0411, UI_LANG_EN}, {"auto", NULL, 0x0C0A, UI_LANG_ES},
+        {NULL, NULL, 0x0409, UI_LANG_EN},
+        {"auto", "es", 0x0409, UI_LANG_ES}, {"auto", "es-419", 0x0409, UI_LANG_ES},
+        {"auto", "ES", 0x0409, UI_LANG_ES}, {"auto", "es_MX", 0x0409, UI_LANG_ES},
+        {"auto", "en", 0x0C0A, UI_LANG_EN}, {"auto", "en-US", 0x0C0A, UI_LANG_EN},
+        {"auto", "en-GB", 0x0C0A, UI_LANG_EN}, {"auto", "EN", 0x0C0A, UI_LANG_EN},
+        {"auto", "fr", 0x0C0A, UI_LANG_EN}, {"auto", "ja", 0x0C0A, UI_LANG_EN},
+        {"es", "en-US", 0x0409, UI_LANG_ES}, {"es-419", "en-US", 0x0409, UI_LANG_ES},
+        {"en", "es", 0x0C0A, UI_LANG_EN}, {"en-US", "es", 0x0C0A, UI_LANG_EN},
+    };
+    for (unsigned i = 0; i < sizeof lang_cases / sizeof *lang_cases; i++)
+        CHECK(ui_lang_resolve(lang_cases[i].ui, lang_cases[i].game, lang_cases[i].langid) == lang_cases[i].want);
+    static const struct { const char *in, *want; } game_canon[] = {
+        {NULL, "auto"}, {"", "auto"}, {"auto", "auto"}, {"AUTO", "auto"}, {"system", "auto"},
+        {"en", "en-US"}, {"EN", "en-US"}, {"en_US", "en-US"}, {"en-US", "en-US"}, {"English", "en-US"},
+        {"en-GB", "en-GB"}, {"EN_GB", "en-GB"},
+        {"es", "es"}, {"ES", "es"}, {"es-ES", "es"}, {"Spanish", "es"}, {"Español", "es"},
+        {"es-419", "es-419"}, {"es-419", "es-419"}, {"es-MX", "es-419"}, {"es_MX", "es-419"}, {"es-CR", "es-419"},
+        {"fr", "fr"}, {"fr-CA", "fr-CA"}, {"fr-ca", "fr-CA"}, {"de", "de"}, {"ja", "ja"}, {"ja-JP", "ja"},
+        {"zh-CN", "zh-Hans"}, {"zh-TW", "zh-Hant"}, {"ru", "ru"}, {"ko", "ko"}, {"it", "it"}, {"nl", "nl"},
+        {"banana", "en-US"}, {"pt-BR", "en-US"},
+    };
+    for (unsigned i = 0; i < sizeof game_canon / sizeof *game_canon; i++)
+        CHECK(!strcmp(ui_game_lang_value(game_canon[i].in), game_canon[i].want));
+    static const struct { const char *in, *want; } ui_canon[] = {
+        {NULL, "auto"}, {"", "auto"}, {"auto", "auto"}, {"AUTO", "auto"},
+        {"en", "en"}, {"en-US", "en"}, {"English", "en"},
+        {"es", "es"}, {"es-419", "es"}, {"es_MX", "es"}, {"Spanish", "es"}, {"Español", "es"},
+        {"banana", "auto"},
+    };
+    for (unsigned i = 0; i < sizeof ui_canon / sizeof *ui_canon; i++)
+        CHECK(!strcmp(ui_lang_value(ui_canon[i].in), ui_canon[i].want));
+
+    // CRAFTED_LANG in settings.ini drives the launcher language; auto follows the Windows UI language
+    char lini[192];
+    int llen = snprintf(lini, sizeof lini, "# lang check\nfps_limit = 117\nwindow_mode = borderless\nlang = auto\n");
+    CHECK(!write_file_atomic(p, lini, (size_t)llen));
+    g_ui_test_langid = 0x0409;
+    prefs_discard();
+    prefs_load();
+    CHECK(g_ui_lang == UI_LANG_EN && !ui_is_spanish());
+    CHECK(!strcmp(prefs_tab_name(0), "Display") && !strcmp(prefs_tab_name(1), "Graphics"));
+    int fps_row = find(0, "Frame limit");
+    CHECK(fps_row >= 0 && !strcmp(prefs_value(0, fps_row, b, sizeof b), "Custom (117 FPS)"));
+    g_ui_test_langid = 0x0C0A;   // Spanish Windows UI: auto shows Spanish
+    prefs_load();
+    CHECK(g_ui_lang == UI_LANG_ES && ui_is_spanish());
+    CHECK(!strcmp(prefs_tab_name(0), "Pantalla") && !strcmp(prefs_tab_name(1), "Gráficos") &&
+          !strcmp(prefs_tab_name(2), "Audio") && !strcmp(prefs_tab_name(3), "Controles") &&
+          !strcmp(prefs_tab_name(4), "General"));
+    int fps_es = find(0, "Límite de FPS");
+    CHECK(fps_es >= 0 && !strcmp(prefs_label(0, fps_es), "Límite de FPS") &&
+          !strcmp(prefs_value(0, fps_es, b, sizeof b), "Personalizado (117 FPS)"));
+    int size_es = find(0, "Resolución");
+    CHECK(size_es >= 0 && prefs_unused(0, size_es) != NULL &&
+          strstr(prefs_unused(0, size_es), "Sin bordes ocupa todo el monitor") != NULL);
+    int aa_es = find(1, "Antialiasing");
+    const char *aa_help = aa_es >= 0 ? prefs_help(1, aa_es, help_a, sizeof help_a) : "";
+    CHECK(aa_es >= 0 && strstr(aa_help, "SMAA 1x") && !strstr(aa_help, "Takes effect on Apply.") &&
+          !strstr(aa_help, "Se aplica con Aplicar.") && !strstr(aa_help, "Se aplica"));
+    const char *fps_help = fps_row >= 0 ? prefs_help(0, fps_row, help_b, sizeof help_b) : "";
+    CHECK(strstr(fps_help, "Escribe un número del 30 al 240") != NULL && !strstr(fps_help, "Takes effect on Apply."));
+    // Every row's label and help are translated (VSync keeps its name); every choice value differs where it has words
+    for (int t = 0; t < prefs_tabs(); t++)
+        for (int r = 0; r < prefs_rows(t); r++) {
+            char eh[600], sh[600], el[96];
+            g_ui_lang = UI_LANG_EN;
+            str_copy(el, sizeof el, prefs_label(t, r));
+            prefs_help(t, r, eh, sizeof eh);
+            g_ui_lang = UI_LANG_ES;
+            const char *sl = prefs_label(t, r);
+            prefs_help(t, r, sh, sizeof sh);
+            if (strcmp(el, "VSync")) CHECK(strcmp(sl, el) != 0);
+            CHECK(strcmp(sh, eh) != 0);
+        }
+    g_ui_lang = UI_LANG_ES;
+    int lang_row = find(4, "Idioma del texto");
+    int ui_lang_row = find(4, "Idioma de la interfaz");
+    CHECK(lang_row >= 0 && ui_lang_row >= 0);
+    g_ui_lang = UI_LANG_EN;
+    CHECK(find(4, "Text language") == lang_row && find(4, "Interface language") == ui_lang_row);
+
+    // CRAFTED_LANG aliases resolve to their canonical choice and launcher language
+    static const struct { const char *line; unsigned short langid; int es, idx; const char *shown; } lang_ini[] = {
+        {"lang = es\n", 0x0409, 1, 7, "Español"},
+        {"lang = ES\n", 0x0409, 1, 7, "Español"},
+        {"lang = es-419\n", 0x0409, 1, 8, "Español (Latinoamérica)"},
+        {"lang = es-MX\n", 0x0409, 1, 8, "Español (Latinoamérica)"},
+        {"lang = es_CR\n", 0x0409, 1, 8, "Español (Latinoamérica)"},
+        {"lang = es_ES\n", 0x0409, 1, 7, "Español"},
+        {"lang = Spanish\n", 0x0409, 1, 7, "Español"},
+        {"lang = en\n", 0x0C0A, 0, 1, "English (US)"},
+        {"lang = EN\n", 0x0C0A, 0, 1, "English (US)"},
+        {"lang = en-US\n", 0x0C0A, 0, 1, "English (US)"},
+        {"lang = en_GB\n", 0x0C0A, 0, 2, "English (UK)"},
+        {"lang = english\n", 0x0C0A, 0, 1, "English (US)"},
+        {"lang = fr\n", 0x0C0A, 0, 4, "French"},
+        {"lang = ja\n", 0x0C0A, 0, 3, "Japanese"},
+        {"lang = zh-CN\n", 0x0409, 0, 13, "Chinese (simplified)"},
+        {"lang = zh-TW\n", 0x0409, 0, 14, "Chinese (traditional)"},
+        {"lang = auto\n", 0x0C0A, 1, 0, "Automático"},
+        {"lang = auto\n", 0x0409, 0, 0, "Auto"},
+        {"lang = banana\n", 0x0409, 0, 1, "English (US)"},
+    };
+    for (unsigned i = 0; i < sizeof lang_ini / sizeof *lang_ini; i++) {
+        char ini[160];
+        int n = snprintf(ini, sizeof ini, "# lang alias check\n%s", lang_ini[i].line);
+        CHECK(!write_file_atomic(p, ini, (size_t)n));
+        g_ui_test_langid = lang_ini[i].langid;
+        prefs_discard();
+        prefs_load();
+        int pos = -1, cnt = 0;
+        prefs_position(4, lang_row, &pos, &cnt);
+        CHECK(g_ui_lang == (lang_ini[i].es ? UI_LANG_ES : UI_LANG_EN));
+        CHECK(cnt == 15 && pos == lang_ini[i].idx && !prefs_pending(4, lang_row));
+        CHECK(!strcmp(prefs_value(4, lang_row, b, sizeof b), lang_ini[i].shown));
+    }
+
+    // Selecting the language row stages a canonical value; Apply persists CRAFTED_LANG and switches the launcher
+    {
+        const char *ini = "# lang persist\nfps_limit = 117\n";
+        CHECK(!write_file_atomic(p, ini, strlen(ini)));
+        g_ui_test_langid = 0x0409;
+        prefs_discard();
+        prefs_load();
+        prefs_position(4, lang_row, &pos, &cnt);
+        CHECK(pos == 0 && cnt == 15 && !strcmp(prefs_value(4, lang_row, b, sizeof b), "Auto") &&
+              !prefs_pending(4, lang_row));
+        for (int k = 0; k < 7; k++) prefs_step(4, lang_row, 1, 0);   // auto -> en-US -> en-GB -> ja -> fr -> fr-CA -> de -> es
+        CHECK(prefs_pending(4, lang_row) && !strcmp(prefs_value(4, lang_row, b, sizeof b), "Spanish"));
+        CHECK(prefs_apply() == 1);
+        free(txt);
+        txt = read_file(p, NULL);
+        CHECK(txt && strstr(txt, "lang = es\n") && strstr(txt, "fps_limit = 117") && strstr(txt, "# lang persist"));
+        free(txt);
+        txt = NULL;
+        CHECK(g_ui_lang == UI_LANG_ES && !prefs_pending(4, lang_row));
+        prefs_position(4, lang_row, &pos, &cnt);
+        CHECK(pos == 7 && !strcmp(prefs_value(4, lang_row, b, sizeof b), "Español") &&
+              !strcmp(prefs_label(4, lang_row), "Idioma del texto"));
+        for (int k = 0; k < 7; k++) prefs_step(4, lang_row, -1, 0);  // back to auto
+        CHECK(prefs_pending(4, lang_row) && !strcmp(prefs_value(4, lang_row, b, sizeof b), "Automático"));
+        CHECK(prefs_apply() == 1);
+        free(txt);
+        txt = read_file(p, NULL);
+        CHECK(txt && strstr(txt, "lang = auto\n"));
+        free(txt);
+        txt = NULL;
+        CHECK(g_ui_lang == UI_LANG_EN && !prefs_pending(4, lang_row));
+        prefs_position(4, lang_row, &pos, &cnt);
+        CHECK(pos == 0 && !strcmp(prefs_label(4, lang_row), "Text language") &&
+              !strcmp(prefs_value(4, lang_row, b, sizeof b), "Auto"));
+        // Applying a language row also follows CRAFTED_UI_LANG from settings.ini
+        const char *uini = "# ui lang\nlang = en-US\nui_lang = es\n";
+        CHECK(!write_file_atomic(p, uini, strlen(uini)));
+        prefs_discard();
+        prefs_load();
+        CHECK(g_ui_lang == UI_LANG_ES && !strcmp(prefs_tab_name(0), "Pantalla"));
+        prefs_position(4, ui_lang_row, &pos, &cnt);
+        CHECK(pos == 2 && cnt == 3 && !strcmp(prefs_value(4, ui_lang_row, b, sizeof b), "Español"));
+        const char *uini2 = "# ui lang\nlang = es\nui_lang = en\n";
+        CHECK(!write_file_atomic(p, uini2, strlen(uini2)));
+        g_ui_test_langid = 0x0C0A;
+        prefs_discard();
+        prefs_load();
+        CHECK(g_ui_lang == UI_LANG_EN && !strcmp(prefs_tab_name(0), "Display"));
+        prefs_position(4, ui_lang_row, &pos, &cnt);
+        CHECK(pos == 1 && cnt == 3 && !strcmp(prefs_value(4, ui_lang_row, b, sizeof b), "English"));
+        // Step the interface language row from auto to Spanish and persist it
+        const char *uini3 = "# ui lang persist\nlang = auto\n";
+        CHECK(!write_file_atomic(p, uini3, strlen(uini3)));
+        g_ui_test_langid = 0x0409;
+        prefs_discard();
+        prefs_load();
+        prefs_position(4, ui_lang_row, &pos, &cnt);
+        CHECK(pos == 0 && cnt == 3 && !strcmp(prefs_value(4, ui_lang_row, b, sizeof b), "Auto"));
+        prefs_step(4, ui_lang_row, 1, 0);
+        prefs_step(4, ui_lang_row, 1, 0);
+        CHECK(prefs_pending(4, ui_lang_row) && !strcmp(prefs_value(4, ui_lang_row, b, sizeof b), "Spanish"));
+        CHECK(prefs_apply() == 1);
+        free(txt);
+        txt = read_file(p, NULL);
+        CHECK(txt && strstr(txt, "ui_lang = es\n") && strstr(txt, "lang = auto\n"));
+        free(txt);
+        txt = NULL;
+        CHECK(g_ui_lang == UI_LANG_ES && !strcmp(prefs_tab_name(0), "Pantalla"));
+        // Restore an English profile for any later code
+        prefs_reset_tab(4);
+        CHECK(prefs_apply() == 1);
+        free(txt);
+        txt = read_file(p, NULL);
+        CHECK(txt && strstr(txt, "ui_lang = auto\n") && strstr(txt, "lang = auto\n"));
+        free(txt);
+        txt = NULL;
+        g_ui_test_langid = 0x0409;
     }
     printf(fails ? "%d failed\n" : "Launcher settings tests passed\n", fails);
     return fails != 0;

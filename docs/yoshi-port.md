@@ -1730,3 +1730,45 @@ in F1 and the launcher.
   SMAA blit).
 - On 4 GB GPUs, `2160p` with SMAA briefly exceeds driver budget (103% peak, 3417 / 3328 MiB) before eviction
   stabilizes; `2160p` `200%` with SMAA + DoF `full` is intended for 6-8 GB+ GPUs.
+
+## Phase 11 results (2026-12-28, v0.3.0 work in progress)
+
+Objective: unify F1 overlay and Windows launcher UI strings under clean EN/ES string tables with automatic
+English fallback, OS locale auto-detection, live switching, and automated key-parity tests.
+
+### Runtime F1 unified string table
+
+- `runtime/locale.h` (new, header-only): 213 `LocaleEntry { key, en, es }` entries (213 unique keys, 213 EN /
+  213 ES, 0 empty strings, 0 em-dashes or middle dots). Covers all F1 tabs, rows, choices, help texts, action
+  rows, control remapping, dialogs, restart notices, and dynamic value suffixes (`Custom`, `On, now N%`,
+  `Display (N FPS)`, `(using FSR 1)`, `(got ...)`, `(unavailable)`), including all Phase 1, 2, 4, 9, and 10
+  settings.
+- `runtime/menu_locale.h` is now a compatibility shim over `runtime/locale.h`; `runtime/menu.c` routes all F1
+  draws through `locale_t` / `locale_en`.
+- `CRAFTED_UI_LANG` (`auto`, `en`, `es`, default `auto`) added in `cfg_defaults.h`, `cfg.h`, `settings_schema.c`,
+  and `settings_model.c` as a live `Interface language` row in General without disturbing the 14 NACP game
+  language codes in `CRAFTED_LANG`. Resolution order: explicit `CRAFTED_UI_LANG` wins; else explicit
+  `CRAFTED_LANG` (`es`/`es-419` -> ES, other explicit -> EN); else `auto` follows OS UI language (`es*` -> ES,
+  fallback EN).
+
+### Windows launcher EN/ES string table and tests
+
+- `installer/src/locale.h` (new, header-only): 354 EN / 354 ES keys covering sidebar, Home cards, Game files,
+  Settings chrome, Launcher tab, Safe Display, modals, toasts, file dialog filters, task steps, error/notice
+  messages, and all schema labels/choices/help texts.
+- Syncs with `CRAFTED_LANG` / `CRAFTED_UI_LANG` in `settings.ini` and detects Windows UI language via
+  `GetUserDefaultUILanguage()` when `auto`. UTF-8 rendering via `draw.c` and Baloo 2 SemiBold covers all
+  Spanish accents and `ñ` without mojibake.
+- `tests/launcher/prefs_test.c`: added `CRAFTED_LANG` resolution, alias canonicalization, `settings.ini`
+  round-trip, and automated parity checks (354 keys, 0 missing, 0 empty, 0 forbidden chars, 0 format-specifier
+  mismatches).
+
+### Gate 11 verification
+
+- Build: `yoshi_game.exe` and `CraftedRecomp.exe` compiled with 0 warnings (no build-script changes required).
+- Visual F1 captures (`C:\research\p11\f1_en` and `f1_es`, 1920x1080): `Display`, `Graphics`, `Audio`, and
+  `Controls` tabs captured in both EN and ES with `rc=0`, `validation errors 0`, `shader failures 0`, clean
+  layout and no clipping.
+- Integrity: `prefs_test.py` passed (`locale table: 354 keys, 0/0/0/0 errors`), `nvn_tex_test.py` passed,
+  `tools/build_shaders.py --check` RC 0, `tools/build_glyphs.py --check` OK (85 masks), `--selftest` and
+  `--probe-loader` 0 failures, `tools/check_content.py` RC 0, `git diff --check` RC 0.
