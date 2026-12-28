@@ -71,6 +71,10 @@ const Choice glyphs_choices[] = {
     {"auto", "Auto"}, {"xbox", "Xbox"}, {"dualsense", "DualSense"}, {"switch", "Switch"},
     {"steamdeck", "Steam Deck"}, {"generic", "Generic"},
 };
+// CRAFTED_P2_INPUT: how Player 2 is controlled, read live
+const Choice p2_input_choices[] = {
+    {"auto", "Auto"}, {"gamepad", "Gamepad"}, {"keyboard", "Keyboard"}, {"off", "Off"},
+};
 const Choice window_mode_choices[] = {
     {"windowed", "Windowed"}, {"borderless", "Borderless"}, {"fullscreen", "Fullscreen"},
 };
@@ -254,6 +258,9 @@ static const Row control_rows[] = {
     {"CRAFTED_CONTROLLER", "Controller", device_choices, N(device_choices),
      "Auto keeps the current gamepad. A numbered slot switches to that connected gamepad, or another one if it is "
      "missing." ON_APPLY, 0, input_select_controller},
+    {"CRAFTED_P2_INPUT", "Player 2 input", p2_input_choices, N(p2_input_choices),
+     "Chooses how Player 2 is controlled. Auto uses a second gamepad when one is connected, or the keyboard otherwise. "
+     "Gamepad uses only a second gamepad. Keyboard uses the keyboard. Off turns Player 2 input off." ON_APPLY, 0},
     {"CRAFTED_RUMBLE", "Rumble", rumble_choices, N(rumble_choices),
      "How strongly the gamepad rumbles when the game vibrates the controller. Off: never." ON_APPLY, 0,
      input_apply_rumble},

@@ -1462,8 +1462,243 @@ int main(int argc, char **argv) {
         prefs_position(1, sh_es, &pos, &cnt);
         CHECK(pos == 0 && cnt == 5);
     }
+    // ---- CRAFTED_P2_INPUT: config helpers (cfg.h), F1 schema row (settings_schema.c), locale and launcher (prefs.c)
+    test_language = "en-US";
     g_ui_test_langid = 0x0409;
     g_ui_lang = UI_LANG_EN;
+    prefs_discard();
+    txt = NULL;
+    CHECK(CFG_P2_INPUT_AUTO == 0 && CFG_P2_INPUT_GAMEPAD == 1 && CFG_P2_INPUT_KEYBOARD == 2 && CFG_P2_INPUT_OFF == 3);
+    CHECK(!strcmp(cfg_default_of("CRAFTED_P2_INPUT"), "auto"));
+    static const struct { const char *in, *canon; int mode; } p2_cfg_cases[] = {
+        {NULL, "auto", CFG_P2_INPUT_AUTO}, {"", "auto", CFG_P2_INPUT_AUTO},
+        {"auto", "auto", CFG_P2_INPUT_AUTO}, {"Auto", "auto", CFG_P2_INPUT_AUTO}, {"AUTO", "auto", CFG_P2_INPUT_AUTO},
+        {"gamepad", "gamepad", CFG_P2_INPUT_GAMEPAD}, {"Gamepad", "gamepad", CFG_P2_INPUT_GAMEPAD},
+        {"GAMEPAD", "gamepad", CFG_P2_INPUT_GAMEPAD},
+        {"pad", "gamepad", CFG_P2_INPUT_GAMEPAD}, {"Pad", "gamepad", CFG_P2_INPUT_GAMEPAD},
+        {"PAD", "gamepad", CFG_P2_INPUT_GAMEPAD},
+        {"controller", "gamepad", CFG_P2_INPUT_GAMEPAD}, {"Controller", "gamepad", CFG_P2_INPUT_GAMEPAD},
+        {"CONTROLLER", "gamepad", CFG_P2_INPUT_GAMEPAD},
+        {"keyboard", "keyboard", CFG_P2_INPUT_KEYBOARD}, {"Keyboard", "keyboard", CFG_P2_INPUT_KEYBOARD},
+        {"KEYBOARD", "keyboard", CFG_P2_INPUT_KEYBOARD},
+        {"kbd", "keyboard", CFG_P2_INPUT_KEYBOARD}, {"KBD", "keyboard", CFG_P2_INPUT_KEYBOARD},
+        {"kb", "keyboard", CFG_P2_INPUT_KEYBOARD}, {"KB", "keyboard", CFG_P2_INPUT_KEYBOARD},
+        {"off", "off", CFG_P2_INPUT_OFF}, {"Off", "off", CFG_P2_INPUT_OFF}, {"OFF", "off", CFG_P2_INPUT_OFF},
+        {"none", "off", CFG_P2_INPUT_OFF}, {"NONE", "off", CFG_P2_INPUT_OFF}, {"0", "off", CFG_P2_INPUT_OFF},
+        {"1", "auto", CFG_P2_INPUT_AUTO}, {"00", "auto", CFG_P2_INPUT_AUTO},
+        {"unknown", "auto", CFG_P2_INPUT_AUTO}, {"banana", "auto", CFG_P2_INPUT_AUTO},
+        {"game pad", "auto", CFG_P2_INPUT_AUTO}, {"key board", "auto", CFG_P2_INPUT_AUTO},
+    };
+    for (unsigned i = 0; i < sizeof p2_cfg_cases / sizeof *p2_cfg_cases; i++) {
+        CHECK(!strcmp(cfg_p2_input_canonical(p2_cfg_cases[i].in), p2_cfg_cases[i].canon));
+        CHECK(cfg_p2_input_mode(p2_cfg_cases[i].in) == p2_cfg_cases[i].mode);
+    }
+    // The F1 schema row and its four choices, on the Controls tab, applied with ON_APPLY and no restart
+    static const char *const p2_values[4] = {"auto", "gamepad", "keyboard", "off"};
+    static const char *const p2_names[4] = {"Auto", "Gamepad", "Keyboard", "Off"};
+    const Row *p2_row = NULL;
+    int p2_schema_row = -1;
+    for (int k = 0; k < settings_tabs[TAB_CONTROLS].n; k++)
+        if (!strcmp(settings_tabs[TAB_CONTROLS].rows[k].key, "CRAFTED_P2_INPUT")) {
+            p2_row = &settings_tabs[TAB_CONTROLS].rows[k];
+            p2_schema_row = k;
+        }
+    int p2 = find(3, "Player 2 input");
+    CHECK(p2_row != NULL && p2_schema_row >= 0 && p2 >= 0 &&
+          p2_row == &settings_tabs[TAB_CONTROLS].rows[p2_schema_row] &&
+          !strcmp(p2_row->label, prefs_label(3, p2)));
+    CHECK(settings_tabs[TAB_CONTROLS].n == 13 && settings_tabs[TAB_CONTROLS].n <= ROWS_MAX && ROWS_MAX == 16 &&
+          !strcmp(settings_tabs[TAB_CONTROLS].rows[settings_tabs[TAB_CONTROLS].n - 1].label, "Restore defaults"));
+    if (p2_row) {
+        CHECK(!strcmp(p2_row->label, "Player 2 input") && p2_row->choices == p2_input_choices && p2_row->n == 4);
+        CHECK(!p2_row->restart && !p2_row->apply && !p2_row->act && p2_row->bind == 0);
+        CHECK(strstr(p2_row->desc, "Chooses how Player 2 is controlled.") != NULL);
+        CHECK(strstr(p2_row->desc, "Gamepad uses only a second gamepad.") != NULL);
+        CHECK(strstr(p2_row->desc, "Off turns Player 2 input off.") != NULL);
+        CHECK(strstr(p2_row->desc, "Takes effect on Apply.") != NULL);
+        CHECK(!strstr(p2_row->desc, "next time you start"));
+        for (int k = 0; k < 4; k++)
+            CHECK(!strcmp(p2_input_choices[k].value, p2_values[k]) && !strcmp(p2_input_choices[k].name, p2_names[k]));
+    }
+    if (p2 >= 0) {
+        // Launcher: default auto, stepping through every choice, wrap, apply, persist, alias canonicalization and reset
+        char p2ini[160];
+        int p2len = snprintf(p2ini, sizeof p2ini, "# p2 check\nshadows = off\n");
+        CHECK(!write_file_atomic(p, p2ini, (size_t)p2len));
+        prefs_load();
+        pos = -1, cnt = 0;
+        prefs_position(3, p2, &pos, &cnt);
+        CHECK(pos == 0 && cnt == 4 && !strcmp(prefs_value(3, p2, b, sizeof b), "Auto") && !prefs_pending(3, p2));
+        char ph[600];
+        const char *p2help = prefs_help(3, p2, ph, sizeof ph);
+        CHECK(strstr(p2help, "Chooses how Player 2 is controlled.") &&
+              strstr(p2help, "Off turns Player 2 input off.") &&
+              !strstr(p2help, "Takes effect on Apply.") && !strstr(p2help, "next time you start"));
+        prefs_step(3, p2, 1, 0);
+        CHECK(!strcmp(prefs_value(3, p2, b, sizeof b), "Gamepad") && prefs_pending(3, p2));
+        prefs_step(3, p2, 1, 0);
+        CHECK(!strcmp(prefs_value(3, p2, b, sizeof b), "Keyboard") && prefs_pending(3, p2));
+        prefs_step(3, p2, 1, 0);
+        CHECK(!strcmp(prefs_value(3, p2, b, sizeof b), "Off") && prefs_pending(3, p2));
+        prefs_step(3, p2, 1, 0);   // already at the last choice: stays Off
+        CHECK(!strcmp(prefs_value(3, p2, b, sizeof b), "Off") && prefs_pending(3, p2));
+        prefs_step(3, p2, 1, 1);   // wrap to Auto, the value in use: nothing pending
+        CHECK(!strcmp(prefs_value(3, p2, b, sizeof b), "Auto") && !prefs_pending(3, p2));
+        prefs_step(3, p2, -1, 1);  // wrap back to Off
+        CHECK(!strcmp(prefs_value(3, p2, b, sizeof b), "Off") && prefs_pending(3, p2));
+        for (int k = 0; k < 3; k++) prefs_step(3, p2, -1, 0);   // Off -> Keyboard -> Gamepad -> Auto
+        CHECK(!strcmp(prefs_value(3, p2, b, sizeof b), "Auto") && !prefs_pending(3, p2));
+        prefs_step(3, p2, 1, 0);   // Auto -> Gamepad
+        prefs_step(3, p2, 1, 0);   // Gamepad -> Keyboard
+        CHECK(!strcmp(prefs_value(3, p2, b, sizeof b), "Keyboard") && prefs_pending(3, p2) &&
+              prefs_pending_count() == 1);
+        CHECK(prefs_apply() == 1 && prefs_pending_count() == 0);
+        free(txt);
+        txt = read_file(p, NULL);
+        CHECK(txt && strstr(txt, "p2_input = keyboard") && strstr(txt, "# p2 check") && strstr(txt, "shadows = off"));
+        free(txt);
+        txt = NULL;
+        prefs_load();   // persists across a fresh load
+        prefs_position(3, p2, &pos, &cnt);
+        CHECK(pos == 2 && cnt == 4 && !strcmp(prefs_value(3, p2, b, sizeof b), "Keyboard") &&
+              !prefs_pending(3, p2));
+        prefs_step(3, p2, 1, 0);   // Keyboard -> Off
+        CHECK(prefs_pending(3, p2) && prefs_pending_count() == 1 && prefs_apply() == 1 && prefs_pending_count() == 0);
+        free(txt);
+        txt = read_file(p, NULL);
+        CHECK(txt && strstr(txt, "p2_input = off") && !strstr(txt, "keyboard"));
+        free(txt);
+        txt = NULL;
+        // Removing the line, or leaving it empty, unknown or mis-cased, shows Auto again; aliases map to canonical choices
+        static const struct { const char *lines, *label; int idx; } p2_ini_cases[] = {
+            {"shadows = off\n", "Auto", 0},
+            {"p2_input =\n", "Auto", 0},
+            {"p2_input = AUTO\n", "Auto", 0},
+            {"p2_input = banana\n", "Auto", 0},
+            {"p2_input = 1\n", "Auto", 0},
+            {"p2_input = auto\n", "Auto", 0},
+            {"p2_input = gamepad\n", "Gamepad", 1}, {"p2_input = PAD\n", "Gamepad", 1},
+            {"p2_input = Controller\n", "Gamepad", 1},
+            {"p2_input = keyboard\n", "Keyboard", 2}, {"p2_input = KBD\n", "Keyboard", 2},
+            {"p2_input = kb\n", "Keyboard", 2},
+            {"p2_input = off\n", "Off", 3}, {"p2_input = NONE\n", "Off", 3}, {"p2_input = 0\n", "Off", 3},
+        };
+        for (unsigned i = 0; i < sizeof p2_ini_cases / sizeof *p2_ini_cases; i++) {
+            char ini[160];
+            int io = snprintf(ini, sizeof ini, "# p2 alias check\n%s", p2_ini_cases[i].lines);
+            CHECK(!write_file_atomic(p, ini, (size_t)io));
+            prefs_load();
+            prefs_position(3, p2, &pos, &cnt);
+            CHECK(pos == p2_ini_cases[i].idx && cnt == 4 && !prefs_pending(3, p2) &&
+                  !strcmp(prefs_value(3, p2, b, sizeof b), p2_ini_cases[i].label));
+        }
+        // An alias shows its canonical choice, stepping away and back clears the change, and Apply writes the canonical value
+        {
+            const char *ini = "# p2 alias apply\nshadows = off\np2_input = Controller\n";
+            CHECK(!write_file_atomic(p, ini, strlen(ini)));
+            prefs_load();
+            prefs_position(3, p2, &pos, &cnt);
+            CHECK(pos == 1 && cnt == 4 && !strcmp(prefs_value(3, p2, b, sizeof b), "Gamepad") &&
+                  !prefs_pending(3, p2));
+            prefs_step(3, p2, 1, 0);
+            CHECK(prefs_pending(3, p2) && !strcmp(prefs_value(3, p2, b, sizeof b), "Keyboard"));
+            prefs_step(3, p2, -1, 0);
+            CHECK(!prefs_pending(3, p2) && !strcmp(prefs_value(3, p2, b, sizeof b), "Gamepad"));
+            prefs_step(3, p2, 1, 0);   // Gamepad -> Keyboard
+            CHECK(prefs_apply() == 1 && prefs_pending_count() == 0);
+            free(txt);
+            txt = read_file(p, NULL);
+            CHECK(txt && strstr(txt, "p2_input = keyboard") && !strstr(txt, "Controller") &&
+                  strstr(txt, "# p2 alias apply") && strstr(txt, "shadows = off"));
+            free(txt);
+            txt = NULL;
+        }
+        // Discard drops a pending change
+        prefs_step(3, p2, 1, 0);   // Keyboard -> Off
+        CHECK(prefs_pending(3, p2) && !strcmp(prefs_value(3, p2, b, sizeof b), "Off"));
+        prefs_discard();
+        CHECK(!prefs_pending(3, p2) && prefs_pending_count() == 0 &&
+              !strcmp(prefs_value(3, p2, b, sizeof b), "Keyboard"));
+        // Restore defaults stages Auto and Apply writes it; resetting again when already Auto stages nothing
+        {
+            const char *ini = "# p2 reset\np2_input = off\n";
+            CHECK(!write_file_atomic(p, ini, strlen(ini)));
+            prefs_load();
+            prefs_position(3, p2, &pos, &cnt);
+            CHECK(pos == 3 && cnt == 4 && !strcmp(prefs_value(3, p2, b, sizeof b), "Off"));
+            prefs_step(3, p2, -1, 0);   // Off -> Keyboard
+            CHECK(prefs_pending(3, p2));
+            prefs_reset_tab(3);
+            CHECK(!strcmp(prefs_value(3, p2, b, sizeof b), "Auto") && prefs_pending(3, p2) &&
+                  prefs_pending_count() == 1);
+            CHECK(prefs_apply() == 1 && !prefs_pending(3, p2) && prefs_pending_count() == 0);
+            free(txt);
+            txt = read_file(p, NULL);
+            CHECK(txt && strstr(txt, "p2_input = auto") && strstr(txt, "# p2 reset"));
+            free(txt);
+            txt = NULL;
+            prefs_reset_tab(3);
+            CHECK(!prefs_pending(3, p2) && prefs_pending_count() == 0);
+        }
+    }
+    // EN/ES parity for the new row, choices and help in both the runtime and launcher tables
+    const LocaleEntry *r_p2 = locale_find_key("row.p2_input");
+    const LocaleEntry *h_p2 = locale_find_key("help.P2_INPUT");
+    const LocaleEntry *c_gp = locale_find_key("choice.gamepad");
+    const LocaleEntry *c_kb = locale_find_key("choice.keyboard");
+    CHECK(r_p2 && !strcmp(r_p2->en, "Player 2 input") && !strcmp(r_p2->es, "Entrada del jugador 2"));
+    CHECK(c_gp && !strcmp(c_gp->en, "Gamepad") && !strcmp(c_gp->es, "Mando"));
+    CHECK(c_kb && !strcmp(c_kb->en, "Keyboard") && !strcmp(c_kb->es, "Teclado"));
+    CHECK(h_p2 && p2_row && !strcmp(h_p2->en, p2_row->desc) && strstr(h_p2->es, "jugador 2") &&
+          strstr(h_p2->es, "Aplicar"));
+    CHECK(!strcmp(ui_key_name(UI_LABEL_P2_INPUT), "schema.label.p2_input") &&
+          r_p2 && !strcmp(ui_en_text(UI_LABEL_P2_INPUT), r_p2->en) &&
+          !strcmp(ui_es_text(UI_LABEL_P2_INPUT), r_p2->es));
+    CHECK(!strcmp(ui_key_name(UI_CHOICE_GAMEPAD), "schema.choice.gamepad") &&
+          c_gp && !strcmp(ui_en_text(UI_CHOICE_GAMEPAD), c_gp->en) &&
+          !strcmp(ui_es_text(UI_CHOICE_GAMEPAD), c_gp->es));
+    CHECK(!strcmp(ui_key_name(UI_CHOICE_KEYBOARD), "schema.choice.keyboard") &&
+          c_kb && !strcmp(ui_en_text(UI_CHOICE_KEYBOARD), c_kb->en) &&
+          !strcmp(ui_es_text(UI_CHOICE_KEYBOARD), c_kb->es));
+    CHECK(!strcmp(ui_key_name(UI_HELP_P2_INPUT), "schema.help.p2_input") &&
+          h_p2 && !strcmp(ui_en_text(UI_HELP_P2_INPUT), h_p2->en) &&
+          !strcmp(ui_es_text(UI_HELP_P2_INPUT), h_p2->es));
+    test_language = "en-US";
+    CHECK(!menu_spanish() && !strcmp(menu_label("Player 2 input"), "Player 2 input") &&
+          !strcmp(menu_label("Gamepad"), "Gamepad") && !strcmp(menu_label("Keyboard"), "Keyboard"));
+    CHECK(!strcmp(menu_help("CRAFTED_P2_INPUT", "fallback"), "fallback"));
+    test_language = "es";
+    CHECK(menu_spanish() && !strcmp(menu_label("Player 2 input"), "Entrada del jugador 2"));
+    CHECK(!strcmp(menu_label("Auto"), "Automático") && !strcmp(menu_label("Gamepad"), "Mando") &&
+          !strcmp(menu_label("Keyboard"), "Teclado") && !strcmp(menu_label("Off"), "No"));
+    const char *p2_es_help = menu_help("CRAFTED_P2_INPUT", NULL);
+    CHECK(p2_es_help && strstr(p2_es_help, "jugador 2") && strstr(p2_es_help, "Aplicar"));
+    test_language = "en-US";
+    // Launcher Spanish rendering of the row, choices and help
+    g_ui_test_langid = 0x0C0A;
+    g_ui_lang = UI_LANG_ES;
+    {
+        static const char *const p2_es_cases[4][2] = {{"auto", "Automático"}, {"gamepad", "Mando"},
+                                                      {"keyboard", "Teclado"}, {"off", "No"}};
+        for (int k = 0; k < 4; k++) {
+            char ini[128];
+            int len = snprintf(ini, sizeof ini, "# p2 es\np2_input = %s\n", p2_es_cases[k][0]);
+            CHECK(!write_file_atomic(p, ini, (size_t)len));
+            prefs_load();
+            int p2_es = find(3, "Entrada del jugador 2");
+            CHECK(p2_es >= 0 && !strcmp(prefs_label(3, p2_es), "Entrada del jugador 2") &&
+                  !strcmp(prefs_value(3, p2_es, b, sizeof b), p2_es_cases[k][1]) && !prefs_pending(3, p2_es));
+            if (k == 0 && p2_es >= 0) {
+                char eh[600];
+                const char *es_help = prefs_help(3, p2_es, eh, sizeof eh);
+                CHECK(strstr(es_help, "Elige cómo se controla el jugador 2.") &&
+                      !strstr(es_help, "Se aplica con Aplicar.") && !strstr(es_help, "Takes effect on Apply."));
+            }
+        }
+    }
+    g_ui_test_langid = 0x0409;
+    g_ui_lang = UI_LANG_EN;
+    test_language = "en-US";
     prefs_discard();
     prefs_load();
 

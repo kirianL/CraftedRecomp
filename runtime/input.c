@@ -1,9 +1,18 @@
-// Host input for the connected controller: an SDL3 gamepad, the keyboard and an input script, merged into one Switch
-// npad state (input.h). ov_hid.c reads it in its GetNpadState overrides, on the game's threads.
+// Host input for up to four local players: SDL3 gamepads, the keyboard and an input script, merged into Switch npad
+// states (input.h). ov_hid.c reads them in its GetNpadState overrides, on the game's threads. Player 1 keeps the
+// original 1P behavior and API.
 //
-// The gamepad and the keyboard come from the window's SDL events (gfx_window_sdl.c, window thread), which store them
-// in atomics; input_poll reads those from any thread, so the window thread never waits on the game and the reverse.
-// One gamepad is open at a time, the first SDL reports; when it goes the next one connected takes its place.
+// The gamepads and the keyboard come from the window's SDL events (gfx_window_sdl.c, window thread), which store them
+// in per-player atomics; input_player_read and input_poll read those from any thread, so the window thread never
+// waits on the game and the reverse. Up to four SDL gamepads are open, in SDL's order with CRAFTED_CONTROLLER
+// preferred for player 1; the first is P1, the second P2, the third P3 and the fourth P4. When one goes the
+// remaining pads are assigned again (hot-plug and disconnect), and a disconnected pad cannot leave a held axis behind.
+//
+// CRAFTED_P2_INPUT chooses how the keyboard and a second gamepad are used. auto (default) gives P2 the second SDL
+// gamepad when two or more are connected and leaves the keyboard with P1 otherwise. keyboard routes the keyboard
+// exclusively to P2 and reports P2 connected (P1 then uses only its gamepad). gamepad gives P2 only a second SDL
+// gamepad. off keeps strictly 1P (the keyboard still joins P1). CRAFTED_TEST_P2=1 reports P2 connected and lets
+// P2: input-script entries drive it for automated tests without a second device; both are off in a normal run.
 //
 // By default the gamepad's face buttons go by position, as on a Switch controller: A is the east button, B south, X
 // north, Y west, whatever the pad prints on them (an Xbox pad's B is the Switch's A). ZL and ZR are the triggers,
@@ -25,7 +34,8 @@
 //
 // The input script (--input-script FILE) is for headless runs: it presses buttons on given presents, so a run with
 // --frames N is the same every time. One entry per line, '#' starts a comment:
-//   FIRST[-LAST] NAME...    hold NAMEs from present FIRST through LAST (FIRST alone: that one present)
+//   [P<n>:] FIRST[-LAST] [P<n>:]NAME...    hold NAMEs on player n (1..4) from present FIRST through LAST (FIRST
+//                                          alone: that one present); without P<n>: the entry is P1's
 // NAMEs: A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK (the stick clicks) UP DOWN LEFT RIGHT (the d-pad), and
 // LS=x,y / RS=x,y for a stick position, x and y in -1..1 (+y up). Overlapping entries add up; a stick position from the
 // script wins over the gamepad's and the keyboard's. KEY=<SDL key name> ("Return", "Escape", "Down", "Q") presses
@@ -377,44 +387,170 @@ void input_bind_value(int a, int dev, int32_t packed, char *v, size_t cap) {
     else bind_ini(dev, packed, v, cap);
 }
 
-// ---- the gamepad (written on the window thread)
-static SDL_Gamepad *pad;   // set and cleared under rumble_lock too, which input_rumble reads it under
+// ---- players (slots 0..3) and their gamepads (written on the window thread)
+typedef struct {
+    SDL_Gamepad *pad;       // window thread; set and cleared under rumble_io_lock and rumble_lock
+    volatile SDL_JoystickID id;   // SDL instance ID, 0 when none
+    volatile uint64_t held; // bit per SDL_GamepadButton held; the triggers are read from axis
+    volatile int32_t axis[SDL_GAMEPAD_AXIS_COUNT];
+    volatile int32_t kind, sdl_type, vendor, product;
+} PadDev;
+static PadDev pad_devs[INPUT_MAX_PLAYERS];
+// P1's storage keeps the 1P names used by the tests and the 1P path.
+#define pad_id (pad_devs[0].id)
+#define pad_axis (pad_devs[0].axis)
 static PlatMutex rumble_lock = PLAT_MUTEX_INIT;
 static PlatMutex rumble_io_lock = PLAT_MUTEX_INIT;   // guards SDL_RumbleGamepad vs SDL_CloseGamepad
 static PlatCond rumble_cv = PLAT_COND_INIT;
 static PlatThread *rumble_thr;
 static int rumble_dirty, rumble_force, rumble_stop;
 static void rumble_reset(void);
-static SDL_JoystickID pad_id;
-static volatile uint64_t pad_held;   // bit per SDL_GamepadButton held; the triggers are read from pad_axis
 // Each gamepad input's NpadButton bits (input_apply_bindings): written on the window thread, read by input_poll.
 static volatile uint64_t pad_act[BIND_PAD_CODES];
-// Buttons that went down since the last input_poll (gamepad and keyboard): a tap that begins and ends between two of
-// the game's polls (a key event pair can be milliseconds apart) still shows, for the next LATCH_POLLS polls; the game
-// reads the controller twice a frame.
+// Buttons that went down since the last poll of a slot (gamepad and the keyboard when routed to it): a tap that
+// begins and ends between two of the game's polls (a key event pair can be milliseconds apart) still shows, for the
+// next LATCH_POLLS polls; the game reads the controller twice a frame.
 #define LATCH_POLLS 2
-static volatile uint64_t pressed;
+static volatile uint64_t slot_pressed[INPUT_MAX_PLAYERS];
 static PlatMutex latch_lock = PLAT_MUTEX_INIT;
-static uint64_t latch;      // latch_lock
-static int latch_left;      // latch_lock: polls the latch still shows in
-// The same presses for input_take_pressed (the PC Settings page's L and R), taken apart from the game's latch.
+static uint64_t latch[INPUT_MAX_PLAYERS];       // latch_lock
+static int latch_left[INPUT_MAX_PLAYERS];       // latch_lock: polls the latch still shows in
+// The same presses for input_take_pressed (the PC Settings page's L and R), taken apart from the game's latches.
 static volatile uint64_t page_pressed;
-static volatile int32_t pad_axis[SDL_GAMEPAD_AXIS_COUNT];
+// Slots with a loaded input-script entry for them (P2:..P4:); set by input_script_load, read from any thread.
+static volatile int32_t script_slot_used[INPUT_MAX_PLAYERS];
 
-static void pad_clear(void) {
-    __atomic_store_n(&pad_held, 0, __ATOMIC_RELAXED);
-    for (int i = 0; i < SDL_GAMEPAD_AXIS_COUNT; i++) __atomic_store_n(&pad_axis[i], 0, __ATOMIC_RELAXED);
+static int pad_mode(void) { return cfg_p2_input(); }
+static int test_p2_on(void) { return cfg_bool("CRAFTED_TEST_P2"); }
+static int keyboard_slot_now(void) { return pad_mode() == CFG_P2_INPUT_KEYBOARD ? 1 : 0; }
+
+typedef struct { int source, pad_dev, keyboard, has_pad; } PlayerRoute;
+
+static int pad_dev_active(int d) {
+    return d >= 0 && d < INPUT_MAX_PLAYERS && __atomic_load_n(&pad_devs[d].id, __ATOMIC_ACQUIRE) != 0;
 }
 
-// The open gamepad's whole state, read again: after opening it and when the window gets the focus back.
-static void pad_resync(void) {
-    if (!pad) return pad_clear();
+// The routing of a player slot from the open SDL gamepads, CRAFTED_P2_INPUT, CRAFTED_TEST_P2 and the script's
+// P2:..P4: entries. P1 keeps reading pad device 0's state atoms even before any gamepad is open, as the 1P path did.
+static PlayerRoute player_route_for(int slot, int mode, int test, const int script_used[INPUT_MAX_PLAYERS]) {
+    PlayerRoute r = {INPUT_PLAYER_NONE, -1, 0, 0};
+    if (slot < 0 || slot >= INPUT_MAX_PLAYERS) return r;
+    if (slot == 0) {
+        if (pad_dev_active(0)) {
+            r.has_pad = 1;
+            r.pad_dev = 0;
+            r.source = INPUT_PLAYER_GAMEPAD;
+        }
+        if (mode != CFG_P2_INPUT_KEYBOARD) r.keyboard = 1;
+        if (r.source == INPUT_PLAYER_NONE && r.keyboard) r.source = INPUT_PLAYER_KEYBOARD;
+        r.pad_dev = 0;
+        return r;
+    }
+    if (mode == CFG_P2_INPUT_OFF) return r;
+    if (slot == 1 && mode == CFG_P2_INPUT_KEYBOARD) {
+        r.keyboard = 1;
+        r.source = INPUT_PLAYER_KEYBOARD;
+        return r;
+    }
+    int dev = mode == CFG_P2_INPUT_KEYBOARD ? slot - 1 : slot;
+    if (pad_dev_active(dev)) {
+        r.has_pad = 1;
+        r.pad_dev = dev;
+        r.source = INPUT_PLAYER_GAMEPAD;
+        return r;
+    }
+    if ((slot == 1 && test) || script_used[slot]) r.source = INPUT_PLAYER_TEST;
+    return r;
+}
+
+static void current_routes(PlayerRoute r[INPUT_MAX_PLAYERS]) {
+    int mode = pad_mode();
+    int test = test_p2_on();
+    int used[INPUT_MAX_PLAYERS];
+    for (int i = 0; i < INPUT_MAX_PLAYERS; i++)
+        used[i] = __atomic_load_n(&script_slot_used[i], __ATOMIC_RELAXED);
+    for (int i = 0; i < INPUT_MAX_PLAYERS; i++) r[i] = player_route_for(i, mode, test, used);
+}
+
+int input_player_connected(int slot) {
+    if (slot < 0 || slot >= INPUT_MAX_PLAYERS) return 0;
+    PlayerRoute r[INPUT_MAX_PLAYERS];
+    current_routes(r);
+    return r[slot].source != INPUT_PLAYER_NONE;
+}
+
+int input_connected_count(void) {
+    PlayerRoute r[INPUT_MAX_PLAYERS];
+    current_routes(r);
+    int n = 0;
+    for (int i = 0; i < INPUT_MAX_PLAYERS; i++) n += r[i].source != INPUT_PLAYER_NONE;
+    return n;
+}
+
+int input_player_source(int slot) {
+    if (slot < 0 || slot >= INPUT_MAX_PLAYERS) return INPUT_PLAYER_NONE;
+    PlayerRoute r[INPUT_MAX_PLAYERS];
+    current_routes(r);
+    return r[slot].source;
+}
+
+int input_player_pad_id(int slot) {
+    if (slot < 0 || slot >= INPUT_MAX_PLAYERS) return 0;
+    PlayerRoute r[INPUT_MAX_PLAYERS];
+    current_routes(r);
+    if (!r[slot].has_pad) return 0;
+    return (int)__atomic_load_n(&pad_devs[r[slot].pad_dev].id, __ATOMIC_RELAXED);
+}
+
+int input_player_pad_kind(int slot) {
+    if (slot < 0 || slot >= INPUT_MAX_PLAYERS) return INPUT_PAD_KIND_NONE;
+    PlayerRoute r[INPUT_MAX_PLAYERS];
+    current_routes(r);
+    if (!r[slot].has_pad) return INPUT_PAD_KIND_NONE;
+    return __atomic_load_n(&pad_devs[r[slot].pad_dev].kind, __ATOMIC_RELAXED);
+}
+
+// Index into pad_devs of the open gamepad id, or -1.
+static int pad_dev_of(SDL_JoystickID id) {
+    if (!id) return -1;
+    for (int d = 0; d < INPUT_MAX_PLAYERS; d++)
+        if (__atomic_load_n(&pad_devs[d].id, __ATOMIC_RELAXED) == id) return d;
+    return -1;
+}
+
+// Player slot using gamepad device dev now, or -1 when it is not assigned to a connected player.
+static int player_of_pad_dev(int dev) {
+    if (dev < 0) return -1;
+    PlayerRoute r[INPUT_MAX_PLAYERS];
+    current_routes(r);
+    for (int s = 0; s < INPUT_MAX_PLAYERS; s++)
+        if (r[s].has_pad && r[s].pad_dev == dev) return s;
+    return -1;
+}
+
+static void pad_dev_clear_state(int d) {
+    __atomic_store_n(&pad_devs[d].held, 0, __ATOMIC_RELAXED);
+    for (int i = 0; i < SDL_GAMEPAD_AXIS_COUNT; i++) __atomic_store_n(&pad_devs[d].axis[i], 0, __ATOMIC_RELAXED);
+}
+
+// One gamepad's whole state, read again: after opening it and when the window gets the focus back.
+static void pad_resync_dev(int d) {
+    SDL_Gamepad *g = pad_devs[d].pad;
+    if (!g) return pad_dev_clear_state(d);
     uint64_t b = 0;
     for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT; i++)
-        if (SDL_GetGamepadButton(pad, (SDL_GamepadButton)i)) b |= 1ull << i;
-    __atomic_store_n(&pad_held, b, __ATOMIC_RELAXED);
+        if (SDL_GetGamepadButton(g, (SDL_GamepadButton)i)) b |= 1ull << i;
+    __atomic_store_n(&pad_devs[d].held, b, __ATOMIC_RELAXED);
     for (int i = 0; i < SDL_GAMEPAD_AXIS_COUNT; i++)
-        __atomic_store_n(&pad_axis[i], SDL_GetGamepadAxis(pad, (SDL_GamepadAxis)i), __ATOMIC_RELAXED);
+        __atomic_store_n(&pad_devs[d].axis[i], SDL_GetGamepadAxis(g, (SDL_GamepadAxis)i), __ATOMIC_RELAXED);
+}
+
+static void pad_clear(void) {
+    for (int d = 0; d < INPUT_MAX_PLAYERS; d++) pad_dev_clear_state(d);
+}
+
+static void pad_resync(void) {
+    for (int d = 0; d < INPUT_MAX_PLAYERS; d++) pad_resync_dev(d);
 }
 
 // The mouse camera is opt-in. Gather mouse deltas until the next present so both polls of a frame see
@@ -484,71 +620,107 @@ static void pad_log(const char *what, const char *name, int type, int vendor, in
            input_pad_kind_name(kind), input_glyph_style_name(style));
 }
 
-static void pad_open(SDL_JoystickID id) {
-    if (pad) return;
+static void pad_open_dev(int d, SDL_JoystickID id) {
+    if (d < 0 || d >= INPUT_MAX_PLAYERS || pad_devs[d].pad) return;
     SDL_Gamepad *g = SDL_OpenGamepad(id);
     if (!g) {
         rt_log("input: cannot open gamepad %u (%s)", (unsigned)id, SDL_GetError());
         return;
     }
+    pad_dev_clear_state(d);
+    plat_mutex_lock(&rumble_io_lock);
     plat_mutex_lock(&rumble_lock);
-    pad = g;
-    rumble_reset();
+    pad_devs[d].pad = g;
+    if (d == 0) rumble_reset();
     plat_mutex_unlock(&rumble_lock);
-    pad_id = id;
-    for (int i = 0; i < 4; i++)
-        __atomic_store_n(&face_label[i], (int32_t)SDL_GetGamepadButtonLabel(pad, (SDL_GamepadButton)i),
-                         __ATOMIC_RELAXED);
-    int type = (int)SDL_GetGamepadType(pad);
-    int vendor = (int)SDL_GetGamepadVendor(pad), product = (int)SDL_GetGamepadProduct(pad);
+    plat_mutex_unlock(&rumble_io_lock);
+    for (int i = 0; i < 4; i++) {
+        int32_t label = (int32_t)SDL_GetGamepadButtonLabel(g, (SDL_GamepadButton)i);
+        if (d == 0) __atomic_store_n(&face_label[i], label, __ATOMIC_RELAXED);
+    }
+    int type = (int)SDL_GetGamepadType(g);
+    int vendor = (int)SDL_GetGamepadVendor(g), product = (int)SDL_GetGamepadProduct(g);
     int kind = pad_kind_map(type, vendor, product);
-    __atomic_store_n(&pad_type, type, __ATOMIC_RELAXED);
-    __atomic_store_n(&pad_vendor, vendor, __ATOMIC_RELAXED);
-    __atomic_store_n(&pad_product, product, __ATOMIC_RELAXED);
-    __atomic_store_n(&pad_kind, kind, __ATOMIC_RELAXED);
-    pad_log("opened", SDL_GetGamepadName(pad), type, vendor, product, kind, input_glyph_style());
-    if (gfx_window_focused() || (cfg_bool("CRAFTED_BACKGROUND_INPUT") && cfg_bool("CRAFTED_ASSUME_FOCUS"))) pad_resync();
+    __atomic_store_n(&pad_devs[d].sdl_type, type, __ATOMIC_RELAXED);
+    __atomic_store_n(&pad_devs[d].vendor, vendor, __ATOMIC_RELAXED);
+    __atomic_store_n(&pad_devs[d].product, product, __ATOMIC_RELAXED);
+    __atomic_store_n(&pad_devs[d].kind, kind, __ATOMIC_RELAXED);
+    if (d == 0) {
+        __atomic_store_n(&pad_type, type, __ATOMIC_RELAXED);
+        __atomic_store_n(&pad_vendor, vendor, __ATOMIC_RELAXED);
+        __atomic_store_n(&pad_product, product, __ATOMIC_RELAXED);
+        __atomic_store_n(&pad_kind, kind, __ATOMIC_RELAXED);
+    }
+    __atomic_store_n(&pad_devs[d].id, id, __ATOMIC_RELEASE);
+    pad_log("opened", SDL_GetGamepadName(g), type, vendor, product, kind, input_glyph_style());
+    if (gfx_window_focused() || (cfg_bool("CRAFTED_BACKGROUND_INPUT") && cfg_bool("CRAFTED_ASSUME_FOCUS")))
+        pad_resync_dev(d);
 }
 
 static void pad_close(SDL_JoystickID id) {
-    if (!pad || id != pad_id) return;
-    int type = (int)SDL_GetGamepadType(pad);
-    int vendor = (int)SDL_GetGamepadVendor(pad), product = (int)SDL_GetGamepadProduct(pad);
-    pad_log("disconnected", SDL_GetGamepadName(pad), type, vendor, product, input_pad_kind(), input_glyph_style());
+    int d = -1;
+    for (int i = 0; i < INPUT_MAX_PLAYERS; i++)
+        if (__atomic_load_n(&pad_devs[i].id, __ATOMIC_RELAXED) == id && pad_devs[i].pad) { d = i; break; }
+    if (d < 0) return;
+    SDL_Gamepad *g = pad_devs[d].pad;
+    int type = __atomic_load_n(&pad_devs[d].sdl_type, __ATOMIC_RELAXED);
+    int vendor = __atomic_load_n(&pad_devs[d].vendor, __ATOMIC_RELAXED);
+    int product = __atomic_load_n(&pad_devs[d].product, __ATOMIC_RELAXED);
+    int kind = __atomic_load_n(&pad_devs[d].kind, __ATOMIC_RELAXED);
+    pad_log("disconnected", g ? SDL_GetGamepadName(g) : "?", type, vendor, product, kind, input_glyph_style());
     plat_mutex_lock(&rumble_io_lock);
     plat_mutex_lock(&rumble_lock);
-    SDL_CloseGamepad(pad);
-    pad = NULL;
-    rumble_reset();
+    if (pad_devs[d].pad) SDL_CloseGamepad(pad_devs[d].pad);
+    pad_devs[d].pad = NULL;
+    __atomic_store_n(&pad_devs[d].id, 0, __ATOMIC_RELEASE);
+    if (d == 0) rumble_reset();
     plat_mutex_unlock(&rumble_lock);
     plat_mutex_unlock(&rumble_io_lock);
-    pad_id = 0;
-    for (int i = 0; i < 4; i++) __atomic_store_n(&face_label[i], 0, __ATOMIC_RELAXED);
-    __atomic_store_n(&pad_type, SDL_GAMEPAD_TYPE_UNKNOWN, __ATOMIC_RELAXED);
-    __atomic_store_n(&pad_vendor, 0, __ATOMIC_RELAXED);
-    __atomic_store_n(&pad_product, 0, __ATOMIC_RELAXED);
-    __atomic_store_n(&pad_kind, INPUT_PAD_KIND_NONE, __ATOMIC_RELAXED);
-    pad_clear();
-    camera_release();
+    __atomic_store_n(&pad_devs[d].sdl_type, SDL_GAMEPAD_TYPE_UNKNOWN, __ATOMIC_RELAXED);
+    __atomic_store_n(&pad_devs[d].vendor, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&pad_devs[d].product, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&pad_devs[d].kind, INPUT_PAD_KIND_NONE, __ATOMIC_RELAXED);
+    if (d == 0) {
+        for (int i = 0; i < 4; i++) __atomic_store_n(&face_label[i], 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&pad_type, SDL_GAMEPAD_TYPE_UNKNOWN, __ATOMIC_RELAXED);
+        __atomic_store_n(&pad_vendor, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&pad_product, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&pad_kind, INPUT_PAD_KIND_NONE, __ATOMIC_RELAXED);
+        camera_release();
+    }
+    pad_dev_clear_state(d);
 }
 
-// Index 0 follows the first usable controller. Fall back while a preferred slot is missing, and
-// re-evaluate on hotplug. A controller that disappears cannot leave a held axis behind.
+// Device 0 is the preferred controller (CRAFTED_CONTROLLER's index among SDL's list) or the first usable one; the
+// rest follow in SDL's order, up to four. Re-evaluates on hotplug; a controller that disappears cannot leave a held
+// axis behind.
 void input_select_controller(void) {
     int n = 0, index = cfg_int("CRAFTED_CONTROLLER");
     SDL_JoystickID *ids = SDL_GetGamepads(&n);
-    SDL_JoystickID preferred = ids && index > 0 && index <= n ? ids[index - 1] : 0;
-    if (pad && preferred && preferred != pad_id) pad_close(pad_id);
-    if (preferred && !pad) pad_open(preferred);
-    for (int i = 0; ids && i < n && !pad; i++) pad_open(ids[i]);
+    SDL_JoystickID want[INPUT_MAX_PLAYERS] = {0};
+    int wn = 0;
+    if (ids && n > 0) {
+        int pref = index > 0 && index <= n ? index - 1 : 0;
+        want[wn++] = ids[pref];
+        for (int i = 0; i < n && wn < INPUT_MAX_PLAYERS; i++)
+            if (i != pref) want[wn++] = ids[i];
+    }
     SDL_free(ids);
+    for (int d = 0; d < INPUT_MAX_PLAYERS; d++) {
+        SDL_JoystickID cur = __atomic_load_n(&pad_devs[d].id, __ATOMIC_RELAXED);
+        if (cur && cur != want[d]) pad_close(cur);
+    }
+    for (int d = 0; d < INPUT_MAX_PLAYERS; d++) {
+        SDL_JoystickID cur = __atomic_load_n(&pad_devs[d].id, __ATOMIC_RELAXED);
+        if (!cur && want[d]) pad_open_dev(d, want[d]);
+    }
 }
 
 int input_selected_event(const SDL_Event *e) {
     switch (e->type) {
-    case SDL_EVENT_GAMEPAD_AXIS_MOTION: return e->gaxis.which == pad_id;
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION: return player_of_pad_dev(pad_dev_of(e->gaxis.which)) >= 0;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
-    case SDL_EVENT_GAMEPAD_BUTTON_UP: return e->gbutton.which == pad_id;
+    case SDL_EVENT_GAMEPAD_BUTTON_UP: return player_of_pad_dev(pad_dev_of(e->gbutton.which)) >= 0;
     default: return 1;
     }
 }
@@ -615,7 +787,7 @@ static void rumble_worker(void *arg) {
         int force = rumble_force;
         rumble_dirty = rumble_force = 0;
         uint16_t v[2] = {0, 0};
-        if (pad && !rumble_muted)
+        if (pad_devs[0].pad && !rumble_muted)
             for (int i = 0; i < 2; i++) v[i] = rumble_strength(rumble_want[i], rumble_pct);
         uint64_t now = plat_now_ms();
         int on = v[0] || v[1], was = rumble_sent[0] || rumble_sent[1];
@@ -630,10 +802,10 @@ static void rumble_worker(void *arg) {
         plat_mutex_unlock(&rumble_lock);
         if (failed) continue;
         plat_mutex_lock(&rumble_io_lock);
-        SDL_Gamepad *p = pad;
+        SDL_Gamepad *p = pad_devs[0].pad;
         if (p && !SDL_RumbleGamepad(p, v[0], v[1], RUMBLE_MS)) {
             plat_mutex_lock(&rumble_lock);
-            if (pad == p) {
+            if (pad_devs[0].pad == p) {
                 rumble_failed = 1;
                 rt_log("input: gamepad \"%s\" cannot rumble (%s)", SDL_GetGamepadName(p), SDL_GetError());
             }
@@ -667,7 +839,7 @@ void input_rumble(float low, float high) {
     plat_mutex_lock(&rumble_lock);
     rumble_want[0] = low;
     rumble_want[1] = high;
-    if (pad && !rumble_muted && !rumble_failed &&
+    if (pad_devs[0].pad && !rumble_muted && !rumble_failed &&
         (low > 0.0f || high > 0.0f || rumble_sent[0] != 0 || rumble_sent[1] != 0))
         rumble_push(0);
     plat_mutex_unlock(&rumble_lock);
@@ -678,7 +850,8 @@ void input_apply_rumble(void) {
     pct = pct < 0 ? 0 : pct > RUMBLE_PCT_MAX ? RUMBLE_PCT_MAX : pct;
     plat_mutex_lock(&rumble_lock);
     rumble_pct = pct;
-    if (pad && (rumble_thr || rumble_sent[0] || rumble_sent[1] || rumble_want[0] > 0.0f || rumble_want[1] > 0.0f))
+    if (pad_devs[0].pad &&
+        (rumble_thr || rumble_sent[0] || rumble_sent[1] || rumble_want[0] > 0.0f || rumble_want[1] > 0.0f))
         rumble_push(1);
     plat_mutex_unlock(&rumble_lock);
     rt_log("input: rumble %d%%", pct);
@@ -687,7 +860,8 @@ void input_apply_rumble(void) {
 static void rumble_mute(int on) {
     plat_mutex_lock(&rumble_lock);
     rumble_muted = on;
-    if (pad && (rumble_thr || rumble_sent[0] || rumble_sent[1] || rumble_want[0] > 0.0f || rumble_want[1] > 0.0f))
+    if (pad_devs[0].pad &&
+        (rumble_thr || rumble_sent[0] || rumble_sent[1] || rumble_want[0] > 0.0f || rumble_want[1] > 0.0f))
         rumble_push(1);
     plat_mutex_unlock(&rumble_lock);
 }
@@ -778,6 +952,7 @@ void input_sdl_init(void) {
     int n = 0;
     SDL_free(SDL_GetGamepads(&n));
     rt_log("input: SDL gamepads, %d connected; keyboard while the window has the focus", n);
+    input_select_controller();
 }
 
 void input_sdl_event(const SDL_Event *e) {
@@ -802,28 +977,39 @@ void input_sdl_event(const SDL_Event *e) {
         }
         break;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
-    case SDL_EVENT_GAMEPAD_BUTTON_UP:
-        if (pad && e->gbutton.which == pad_id && e->gbutton.button < SDL_GAMEPAD_BUTTON_COUNT) {
+    case SDL_EVENT_GAMEPAD_BUTTON_UP: {
+        int d = pad_dev_of(e->gbutton.which);
+        if (d >= 0 && e->gbutton.button < SDL_GAMEPAD_BUTTON_COUNT) {
             uint64_t bit = 1ull << e->gbutton.button;
             if (e->gbutton.down) {
-                __atomic_or_fetch(&pad_held, bit, __ATOMIC_RELAXED);
-                __atomic_or_fetch(&pressed, pad_bits(bit), __ATOMIC_RELAXED);
-                __atomic_or_fetch(&page_pressed, pad_bits(bit), __ATOMIC_RELAXED);
+                __atomic_or_fetch(&pad_devs[d].held, bit, __ATOMIC_RELAXED);
+                uint64_t bits = pad_bits(bit);
+                int ps = player_of_pad_dev(d);
+                if (ps >= 0) {
+                    __atomic_or_fetch(&slot_pressed[ps], bits, __ATOMIC_RELAXED);
+                    __atomic_or_fetch(&page_pressed, bits, __ATOMIC_RELAXED);
+                }
+            } else {
+                __atomic_and_fetch(&pad_devs[d].held, ~bit, __ATOMIC_RELAXED);
             }
-            else __atomic_and_fetch(&pad_held, ~bit, __ATOMIC_RELAXED);
         }
         break;
-    case SDL_EVENT_GAMEPAD_AXIS_MOTION:
-        if (pad && e->gaxis.which == pad_id && e->gaxis.axis < SDL_GAMEPAD_AXIS_COUNT)
-            __atomic_store_n(&pad_axis[e->gaxis.axis], e->gaxis.value, __ATOMIC_RELAXED);
+    }
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
+        int d = pad_dev_of(e->gaxis.which);
+        if (d >= 0 && e->gaxis.axis < SDL_GAMEPAD_AXIS_COUNT)
+            __atomic_store_n(&pad_devs[d].axis[e->gaxis.axis], e->gaxis.value, __ATOMIC_RELAXED);
         break;
+    }
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_KEY_UP:
         if (e->key.repeat || e->key.scancode <= 0 || e->key.scancode >= SDL_SCANCODE_COUNT) break;
         key_down[e->key.scancode] = e->type == SDL_EVENT_KEY_DOWN;
         if (e->type == SDL_EVENT_KEY_DOWN) {
-            __atomic_or_fetch(&pressed, key_act[e->key.scancode] & BUTTON_BITS, __ATOMIC_RELAXED);
-            __atomic_or_fetch(&page_pressed, key_act[e->key.scancode] & BUTTON_BITS, __ATOMIC_RELAXED);
+            uint64_t bits = key_act[e->key.scancode] & BUTTON_BITS;
+            int ks = keyboard_slot_now();
+            __atomic_or_fetch(&slot_pressed[ks], bits, __ATOMIC_RELAXED);
+            __atomic_or_fetch(&page_pressed, bits, __ATOMIC_RELAXED);
         }
         keys_publish();
         break;
@@ -841,8 +1027,11 @@ void input_sdl_event(const SDL_Event *e) {
 void input_release(int resync) {
     camera_release();
     plat_mutex_lock(&latch_lock);
-    latch = latch_left = 0;
-    __atomic_store_n(&pressed, 0, __ATOMIC_RELAXED);
+    for (int i = 0; i < INPUT_MAX_PLAYERS; i++) {
+        latch[i] = 0;
+        latch_left[i] = 0;
+        __atomic_store_n(&slot_pressed[i], 0, __ATOMIC_RELAXED);
+    }
     __atomic_store_n(&page_pressed, 0, __ATOMIC_RELAXED);
     plat_mutex_unlock(&latch_lock);
     memset(key_down, 0, sizeof key_down);
@@ -857,6 +1046,7 @@ typedef struct {
     int has_stick[2], key;   // key: KEY='s scancode, 0 for none
     int32_t stick[2][2];
     char *text, *shot;       // shot: SHOT='s name
+    int slot;                // player slot 0..3 (P1..P4); default 0
 } ScriptLine;
 static ScriptLine *script;
 static int script_n;
@@ -902,6 +1092,15 @@ static void script_token(ScriptLine *l, const char *tok, const char *path, int l
     rt_fatal("input: %s line %d: unknown input \"%s\"", path, ln, tok);
 }
 
+// A "P1:" .. "P4:" prefix at the start of a token or line: the slot index, or -1.
+static int script_slot_prefix(const char *s, char **rest) {
+    if ((s[0] == 'P' || s[0] == 'p') && s[1] >= '1' && s[1] <= (char)('0' + INPUT_MAX_PLAYERS) && s[2] == ':') {
+        if (rest) *rest = (char *)s + 3;
+        return s[1] - '1';
+    }
+    return -1;
+}
+
 void input_script_load(const char *path) {
     FILE *f = fopen(path, "r");
     if (!f) rt_fatal("input: cannot open the input script %s", path);
@@ -915,6 +1114,13 @@ void input_script_load(const char *path) {
         char *p = buf + strspn(buf, " \t");
         if (!*p) continue;
         ScriptLine l = {0};
+        int line_slot = -1;
+        char *rest = NULL;
+        int ps = script_slot_prefix(p, &rest);
+        if (ps >= 0) {
+            line_slot = ps;
+            p = rest + strspn(rest, " \t");
+        }
         char *end;
         l.first = strtoull(p, &end, 10);
         if (end == p || !l.first) rt_fatal("input: %s line %d: expected a present number from 1", path, ln);
@@ -925,15 +1131,44 @@ void input_script_load(const char *path) {
             if (end == p || l.last < l.first) rt_fatal("input: %s line %d: bad present range", path, ln);
         }
         if (*end != ' ' && *end != '\t') rt_fatal("input: %s line %d: expected inputs after the presents", path, ln);
-        l.text = strdup(end + strspn(end, " \t"));
-        for (char *t = end + strspn(end, " \t"); *t; t += strspn(t, " \t")) {
+        char *tokens = end + strspn(end, " \t");
+        l.text = strdup(tokens);
+        int slot = line_slot, plain_seen = 0, prefix_seen = 0;
+        int line_prefixed = line_slot >= 0;
+        for (char *t = tokens; *t; t += strspn(t, " \t")) {
             char *e = t + strcspn(t, " \t");
             char c = *e;
             *e = 0;
-            script_token(&l, t, path, ln);
+            char *after = NULL;
+            int ts = script_slot_prefix(t, &after);
+            char *tok = t;
+            if (ts >= 0) {
+                if (line_prefixed) {
+                    if (slot != ts) rt_fatal("input: %s line %d: mixed players in one entry", path, ln);
+                } else {
+                    if (plain_seen) rt_fatal("input: %s line %d: mixed players in one entry", path, ln);
+                    if (slot >= 0 && slot != ts) rt_fatal("input: %s line %d: mixed players in one entry", path, ln);
+                    slot = ts;
+                }
+                if (*after) {
+                    prefix_seen = 1;
+                    tok = after;
+                } else {
+                    // A bare "P2:" token selects the player for the rest of the entry.
+                    line_prefixed = 1;
+                    prefix_seen = 0;
+                    tok = after;
+                }
+            } else {
+                if (!line_prefixed && prefix_seen) rt_fatal("input: %s line %d: mixed players in one entry", path, ln);
+                plain_seen = 1;
+            }
+            if (*tok) script_token(&l, tok, path, ln);
             if (!c) break;
             t = e + 1;
         }
+        l.slot = slot < 0 ? 0 : slot;
+        if (l.slot > 0) __atomic_store_n(&script_slot_used[l.slot], 1, __ATOMIC_RELAXED);
         if (script_n == cap) {
             cap = cap ? cap * 2 : 16;
             script = realloc(script, (size_t)cap * sizeof *script);
@@ -958,7 +1193,10 @@ void input_frame(uint64_t n) {
     __atomic_store_n(&frame, n, __ATOMIC_RELAXED);
     for (int i = 0; i < script_n; i++) {
         const ScriptLine *l = &script[i];
-        if (l->first == n) rt_log("input: script present %llu: %s", (unsigned long long)n, l->text);
+        if (l->first == n) {
+            if (l->slot > 0) rt_log("input: script present %llu: P%d: %s", (unsigned long long)n, l->slot + 1, l->text);
+            else rt_log("input: script present %llu: %s", (unsigned long long)n, l->text);
+        }
         if (l->key && l->first == n) script_key(l->key, 1);
         if (l->key && l->last + 1 == n) script_key(l->key, 0);
         if (l->shot && l->first == n) {
@@ -984,9 +1222,10 @@ static void stick_dirs(int32_t x, int32_t y, uint64_t base, uint64_t *b) {
 }
 
 // SDL's axis pair (+y down, -32768..32767) to nn::hid's (+y up, within the circle of NPAD_STICK_MAX)
-static void pad_stick(int ax, int ay, int32_t *x, int32_t *y) {
-    float fx = __atomic_load_n(&pad_axis[ax], __ATOMIC_RELAXED) / 32767.0f;
-    float fy = -__atomic_load_n(&pad_axis[ay], __ATOMIC_RELAXED) / 32767.0f;
+static void pad_stick(int dev, int ax, int ay, int32_t *x, int32_t *y) {
+    const volatile int32_t *axis = pad_devs[dev].axis;
+    float fx = __atomic_load_n(&axis[ax], __ATOMIC_RELAXED) / 32767.0f;
+    float fy = -__atomic_load_n(&axis[ay], __ATOMIC_RELAXED) / 32767.0f;
     float m = sqrtf(fx * fx + fy * fy);
     float dead = __atomic_load_n(&dead_pct[ax == SDL_GAMEPAD_AXIS_RIGHTX], __ATOMIC_RELAXED) / 100.0f;
     if (m <= dead) {
@@ -1002,41 +1241,61 @@ uint64_t input_take_pressed(uint64_t mask) {
     return __atomic_fetch_and(&page_pressed, ~mask, __ATOMIC_RELAXED) & mask;
 }
 
-void input_poll(InputState *out) {
-    uint64_t held = __atomic_load_n(&pad_held, __ATOMIC_RELAXED);
-    if (__atomic_load_n(&pad_axis[SDL_GAMEPAD_AXIS_LEFT_TRIGGER], __ATOMIC_RELAXED) > TRIGGER_DOWN)
-        held |= 1ull << BIND_PAD_LTRIGGER;
-    if (__atomic_load_n(&pad_axis[SDL_GAMEPAD_AXIS_RIGHT_TRIGGER], __ATOMIC_RELAXED) > TRIGGER_DOWN)
-        held |= 1ull << BIND_PAD_RTRIGGER;
-    uint64_t b = pad_bits(held) | __atomic_load_n(&key_buttons, __ATOMIC_RELAXED);
-    plat_mutex_lock(&latch_lock);
-    uint64_t p = __atomic_exchange_n(&pressed, 0, __ATOMIC_RELAXED);
-    if (p) latch |= p, latch_left = LATCH_POLLS;
-    b |= latch;
-    if (latch_left && !--latch_left) latch = 0;
-    plat_mutex_unlock(&latch_lock);
-    int32_t s[2][2];
-    pad_stick(SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY, &s[0][0], &s[0][1]);
-    pad_stick(SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY, &s[1][0], &s[1][1]);
+static void player_read_state(int slot, InputState *out) {
+    *out = (InputState){0};
+    if (slot < 0 || slot >= INPUT_MAX_PLAYERS) return;
+    PlayerRoute r[INPUT_MAX_PLAYERS];
+    current_routes(r);
+    if (r[slot].source == INPUT_PLAYER_NONE) {
+        plat_mutex_lock(&latch_lock);
+        latch[slot] = 0;
+        latch_left[slot] = 0;
+        __atomic_store_n(&slot_pressed[slot], 0, __ATOMIC_RELAXED);
+        plat_mutex_unlock(&latch_lock);
+        return;
+    }
+    uint64_t b = 0;
+    int32_t s[2][2] = {{0, 0}, {0, 0}};
+    // P1 always reads device 0's state atoms, as the 1P path did before any gamepad was open.
+    int pd = slot == 0 ? 0 : (r[slot].has_pad ? r[slot].pad_dev : -1);
+    if (pd >= 0 && pd < INPUT_MAX_PLAYERS) {
+        uint64_t held = __atomic_load_n(&pad_devs[pd].held, __ATOMIC_RELAXED);
+        if (__atomic_load_n(&pad_devs[pd].axis[SDL_GAMEPAD_AXIS_LEFT_TRIGGER], __ATOMIC_RELAXED) > TRIGGER_DOWN)
+            held |= 1ull << BIND_PAD_LTRIGGER;
+        if (__atomic_load_n(&pad_devs[pd].axis[SDL_GAMEPAD_AXIS_RIGHT_TRIGGER], __ATOMIC_RELAXED) > TRIGGER_DOWN)
+            held |= 1ull << BIND_PAD_RTRIGGER;
+        b |= pad_bits(held);
+        pad_stick(pd, SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY, &s[0][0], &s[0][1]);
+        pad_stick(pd, SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY, &s[1][0], &s[1][1]);
+    }
     int pct = __atomic_load_n(&stick_pct, __ATOMIC_RELAXED);
     if (pct != 100) {
         s[1][0] = s[1][0] * pct / 100;
         s[1][1] = s[1][1] * pct / 100;
     }
-    for (int i = 0; i < 2; i++)
-        if (!s[i][0] && !s[i][1]) {   // the keyboard's when the gamepad's stick rests
-            s[i][0] = __atomic_load_n(&key_stick[i * 2], __ATOMIC_RELAXED);
-            s[i][1] = __atomic_load_n(&key_stick[i * 2 + 1], __ATOMIC_RELAXED);
-        }
-    if (pct != 100 || __atomic_load_n(&motion_enabled, __ATOMIC_RELAXED))
+    if (r[slot].keyboard) {
+        b |= __atomic_load_n(&key_buttons, __ATOMIC_RELAXED);
+        for (int i = 0; i < 2; i++)
+            if (!s[i][0] && !s[i][1]) {   // the keyboard's when the gamepad's stick rests
+                s[i][0] = __atomic_load_n(&key_stick[i * 2], __ATOMIC_RELAXED);
+                s[i][1] = __atomic_load_n(&key_stick[i * 2 + 1], __ATOMIC_RELAXED);
+            }
+    }
+    if (slot == 0 && (pct != 100 || __atomic_load_n(&motion_enabled, __ATOMIC_RELAXED)))
         camera_stick(&s[1][0], &s[1][1], plat_now_ns());
     int axes = __atomic_load_n(&invert_right, __ATOMIC_RELAXED);
     if (axes & 1) s[1][0] = -s[1][0];
     if (axes & 2) s[1][1] = -s[1][1];
+    plat_mutex_lock(&latch_lock);
+    uint64_t p = __atomic_exchange_n(&slot_pressed[slot], 0, __ATOMIC_RELAXED);
+    if (p) latch[slot] |= p, latch_left[slot] = LATCH_POLLS;
+    b |= latch[slot];
+    if (latch_left[slot] && !--latch_left[slot]) latch[slot] = 0;
+    plat_mutex_unlock(&latch_lock);
     uint64_t n = __atomic_load_n(&frame, __ATOMIC_RELAXED);
     for (int i = 0; i < script_n; i++) {
         const ScriptLine *l = &script[i];
-        if (n < l->first || n > l->last) continue;
+        if (l->slot != slot || n < l->first || n > l->last) continue;
         b |= l->buttons;
         for (int k = 0; k < 2; k++)
             if (l->has_stick[k]) s[k][0] = l->stick[k][0], s[k][1] = l->stick[k][1];
@@ -1044,4 +1303,22 @@ void input_poll(InputState *out) {
     stick_dirs(s[0][0], s[0][1], NPAD_STICK_L_DIRS, &b);
     stick_dirs(s[1][0], s[1][1], NPAD_STICK_R_DIRS, &b);
     *out = (InputState){b, s[0][0], s[0][1], s[1][0], s[1][1]};
+}
+
+void input_player_poll(int slot, InputState *out) {
+    if (out) player_read_state(slot, out);
+}
+
+void input_player_read(int slot, uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
+    InputState st;
+    player_read_state(slot, &st);
+    if (buttons) *buttons = st.buttons;
+    if (lx) *lx = st.lx;
+    if (ly) *ly = st.ly;
+    if (rx) *rx = st.rx;
+    if (ry) *ry = st.ry;
+}
+
+void input_poll(InputState *out) {
+    if (out) player_read_state(0, out);
 }

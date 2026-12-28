@@ -131,6 +131,7 @@ static const LocaleEntry locale_table[] = {
     {"row.mute_background", "Mute in background", "Silenciar en segundo plano"},
     {"row.output_device", "Output device", "Salida de audio"},
     {"row.controller", "Controller", "Mando activo"},
+    {"row.p2_input", "Player 2 input", "Entrada del jugador 2"},
     {"row.rumble", "Rumble", "Vibración"},
     {"row.left_deadzone", "Left stick dead zone", "Zona muerta izquierda"},
     {"row.right_deadzone", "Right stick dead zone", "Zona muerta derecha"},
@@ -173,6 +174,8 @@ static const LocaleEntry locale_table[] = {
     {"choice.ultra", "Ultra", "Ultra"},
     {"choice.custom", "Custom", "Personalizado"},
     {"choice.game", "Game", "Juego"},
+    {"choice.gamepad", "Gamepad", "Mando"},
+    {"choice.keyboard", "Keyboard", "Teclado"},
     {"choice.generic", "Generic", "Genérico"},
     {"choice.xbox", "Xbox", "Xbox"},
     {"choice.dualsense", "DualSense", "DualSense"},
@@ -351,6 +354,13 @@ static const LocaleEntry locale_table[] = {
      "Auto keeps the current gamepad. A numbered slot switches to that connected gamepad, or another one if it is "
      "missing. Takes effect on Apply.",
      "Automático mantiene el mando actual. Una ranura numerada cambia a ese mando conectado, u otro si no está. Se "
+     "aplica con Aplicar."},
+    {"help.P2_INPUT",
+     "Chooses how Player 2 is controlled. Auto uses a second gamepad when one is connected, or the keyboard otherwise. "
+     "Gamepad uses only a second gamepad. Keyboard uses the keyboard. Off turns Player 2 input off. Takes effect on "
+     "Apply.",
+     "Elige cómo se controla el jugador 2. Automático usa un segundo mando si hay uno conectado o el teclado en caso "
+     "contrario. Mando usa solo un segundo mando. Teclado usa el teclado. No desactiva la entrada del jugador 2. Se "
      "aplica con Aplicar."},
     {"help.RUMBLE",
      "How strongly the gamepad rumbles when the game vibrates the controller. Off: never. Takes effect on Apply.",

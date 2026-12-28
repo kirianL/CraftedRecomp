@@ -195,6 +195,31 @@ static inline int cfg_glyphs_mode(const char *v) {
 const char *cfg_glyphs_normalize(const char *v);
 int cfg_glyphs(void);
 
+// CRAFTED_P2_INPUT: how Player 2 is controlled. Canonical values: auto, gamepad, keyboard, off; aliases are matched
+// without case (pad/controller -> gamepad; kbd/kb -> keyboard; none/0 -> off). Empty or unknown -> "auto".
+// The mode is CFG_P2_INPUT_AUTO / GAMEPAD / KEYBOARD / OFF.
+#ifndef CFG_P2_INPUT_ENUM_DEFINED
+#define CFG_P2_INPUT_ENUM_DEFINED
+enum { CFG_P2_INPUT_AUTO = 0, CFG_P2_INPUT_GAMEPAD, CFG_P2_INPUT_KEYBOARD, CFG_P2_INPUT_OFF };
+#endif
+static inline const char *cfg_p2_input_canonical(const char *v) {
+    if (!v || !*v) return "auto";
+    if (cfg_ci_eq(v, "auto")) return "auto";
+    if (cfg_ci_eq(v, "gamepad") || cfg_ci_eq(v, "pad") || cfg_ci_eq(v, "controller")) return "gamepad";
+    if (cfg_ci_eq(v, "keyboard") || cfg_ci_eq(v, "kbd") || cfg_ci_eq(v, "kb")) return "keyboard";
+    if (cfg_ci_eq(v, "off") || cfg_ci_eq(v, "none") || (v[0] == '0' && !v[1])) return "off";
+    return "auto";
+}
+static inline int cfg_p2_input_mode(const char *v) {
+    const char *c = cfg_p2_input_canonical(v);
+    if (cfg_ci_eq(c, "gamepad")) return CFG_P2_INPUT_GAMEPAD;
+    if (cfg_ci_eq(c, "keyboard")) return CFG_P2_INPUT_KEYBOARD;
+    if (cfg_ci_eq(c, "off")) return CFG_P2_INPUT_OFF;
+    return CFG_P2_INPUT_AUTO;
+}
+const char *cfg_p2_input_normalize(const char *v);
+int cfg_p2_input(void);
+
 // CRAFTED_UI_LANG (locale.h): interface language. Canonical values: auto, en, es. An English or Spanish tag matches
 // its language (en-US -> en, es-419 -> es); an empty or unknown value falls back to auto.
 static inline const char *cfg_ui_lang_canonical(const char *v) {

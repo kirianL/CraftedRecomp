@@ -1,5 +1,5 @@
-// Host input for the connected controller (runtime/input.c): an SDL3 gamepad, the keyboard and an input script, merged
-// into one Switch npad state that ov_hid.c hands the game.
+// Host input for up to four local players (runtime/input.c): SDL3 gamepads, the keyboard and an input script, merged
+// into Switch npad states that ov_hid.c hands the game. Player 1 keeps the 1P API and behavior.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -20,13 +20,41 @@ enum {
 
 typedef struct { uint64_t buttons; int32_t lx, ly, rx, ry; } InputState;
 
-// The merged state now, from any thread (the game's polling threads through ov_hid.c).
+// ---- players (slots 0..3 = P1..P4; any thread, atomics)
+#define INPUT_MAX_PLAYERS 4
+// The source of a player slot. TEST is the CRAFTED_TEST_P2=1 / input-script P2: hook used by automated runs; it
+// reads as no source in the default setup.
+enum { INPUT_PLAYER_NONE = 0, INPUT_PLAYER_GAMEPAD, INPUT_PLAYER_KEYBOARD, INPUT_PLAYER_TEST };
+// 1 when slot has a connected input source now; 0 for a slot out of range or disabled.
+// P1 is connected while it has a gamepad or the keyboard; P2..P4 are connected from a second..fourth SDL gamepad,
+// from the keyboard on P2 when CRAFTED_P2_INPUT=keyboard, or from the test hook below.
+int input_player_connected(int slot);
+// How many of the four player slots are connected now (1 in a 1P setup).
+int input_connected_count(void);
+// The slot's merged state now, with the same meaning as input_poll's for P1. Any pointer may be NULL. A
+// disconnected slot reads as zero until its input comes back. The input script's P1..P4: entries apply to their slot.
+void input_player_read(int slot, uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry);
+// The same into an InputState (out may be NULL).
+void input_player_poll(int slot, InputState *out);
+// The slot's source (INPUT_PLAYER_*), SDL gamepad instance ID (0 without a gamepad) and controller family
+// (INPUT_PAD_KIND_* from below, NONE without a gamepad).
+int input_player_source(int slot);
+int input_player_pad_id(int slot);
+int input_player_pad_kind(int slot);
+// CRAFTED_P2_INPUT (cfg.h): auto gives P2 the second SDL gamepad when two or more are connected, and leaves the
+// keyboard with P1 otherwise; keyboard routes the keyboard only to P2 and reports it connected; gamepad gives P2
+// only a second SDL gamepad; off keeps strictly 1P. CRAFTED_TEST_P2=1, or P2: entries in --input-script, make P2
+// connected with the script's P2 input for automated tests without a second device (both off in a normal run).
+
+// The merged state of P1 now, from any thread (the game's polling threads through ov_hid.c). Same as
+// input_player_read(0, ...).
 void input_poll(InputState *out);
 // Any thread: the buttons of mask (NpadButton bits) pressed on the gamepad or the keyboard since the last call, which
 // are then cleared; input_poll's reading is not changed. The PC Settings page (settings_page.c) takes L and R with it.
 // The input script's button names do not reach it, its KEY= presses do.
 uint64_t input_take_pressed(uint64_t mask);
-// main.c: --input-script FILE, before the boot. Lines are "FIRST[-LAST] NAME..." (see input.c), fatal on a bad line.
+// main.c: --input-script FILE, before the boot. Lines are "[P<n>:] FIRST[-LAST] [P<n>:]NAME..." (see input.c),
+// fatal on a bad line. An entry without a P<n>: prefix is P1's.
 void input_script_load(const char *path);
 // boot.c rt_frame_presented: the game's nth present (from 1), the clock of the input script.
 void input_frame(uint64_t n);

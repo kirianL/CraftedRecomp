@@ -1944,3 +1944,59 @@ plus a headless `--prewarm-pipelines` CLI mode and installer progress/ETA/skip/r
   `build_glyphs.py --check` OK (85 masks), `--selftest` and `--probe-loader` 0 failures, Blood `0.0.22`
   `25/25 passed`, `CRAFTED_DESWIZZLE=check` 0 differ, `CRAFTED_BIND_INC=check` 0 mismatches,
   `tools/check_content.py` RC 0, `git diff --check` RC 0.
+
+## Phase B results (2026-12-28, Local Multiplayer 2P co-op and 3P/4P 1.0.1 audit)
+
+Objective: deliver rock-solid local 2-player co-op across SDL gamepads and keyboard, clean
+`ShowControllerSupport` HLE, live `CRAFTED_P2_INPUT` configuration in F1 and the launcher, and a
+time-boxed clean-room feasibility audit of 3P/4P in Update 1.0.1.
+
+### Step B1: Multi-player input, Npad slots, and `CRAFTED_P2_INPUT`
+
+- `runtime/input.h`, `runtime/input.c`: expanded internal player slot management to `INPUT_MAX_PLAYERS = 4`
+  with independent per-player button latches, stick axes, hot-plug/disconnect reconciliation, and per-slot
+  SDL gamepad handles (ready for per-player rumble). Added live `CRAFTED_P2_INPUT` modes:
+  - `auto` (default): 2+ SDL gamepads assign P1 and P2 automatically; with 1 gamepad, keyboard stays merged
+    into P1 and P2 stays disconnected (preserving 1P behavior).
+  - `gamepad`: P2 binds only to a second SDL gamepad; keyboard stays on P1.
+  - `keyboard`: keyboard routes exclusively to P2 while P1 uses its gamepad.
+  - `off`: strict 1P mode (slots 1..3 disconnected).
+  - Added `CRAFTED_TEST_P2=1` and `P2:` input-script prefix for automated 2P verification.
+- `runtime/ov_hid.c`: multi-slot Npad support (`NpadId` 0..3 as FullKey, `0x20` as Handheld for P1),
+  dynamic join/leave (`GetNpadStyleSet` / `GetNpadState` / `DisconnectNpad`), and clean
+  `ShowControllerSupport` HLE (`_ZN2nn3hid21ShowControllerSupportEPNS0_27ControllerSupportResultInfoERKNS0_20ControllerSupportArgE`)
+  returning Result `0` immediately with `player_count` clamped to `[min, max]` (or `0` for clean cancel
+  when fewer than `min` players are connected).
+- `runtime/cfg_defaults.h`, `runtime/cfg.h`, `runtime/cfg.c`, `runtime/settings_schema.h`,
+  `runtime/settings_schema.c`, `runtime/settings_model.c`, `runtime/ui_locale.h`, `installer/src/prefs.c`,
+  `installer/src/locale.h`, `tests/launcher/prefs_test.c`: added live `Player 2 input` row in `F1 -> Controls`
+  and the launcher with full EN/ES parity (`377` launcher keys, `227` runtime keys, `0/0/0/0` errors).
+
+### Step B2: 1.0.1 3P/4P feasibility audit (NO-GO)
+
+Clean-room static audit of local Update `1.0.1` (`main`, build `44ae9fd12897c7028bdc393bb0d833d3`, base
+`0x7000000000`) concluded **NO-GO** for 3P/4P in Phase B:
+
+- Hard 2-player clamp at `main+0x6f99e0` (`fn 0x6f98b4`): `ldr w8,[x19,#0x3cc]; sub w8,w8,#1; cmp w8,#1; b.hi main+0x6f9a54`.
+  Only counts in `{1, 2}` enter the `ShowControllerSupport` wrapper path (`main+0x54c19c`, `main+0x6f9b4c`).
+- Although `EPlayerID` reflection lists `Player1..Player4` (`main+0x4a5f792..0x4a5f7db`), gameplay, UI,
+  animation, ride/carry, goal demos, and camera are structurally hard-wired for 2 players: fixed 2-slot HUD
+  widgets (`PlayerIcon00/01`, `PlayerNumIcon00/01`, `PlayerNumPicture00/01`), paired members
+  (`meshComponentPlayer1_/2_`, `Player1Animation/Player2Animation`, `player1AttachActor_/player2AttachActor_`),
+  2-player ride sockets (`SinglePlayerRideSocket_`, `DoublePlayerFrontRideSocket_`,
+  `DoublePlayerRearRideSocket_`), and 2-player goal demos (`Single/Multi_00/Multi_01` only).
+- Phase B therefore ships verified 2P co-op without unstable 3P/4P patches.
+
+### Gate B verification
+
+- Build: `yoshi_game.exe` and `CraftedRecomp.exe` 0 warnings.
+- Live 2P co-op script (`CRAFTED_TEST_P2=1`, `CRAFTED_P2_INPUT=auto`, 1,900 frames): `RC=0`, `0` Vulkan/shader
+  errors, confirmed `hid: player 2 connected (NpadId 1, style full-key)` and independent simultaneous P1/P2
+  stick and button inputs (`hid: buttons` and `hid: player 2 buttons` logged independently).
+- 1P non-regression (`1080p 60 FIFO`, 2,404 f, window 1800-2404): `RC=0`, `clean=True`, GPU `4.94/4.21 ms`.
+- Integrity: 11/11 Python tests (`prefs_test.py` `377/227` keys `0/0/0/0`, `precompile_shaders_test.py`,
+  `nvn_tex_test.py`, `diag_bundle_test.py`, `game_profile*`, `xlate_smoke.py`, `extract_test.py`,
+  `audit_exefs_test.py`, `hostenv_test.py`, `check_content_test.py`), `build_shaders.py --check` RC 0,
+  `build_glyphs.py --check` OK (85 masks), `--selftest` and `--probe-loader` 0 failures, Blood `0.0.22`
+  `25/25 passed`, `CRAFTED_DESWIZZLE=check` 0 differ, `CRAFTED_BIND_INC=check` 0 mismatches,
+  `tools/check_content.py` RC 0, `git diff --check` RC 0.

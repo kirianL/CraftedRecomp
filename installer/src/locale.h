@@ -394,6 +394,10 @@ typedef enum {
     UI_NOTICE_PRECOMPILE_DONE,
     UI_NOTICE_INSTALLED_SKIPPED,
     UI_UPDATED_SKIPPED,
+    UI_LABEL_P2_INPUT,
+    UI_CHOICE_GAMEPAD,
+    UI_CHOICE_KEYBOARD,
+    UI_HELP_P2_INPUT,
     UI_KEY_COUNT
 } UiKey;
 
@@ -777,6 +781,10 @@ static inline const char *ui_key_name(UiKey k) {
         "ui.task.notice_precompile_done",   // UI_NOTICE_PRECOMPILE_DONE
         "ui.task.notice_installed_skipped",   // UI_NOTICE_INSTALLED_SKIPPED
         "ui.task.updated_skipped",   // UI_UPDATED_SKIPPED
+        "schema.label.p2_input",   // UI_LABEL_P2_INPUT
+        "schema.choice.gamepad",   // UI_CHOICE_GAMEPAD
+        "schema.choice.keyboard",   // UI_CHOICE_KEYBOARD
+        "schema.help.p2_input",   // UI_HELP_P2_INPUT
     };
     return (unsigned)k < UI_KEY_COUNT ? keys[k] : "";
 }
@@ -1156,6 +1164,10 @@ static inline const char *ui_en_text(UiKey k) {
         "Shader cache ready.",
         "Installed and ready to play. Shader precompilation was skipped; the game translates shaders as needed.",
         ", shader precompilation skipped",
+        "Player 2 input",
+        "Gamepad",
+        "Keyboard",
+        "Chooses how Player 2 is controlled. Auto uses a second gamepad when one is connected, or the keyboard otherwise. Gamepad uses only a second gamepad. Keyboard uses the keyboard. Off turns Player 2 input off. Takes effect on Apply.",
     };
     return (unsigned)k < UI_KEY_COUNT ? en[k] : NULL;
 }
@@ -1535,6 +1547,10 @@ static inline const char *ui_es_text(UiKey k) {
         "Caché de shaders lista.",
         "Instalado y listo para jugar. Se omitió la precompilación de shaders; el juego los traduce cuando hace falta.",
         ", precompilación de shaders omitida",
+        "Entrada del jugador 2",
+        "Mando",
+        "Teclado",
+        "Elige cómo se controla el jugador 2. Automático usa un segundo mando si hay uno conectado o el teclado en caso contrario. Mando usa solo un segundo mando. Teclado usa el teclado. No desactiva la entrada del jugador 2. Se aplica con Aplicar.",
     };
     return (unsigned)k < UI_KEY_COUNT ? es[k] : NULL;
 }
