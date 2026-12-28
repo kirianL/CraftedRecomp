@@ -611,7 +611,7 @@ static uint64_t frame_rate_engine(uint64_t *e_out) {
 void frame_rate_tick(void) {
     uint64_t e = frame_rate_engine(NULL);
     if (!e || fr_mode != FR_FIXED) {
-        if (fr_debug < 0 && cfg_get("CRAFTED_FR_DEBUG")) fr_debug = 1;
+        if (fr_debug < 0) fr_debug = cfg_bool("CRAFTED_FR_DEBUG");
         if (e && fr_debug && fr_mode == FR_NATIVE) {
             static uint64_t last;
             uint64_t now = plat_now_ns();
@@ -624,7 +624,7 @@ void frame_rate_tick(void) {
         }
         return;
     }
-    if (fr_debug < 0) fr_debug = cfg_get("CRAFTED_FR_DEBUG") != NULL;
+    if (fr_debug < 0) fr_debug = cfg_bool("CRAFTED_FR_DEBUG");
     uint64_t now = plat_now_ns();
     double base = 1.0 / fr_target_hz;
     double dt = fr_last_tick_ns ? (double)(now - fr_last_tick_ns) * 1e-9 : 0.0;
