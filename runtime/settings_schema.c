@@ -1,6 +1,6 @@
 // The settings' table (settings_schema.h): every row of the PC Settings tabs, in the order the page shows them.
 // Labels and choice names are in sentence case, as both PC Settings pages draw them. Each help text ends with when the
-// value takes effect. The host page (menu.c) shows ROWS_MAX rows of a tab at once and scrolls the Controls tabs.
+// value takes effect. The host page (menu.c) shows the rows that fit and scrolls a tab with more of them.
 #include "settings_schema.h"
 
 #include "audio.h"
@@ -53,6 +53,10 @@ const Choice sharpness_choices[] = {
 };
 // CRAFTED_DOF (frame_rate.c, gfx_res.c, vk_texture.c): depth of field mode and intermediate target scaling
 const Choice dof_choices[] = {{"off", "Off"}, {"native", "Native"}, {"full", "Full"}};
+// CRAFTED_AA (frame_rate.c): anti-aliasing mode, read at each frame
+const Choice aa_choices[] = {{"smaa", "SMAA 1x"}, {"fxaa", "FXAA"}, {"off", "Off"}};
+// CRAFTED_SHADOWS, CRAFTED_BLOOM (frame_rate.c): graphics switches, read live
+const Choice onoff_choices[] = {{"on", "On"}, {"off", "Off"}};
 const Choice window_mode_choices[] = {
     {"windowed", "Windowed"}, {"borderless", "Borderless"}, {"fullscreen", "Fullscreen"},
 };
@@ -140,8 +144,8 @@ static const Row graphics_rows[] = {
      "Experimental. Scales each side of the 3D scene against the game's own resolution. Dynamic resolution uses "
      "this as its ceiling. The HUD keeps its resolution." ON_APPLY, 0, gfx_res_apply},
     {"CRAFTED_DYNAMIC_RES", "Dynamic resolution", overlay_choices, N(overlay_choices),
-     "On: when the GPU cannot keep the frame limit, the 3D resolution drops, to half at most, and rises again when "
-     "it can." ON_APPLY, 0, gfx_res_apply},
+     "Off keeps the internal 3D resolution fixed during gameplay and turns the engine's dynamic resolution off. On "
+     "follows the Switch behavior." ON_APPLY, 0, gfx_res_apply},
     {"CRAFTED_ANISO", "Anisotropic filtering", filter_choices, N(filter_choices),
      "Keeps tiled textures sharper at an angle. Higher levels can cost GPU time. Game keeps the original filtering."
      NEXT_START, 1},
@@ -152,6 +156,12 @@ static const Row graphics_rows[] = {
     {"CRAFTED_DOF", "Depth of field", dof_choices, N(dof_choices),
      "Off disables depth of field for a sharper image and better performance. Native keeps the Switch blur scale. "
      "Full scales depth-of-field blur with resolution." ON_APPLY, 0, gfx_res_apply},
+    {"CRAFTED_AA", "Anti-aliasing", aa_choices, N(aa_choices),
+     "SMAA 1x smooths edges with a small cost. FXAA is cheaper and softer. Off disables anti-aliasing." ON_APPLY, 0},
+    {"CRAFTED_SHADOWS", "Shadows", onoff_choices, N(onoff_choices),
+     "Turns the scene's dynamic shadows on or off." ON_APPLY, 0},
+    {"CRAFTED_BLOOM", "Bloom", onoff_choices, N(onoff_choices),
+     "Adds a soft glow around bright lights and highlights." ON_APPLY, 0},
     RESTORE_DEFAULTS,
 };
 

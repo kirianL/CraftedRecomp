@@ -1,0 +1,82 @@
+// SMAA 1x: Edge Detection (first pass), color edge detection with the upstream HIGH preset.
+// Ported to a Vulkan compute shader from SMAA.hlsl of iryoku/smaa
+// (https://github.com/iryoku/smaa, commit 71c806a838bdd7d517df19192a20f0c61b3ca29d).
+// Copyright (C) 2013 Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro, Diego Gutierrez.
+// MIT license: see THIRD_PARTY/smaa/LICENSE.txt.
+//
+// One invocation per pixel of the 3D picture (top-left w x h of the source image). Writes the two edge
+// indicators into edgesOut (R: edge with the left neighbour, G: edge with the top neighbour); pixels
+// without an edge store zero (the HLSL discard path).
+
+#version 450
+
+#define SMAA_THRESHOLD 0.1
+#define SMAA_LOCAL_CONTRAST_ADAPTATION_FACTOR 2.0
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D colorTex;
+layout(set = 0, binding = 1, rgba8) uniform writeonly image2D edgesOut;
+
+layout(push_constant) uniform PC {
+    ivec4 src;   // xy: source image extent in texels
+    ivec4 dst;   // xy: picture extent in texels (top-left corner of the source)
+} pc;
+
+vec3 smaaFetch(ivec2 p) {
+    // The picture sits in the top-left of a larger buffer: clamp to the picture, as SMAA.hlsl does on its
+    // picture-sized color texture.
+    p = clamp(p, ivec2(0), pc.dst.xy - 1);
+    return texelFetch(colorTex, p, 0).rgb;
+}
+
+void main() {
+    ivec2 pos = ivec2(gl_GlobalInvocationID.xy);
+    if (pos.x >= pc.dst.x || pos.y >= pc.dst.y) return;
+
+    vec2 threshold = vec2(SMAA_THRESHOLD);
+
+    // Color deltas.
+    vec4 delta;
+    vec3 C = smaaFetch(pos);
+    vec3 Cleft = smaaFetch(pos + ivec2(-1, 0));
+    vec3 t = abs(C - Cleft);
+    delta.x = max(max(t.r, t.g), t.b);
+
+    vec3 Ctop = smaaFetch(pos + ivec2(0, -1));
+    t = abs(C - Ctop);
+    delta.y = max(max(t.r, t.g), t.b);
+
+    vec2 edges = step(threshold, delta.xy);
+    if (dot(edges, vec2(1.0)) == 0.0) {
+        imageStore(edgesOut, pos, vec4(0.0));
+        return;
+    }
+
+    vec3 Cright = smaaFetch(pos + ivec2(1, 0));
+    t = abs(C - Cright);
+    delta.z = max(max(t.r, t.g), t.b);
+
+    vec3 Cbottom = smaaFetch(pos + ivec2(0, 1));
+    t = abs(C - Cbottom);
+    delta.w = max(max(t.r, t.g), t.b);
+
+    // Maximum delta in the direct neighbourhood.
+    vec2 maxDelta = max(delta.xy, delta.zw);
+
+    vec3 Cleftleft = smaaFetch(pos + ivec2(-2, 0));
+    t = abs(C - Cleftleft);
+    delta.z = max(max(t.r, t.g), t.b);
+
+    vec3 Ctoptop = smaaFetch(pos + ivec2(0, -2));
+    t = abs(C - Ctoptop);
+    delta.w = max(max(t.r, t.g), t.b);
+
+    maxDelta = max(maxDelta.xy, delta.zw);
+    float finalDelta = max(maxDelta.x, maxDelta.y);
+
+    // Local contrast adaptation.
+    edges *= step(vec2(finalDelta), SMAA_LOCAL_CONTRAST_ADAPTATION_FACTOR * delta.xy);
+
+    imageStore(edgesOut, pos, vec4(edges, 0.0, 0.0));
+}

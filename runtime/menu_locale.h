@@ -28,6 +28,7 @@ static inline const char *menu_label(const char *name) {
         {"Upscaler", "Reescalado"}, {"FSR sharpness", "Nitidez FSR"},
         {"Anisotropic filtering", "Filtro anisotrópico"}, {"3D render scale", "Escala 3D"},
         {"Brightness", "Brillo"}, {"Saturation", "Saturación"}, {"Depth of field", "Profundidad de campo"},
+        {"Anti-aliasing", "Antialiasing"}, {"Shadows", "Sombras"}, {"Bloom", "Resplandor"},
         {"Master volume", "Volumen general"},
         {"Mute in background", "Silencio al salir"}, {"Game mix", "Audio del juego"}, {"Music", "Música"},
         {"Voices", "Voces"}, {"Effects", "Efectos"}, {"Movie mix", "Audio de videos"},
@@ -166,7 +167,12 @@ static inline const char *menu_help(const char *key, const char *fallback) {
                       "settings.ini o en el lanzador. Más de 60 FPS es experimental y puede causar fallos."},
         {"VK_PRESENT", "Rápida descarta cuadros sobrantes. Activada espera al monitor. Desactivada puede causar cortes "
                        "en la imagen."},
-        {"DYNAMIC_RES", "Reduce la resolución 3D si la GPU no alcanza los FPS elegidos."},
+        {"DYNAMIC_RES", "Desactivado mantiene fija la resolución interna 3D durante el juego y desactiva la "
+                        "resolución dinámica del motor. Activado sigue el comportamiento de Switch."},
+        {"AA", "SMAA 1x suaviza los bordes con poco coste. FXAA es más económico y suave. Desactivado no aplica "
+               "antialiasing."},
+        {"SHADOWS", "Activa o desactiva las sombras dinámicas de la escena."},
+        {"BLOOM", "Añade un resplandor suave alrededor de luces y brillos."},
         {"UPSCALER", "FSR 3.1 y DLSS son experimentales. DLSS requiere una RTX y la biblioteca de NVIDIA. Si fallan "
                      "se usa FSR 1."},
         {"FSR_SHARPNESS", "Ajusta la nitidez de FSR. Cero desactiva el filtro."},

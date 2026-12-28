@@ -51,7 +51,7 @@ Honest subsystem status based on verified runs (not inflated where full-campaign
 | **3D Rendering & Shaders (Vulkan)** | **90%** | NVN 4.4.1 sparse 64 KiB tile layouts (`343/343` exact match), per-mip `gpu_mips` ownership, combined-handle `TextureBuffer` skinning, 100% GPU deswizzle (`CRAFTED_DESWIZZLE=check`: `17,408` regions, `0 differ`), `CRAFTED_BIND_INC=check`: `0 mismatches`, `0` shader failures or skipped draws. Dynamic `SetDepthBounds` is applied through Vulkan 1.3 dynamic state when the `depthBounds` feature is present (`depthBounds 1`; `SetDepthBounds [0.02, 1] applied dynamically` on the tested GTX 1650). |
 | **Audio** | **95%** | `audout` / `audren` continuous 48 kHz WASAPI playback with `0` underruns and `0` stalls verified. |
 | **Save Data** | **95%** | Persistent `Slot00` (`9,860 B`) save/reload in `profile/` with automatic backups. |
-| **PC Enhancements** | **90%** | Native 3D scaling (`1080p` / `1440p` / `4K`), AMD FSR 1 & FSR 3.1, optional NVIDIA DLSS, aspect ratios 16:9 / 16:10 / 21:9 / 32:9 plus Auto with Hor+ camera and optional Camera width, native 60 Hz pacing by default, fixed-step pacing with clock correction at 120/144/165/240/`display` (experimental) and variable `DeltaTime` at `unlimited`, F1 host overlay, all 14 NACP `0x7bff` languages, standalone SDL3 launcher. Open: in-game UMG PC Settings hook pending; optional 16:9 pillarbox for cinematics pending. |
+| **PC Enhancements** | **90%** | Native 3D scaling (`1080p` / `1440p` / `4K`), AMD FSR 1 & FSR 3.1, optional NVIDIA DLSS, aspect ratios 16:9 / 16:10 / 21:9 / 32:9 plus Auto with Hor+ camera and optional Camera width, SMAA 1x (upstream `iryoku/smaa`) and FXAA anti-aliasing, live Shadows/Bloom switches and dynamic resolution off, native 60 Hz pacing by default, fixed-step pacing with clock correction at 120/144/165/240/`display` (experimental) and variable `DeltaTime` at `unlimited`, F1 host overlay, all 14 NACP `0x7bff` languages, standalone SDL3 launcher. Open: in-game UMG PC Settings hook pending; optional 16:9 pillarbox for cinematics pending. |
 | **Full-Game QA & Polish** | **45%** | Opening cutscenes, World 1 (*Sunshine Station*), Stage 1 (*Rail-Yard Run*), pause/submenus, map return and re-entry verified at 60 and 120 fps. Full campaign completion and >60 fps timer audits across later worlds remain pending. |
 | **Companion Tools (`blood/`)** | **90%** | Optional Blood `0.0.22` tools: `save-editor` (CLI + 40 KiB zero-import WASM web UI), `cli` (`bsqlite`), `verify` formal model (`25/25` tests passing). |
 
@@ -233,6 +233,7 @@ CraftedRecomp/
 
 - Full-campaign 120 fps completion testing beyond World 1 / Stage 1 is still pending.
 - Aspect ratios 16:9, 16:10, 21:9 and 32:9 (and Auto) are supported with a Hor+ camera up to 32:9; full-campaign QA of later worlds and an optional 16:9 pillarbox for cinematics remain pending.
+- Anti-aliasing defaults to FXAA; SMAA 1x is selectable and measured about 0.8 ms extra GPU at 1080p 60 FIFO. Motion blur (`r.MotionBlurQuality`) is not exposed because it had no observable render effect in 1.0.1.
 
 ## Verification
 
@@ -289,4 +290,5 @@ legally dumped from hardware and software they own.
 
 Released under the MIT License ([`LICENSE`](LICENSE)). All upstream attributions and third-party notices are
 preserved in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md), including the original static recompilation runtime,
-TotK Recomp, LAS Recomp, MacNativeGames, Ryujinx, AMD FidelityFX, SDL3, libvpx, Opus, Baloo 2, and stb_truetype.
+TotK Recomp, LAS Recomp, MacNativeGames, Ryujinx, AMD FidelityFX, SMAA 1x (`iryoku/smaa`, MIT), SDL3, libvpx,
+Opus, Baloo 2, and stb_truetype.

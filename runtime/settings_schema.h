@@ -32,14 +32,14 @@ extern const Tab settings_tabs[];
 #define TAB_MAX 6
 enum { TAB_DISPLAY, TAB_GRAPHICS, TAB_AUDIO, TAB_CONTROLS, TAB_GENERAL, TAB_MAP };
 #define MAP_ROW 0                       // the Controls tab's Map controls row, which Back on that page returns to
-#define ROWS_MAX 10                     // the rows the host page shows; a tab with more scrolls
-#define ROWS_ALLOC 32                   // the most rows a tab has
+#define ROWS_MAX 13                     // the most rows a tab has; a tab with more rows than fit on the page scrolls
+#define ROWS_ALLOC 32                   // the most rows any tab may have, including Map controls
 int settings_tab_count(void);           // the groups shown: Debug, the last of them, when turned on
 
 // The choice lists the model and the pages tell apart (row values shown with live state, typed frame limits, ...)
 extern const Choice fps_choices[], window_mode_choices[], device_choices[], upscaler_choices[], vsync_choices[],
     overlay_choices[], volume_choices[], dead_choices[], sharpness_choices[], scene_choices[], gain_choices[],
-    saturation_choices[], color_choices[], dof_choices[];
+    saturation_choices[], color_choices[], dof_choices[], aa_choices[], onoff_choices[];
 extern const int fps_choice_count;
 extern const Action settings_map_act;   // the Controls tab's Map controls row
 

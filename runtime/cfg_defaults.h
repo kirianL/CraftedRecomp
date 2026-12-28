@@ -38,6 +38,9 @@ static const struct { const char *name, *def; } cfg_defaults[] = {
     {"CRAFTED_UPSCALER", "fsr"}, {"CRAFTED_FSR_SHARPNESS", "80"},   // vk_fsr.c
     {"CRAFTED_DLSS_PRESET", "default"},   // vk_dlss.c
     {"CRAFTED_DOF", "off"},               // frame_rate.c, gfx_res.c, vk_texture.c: off, native, full
+    {"CRAFTED_AA", "fxaa"},               // frame_rate.c: fxaa (default), smaa (SMAA 1x), off
+    {"CRAFTED_SHADOWS", "on"},            // frame_rate.c: dynamic shadows, on/off
+    {"CRAFTED_BLOOM", "on"},              // frame_rate.c: bloom, on/off
     // Vulkan device and memory (vk_device.c, vk_caps.c, vk_memory.c)
     {"CRAFTED_VK_VALIDATION", "0"}, {"CRAFTED_VK_SUBGROUP_PIN", "1"}, {"CRAFTED_MEMORY", "auto"},
     {"CRAFTED_VMA_BLOCK_MIB", "64"}, {"CRAFTED_TEX_BLOCK_MIB", "64"}, {"CRAFTED_FIX_ZERO", "1"},

@@ -86,6 +86,99 @@ int main(int argc, char **argv) {
     txt = read_file(p, NULL);
     CHECK(txt && strstr(txt, "dof = off"));
     free(txt);
+    // Graphics: CRAFTED_AA, CRAFTED_SHADOWS, CRAFTED_BLOOM and CRAFTED_DYNAMIC_RES
+    int aa = find(1, "Anti-aliasing"), shadows = find(1, "Shadows"), bloom = find(1, "Bloom");
+    int dyn = find(1, "Dynamic resolution");
+    CHECK(aa >= 0 && shadows >= 0 && bloom >= 0 && dyn >= 0);
+    prefs_position(1, aa, &pos, &cnt);
+    CHECK(pos == 1 && cnt == 3 && !strcmp(prefs_value(1, aa, b, sizeof b), "FXAA"));
+    const int toggles[2] = {shadows, bloom};
+    for (int k = 0; k < 2; k++) {
+        prefs_position(1, toggles[k], &pos, &cnt);
+        CHECK(pos == 0 && cnt == 2 && !strcmp(prefs_value(1, toggles[k], b, sizeof b), "On"));
+    }
+    prefs_position(1, dyn, &pos, &cnt);
+    CHECK(pos == 0 && cnt == 2 && !strcmp(prefs_value(1, dyn, b, sizeof b), "Off"));
+    // The launcher's help trims the in-game "when it applies" notes and keeps the description
+    const int help_rows[4] = {dyn, aa, shadows, bloom};
+    char help_a[600], help_b[600], help_c[600];
+    for (int k = 0; k < 4; k++) {
+        const char *t = prefs_help(1, help_rows[k], help_a, sizeof help_a);
+        CHECK(t[0] && !strstr(t, "Takes effect on Apply.") && !strstr(t, "Applies the next time"));
+    }
+    CHECK(strstr(prefs_help(1, aa, help_b, sizeof help_b), "SMAA 1x") &&
+          strstr(prefs_help(1, dyn, help_c, sizeof help_c), "Switch behavior"));
+    // Stepping: FXAA -> Off -> wrap SMAA 1x -> FXAA; toggles step On -> Off; dynamic resolution Off -> On
+    prefs_step(1, aa, 1, 0);
+    CHECK(!strcmp(prefs_value(1, aa, b, sizeof b), "Off") && prefs_pending(1, aa));
+    prefs_step(1, aa, 1, 1);
+    CHECK(!strcmp(prefs_value(1, aa, b, sizeof b), "SMAA 1x") && prefs_pending(1, aa));
+    prefs_step(1, aa, 1, 0);
+    CHECK(!strcmp(prefs_value(1, aa, b, sizeof b), "FXAA") && !prefs_pending(1, aa));
+    for (int k = 0; k < 2; k++) {
+        prefs_step(1, toggles[k], 1, 0);
+        CHECK(!strcmp(prefs_value(1, toggles[k], b, sizeof b), "Off") && prefs_pending(1, toggles[k]));
+        prefs_step(1, toggles[k], 1, 0);   // already at the last choice: stays Off
+        CHECK(!strcmp(prefs_value(1, toggles[k], b, sizeof b), "Off") && prefs_pending(1, toggles[k]));
+    }
+    prefs_step(1, dyn, 1, 0);
+    CHECK(!strcmp(prefs_value(1, dyn, b, sizeof b), "On") && prefs_pending(1, dyn));
+    CHECK(prefs_pending_count() == 3);
+    prefs_discard();
+    CHECK(prefs_pending_count() == 0 && !strcmp(prefs_value(1, shadows, b, sizeof b), "On") &&
+          !strcmp(prefs_value(1, dyn, b, sizeof b), "Off"));
+    // Stage all four (AA SMAA 1x), apply, and check the file
+    prefs_step(1, aa, -1, 0);
+    for (int k = 0; k < 2; k++) prefs_step(1, toggles[k], 1, 0);
+    prefs_step(1, dyn, 1, 0);
+    CHECK(prefs_pending_count() == 4);
+    CHECK(prefs_apply() == 1);
+    CHECK(prefs_pending_count() == 0);
+    txt = read_file(p, NULL);
+    CHECK(txt && strstr(txt, "aa = smaa") && strstr(txt, "shadows = off") && strstr(txt, "bloom = off") &&
+          strstr(txt, "dynamic_res = 1") && strstr(txt, "dof = off"));
+    free(txt);
+    // Restore defaults: AA FXAA, effects On, dynamic resolution Off
+    prefs_reset_tab(1);
+    CHECK(!strcmp(prefs_value(1, aa, b, sizeof b), "FXAA") &&
+          !strcmp(prefs_value(1, shadows, b, sizeof b), "On") &&
+          !strcmp(prefs_value(1, bloom, b, sizeof b), "On") &&
+          !strcmp(prefs_value(1, dyn, b, sizeof b), "Off"));
+    CHECK(prefs_pending_count() == 4 && prefs_apply() == 1);
+    txt = read_file(p, NULL);
+    CHECK(txt && strstr(txt, "aa = fxaa") && strstr(txt, "shadows = on") && strstr(txt, "bloom = on") &&
+          strstr(txt, "dynamic_res = 0") && strstr(txt, "dof = off"));
+    free(txt);
+    // CRAFTED_AA aliases: smaa/on/1 -> SMAA 1x, fxaa -> FXAA, off/0 -> Off; an unknown value falls back to FXAA
+    static const struct { const char *alias, *label; int idx; } aa_cases[] = {
+        {"smaa", "SMAA 1x", 0}, {"SMAA", "SMAA 1x", 0}, {"SMAA 1x", "SMAA 1x", 0}, {"on", "SMAA 1x", 0},
+        {"ON", "SMAA 1x", 0}, {"1", "SMAA 1x", 0},
+        {"fxaa", "FXAA", 1}, {"FXAA", "FXAA", 1},
+        {"off", "Off", 2}, {"OFF", "Off", 2}, {"0", "Off", 2},
+        {"other", "FXAA", 1},
+    };
+    for (unsigned i = 0; i < sizeof aa_cases / sizeof *aa_cases; i++) {
+        char ini[160];
+        int len = snprintf(ini, sizeof ini, "# aa alias check\naa = %s\n", aa_cases[i].alias);
+        CHECK(!write_file_atomic(p, ini, (size_t)len));
+        prefs_load();
+        prefs_position(1, aa, &pos, &cnt);
+        CHECK(pos == aa_cases[i].idx && cnt == 3 && !strcmp(prefs_value(1, aa, b, sizeof b), aa_cases[i].label));
+    }
+    // On/off aliases for the new graphics switches
+    static const struct { const char *alias, *label; int idx; } onoff_cases[] = {
+        {"on", "On", 0}, {"ON", "On", 0}, {"1", "On", 0}, {"true", "On", 0},
+        {"off", "Off", 1}, {"OFF", "Off", 1}, {"0", "Off", 1}, {"false", "Off", 1},
+    };
+    for (unsigned i = 0; i < sizeof onoff_cases / sizeof *onoff_cases; i++) {
+        char ini[160];
+        int len = snprintf(ini, sizeof ini, "# switch alias check\nshadows = %s\n", onoff_cases[i].alias);
+        CHECK(!write_file_atomic(p, ini, (size_t)len));
+        prefs_load();
+        prefs_position(1, shadows, &pos, &cnt);
+        CHECK(pos == onoff_cases[i].idx && cnt == 2 &&
+              !strcmp(prefs_value(1, shadows, b, sizeof b), onoff_cases[i].label));
+    }
     printf(fails ? "%d failed\n" : "Launcher settings tests passed\n", fails);
     return fails != 0;
 }

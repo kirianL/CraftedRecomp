@@ -493,7 +493,7 @@ static void destroy_all(void) {
     if (g_vk.device) vkDeviceWaitIdle(g_vk.device);
     if (g_vk.device) vk_astc_release();
     if (g_vk.device) vk_deswz_release();
-    if (g_vk.device) vk_fsr_release(), vk_scene_release();
+    if (g_vk.device) vk_fsr_release(), vk_scene_release(), vk_smaa_release();
     if (g_vk.timeline) vkDestroySemaphore(g_vk.device, g_vk.timeline, NULL);
     if (g_vk.vma) vmaDestroyAllocator(g_vk.vma);
     if (g_vk.device) vkDestroyDevice(g_vk.device, NULL);

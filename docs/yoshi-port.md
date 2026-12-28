@@ -1369,3 +1369,136 @@ still well above 60. Both 60 FIFO runs hold 60.0 fps mean.
 - 32:9 renders a 3840x1080 game image (about 2x the pixels of 16:9 at 1080p); on the GTX 1650 it stays above
   100 fps unlimited in the tested window but costs about 2 ms more GPU time than 21:9.
 - Full-campaign side culling and extreme aspect checks beyond the tested *Rail-Yard Run* stretch remain pending.
+
+## Phase 4 results: SMAA 1x, UE4 render CVars and dynamic resolution off
+
+Phase 4 adds `CRAFTED_AA` (default `fxaa`; `fxaa`, `smaa`, `off` with aliases smaa/on/1, off/0), `CRAFTED_SHADOWS`
+(default `on`), `CRAFTED_BLOOM` (default `on`) and uses `CRAFTED_DYNAMIC_RES` (default `0`, off) to turn UE4's own
+dynamic resolution off as well as the host's scene-scale adaptation. `CRAFTED_MOTION_BLUR` was investigated and not
+exposed: `r.MotionBlurQuality` exists and the game's scalability lowers it, but setting it to 0 produced no change in
+the render passes or shader ids and no visual difference in moving captures (see below). All options are in the F1
+Graphics tab and the launcher, persist in `settings.ini`, and have Spanish labels/help. The Graphics tab now has 12
+rows; the host page shows 10 and scrolls (`ROWS_FIT`), and the launcher lists all of them.
+
+### UE4 1.0.1 CVars: method and offsets
+
+CVar name strings live in `main` rodata as UTF-32LE. The renderer CVar registration block is `main+0xab4a58` (writes
+its `IConsoleVariable*`/`TConsoleVariableData<int32>*` pairs from base `main+0x6098510`), and the dynamic resolution
+and DefaultFeature block is `main+0x2320d28` (base `main+0x6906ab0`). Each slot below holds a
+`TConsoleVariableData<int32>*` (`v[0]` GameThread, `v[1]` RenderThread, 8 readable bytes) except
+`r.ScreenPercentage`, which is float and read only for logging. Values were confirmed in the lifted C, by static
+cross-references, and with a runtime read/write probe on the base executable.
+
+| CVar in 1.0.1 | Slot in `main` | Registered / game value | Control |
+|---|---|---|---|
+| `r.BloomQuality` | `+0x6098c48` | default 5, scalability 3 | `CRAFTED_BLOOM`: off -> 0, on -> tracked native value |
+| `r.ShadowQuality` | `+0x6098ca8` | default 5, scalability 3 | `CRAFTED_SHADOWS`: off -> 0, on -> tracked native value |
+| `r.MotionBlurQuality` | `+0x6098cc0` | default 4, scalability 1 | not exposed: no observable render effect |
+| `r.PostProcessAAQuality` | `+0x6098cd8` | registered/used 4 | `CRAFTED_AA`: off/smaa -> 0, fxaa -> native value |
+| `r.ScreenPercentage` (float) | `+0x6098d68` | 100 -> 66 fixed by the game | read only for logs |
+| `r.DefaultFeature.AntiAliasing` | `+0x69073f0` | default 2 (TAA), game 1 (FXAA) | `CRAFTED_AA`: off/smaa -> 0, fxaa -> 1 |
+| `r.DynamicResolution.Quality` | `+0x6907510` | registered 0, gameplay 1 | `CRAFTED_DYNAMIC_RES`: off/0 -> held 0, on/1 -> game value (Switch) |
+| `r.DepthOfFieldQuality` (existing) | `+0x6098d50` | 2 | unchanged `CRAFTED_DOF` |
+
+`r.DynamicRes.OperationMode` does not exist in 1.0.1 (no `r.DynamicRes.` strings). The real master switch is
+`r.DynamicResolution.Quality` (`main+0x6907510`); the family also has `MaxLevel` at `main+0x6907528` and `MinLevel`
+at `main+0x6907540` (confirmed by the getter functions `f_70022fafcc`/`f_70022fafe0`), plus Level0/1/2 and time
+budgets. Runtime probing showed the engine's dynamic-resolution state objects built with flags `01 01` on the base
+run and `00 00` when Quality was held at 0, confirming the switch disables dynamic resolution.
+
+The implementation in `runtime/frame_rate.c` follows the safe `CRAFTED_DOF` pattern: exact `main` signature checks
+(`ENGINE_TICK` and both registration blocks), slot bounds, pointer alignment/range and `mem_guest_readable`, atomic
+writes to both `v[0]` and `v[1]`, latching only after the game's scalability values have moved (10 s fallback), live
+application and restoration when a switch returns to on/its native value, and one log line per change. For
+`CRAFTED_AA=off/smaa` both native AA CVars are cleared so TAA/FXAA cannot interfere; `fxaa` sets native FXAA.
+`CRAFTED_MOTION_BLUR` was tested with the same slot and showed identical pass/shader/state structure at frame 1850
+(74 probe passes, same fragment shader ids on/off) and no visible smear in moving screenshots, so the option and its
+plumbing were removed from the shipped build.
+
+### SMAA 1x integration
+
+SMAA 1x comes from the official upstream repository [iryoku/smaa](https://github.com/iryoku/smaa) at commit
+`71c806a838bdd7d517df19192a20f0c61b3ca29d` (MIT, Copyright (C) 2013 Jorge Jimenez, Jose I. Echevarria, Belen Masia,
+Fernando Navarro, Diego Gutierrez). `LICENSE.txt` and `SMAA.hlsl` are kept under `THIRD_PARTY/smaa/`, with the
+upstream `AreaTex` (160x560 R8G8) and `SearchTex` (64x16 R8) bytes embedded as hex in `runtime/vk_smaa.c` (SHA-256
+of the decoded bytes matches the upstream headers). Three Vulkan compute shaders (`smaa_edge.comp`,
+`smaa_weights.comp`, `smaa_neighborhood.comp`, HIGH preset, color edge detection) are built by
+`tools/build_shaders.py --check` with `glslc` + `spirv-val` (`vulkan1.1`).
+
+`runtime/vk_exec_draw.c` (`upscale_draw`) runs the three passes over the tonemapped 3D picture (the top-left picture
+rect of the 3D buffer), writes an RGBA8 image of the buffer extent, and hands that image to FSR 1, FSR 3.1 / DLSS or
+the game's own upscale/blit fallback. It runs before the upscaler and before the HUD/UI, never writes the source
+texture (B8G8R8A8_UNORM in Yoshi), and supports all Phase 2 aspect ratios and live `CRAFTED_SCENE_SCALE` changes
+(old-size images are retired through the fence completion queue). `CRAFTED_AA` is read each frame; `off`/`fxaa` bypass
+SMAA entirely. Visual checks at 16:9 (1920x1080 and 2560x1440) and 21:9 (2560x1080) with `off`/`fxaa`/`smaa` show
+jagged edges with `off`, softer edges with `fxaa`, and cleaner diagonals with `smaa`; the pause-menu text region is
+pixel-identical between `off` and `smaa` (max difference 0), confirming the UI is not blurred. `FSR 3.1 + SMAA`
+(1200 frames upscaled) and `CRAFTED_UPSCALER=game + SMAA` also ran with 0 validation/shader errors.
+
+### Dynamic resolution off, effects and live F1 switching
+
+- `CRAFTED_DYNAMIC_RES=off` (default): with `CRAFTED_TRACE=perf,gfx` at 1080p 60 FIFO, the 3D FSR source is
+  `1912.63x1080` from frame 660 through 2404 (gameplay window 1800-2404 shows no size changes or jumps). Pre-660
+  sizes belong to startup/menus. With `CRAFTED_DYNAMIC_RES=on` at unlimited, the render scale moves
+  `151% -> 115% -> 95% -> 85% -> 80% -> 90% -> 100% -> 110% -> 120%`, showing both dynamic layers active.
+- `CRAFTED_SHADOWS=off` removes cast shadows on the map, stage popup and level (static map frame: 16.87% of pixels
+  differ by >12 vs 0.42% run-to-run noise); `CRAFTED_BLOOM=off` removes the glow around bright areas (static map:
+  16.62% >12 vs 0.42% noise) without artifacts. Pause-menu background blur remains intact in all effect captures, and
+  `CRAFTED_DOF=full` still runs with 0 errors.
+- Live F1 switching at 1080p (`live_prof_final/settings.ini` persisted `aa=smaa`, `shadows=off`, `bloom=off`,
+  `dynamic_res=0`): Graphics page scrolls through all 12 rows; log transitions: native AA off at present 1594
+  (setting off), native FXAA at 1688, native AA off + SMAA at 1782, `r.ShadowQuality` 3 -> 0 at 1868,
+  `r.BloomQuality` 3 -> 0 at 1946, `r.DynamicResolution.Quality` restored to 1 at 2080 and set to 0 at 2214;
+  0 validation/shader errors through present 2588.
+
+### Gate 4 benchmark (GTX 1650, 1080p 16:9, FSR 1 sharpness 80, Rail-Yard Run, 2404 frames, window 1800-2404)
+
+Same warm-profile harness and `CRAFTED_FT_RANGE=1800-2404` as Phase 2 (605 frames). Baseline `dab9f61` rows are the
+Phase 2 values (native FXAA, UE4 dynamic resolution active). GPU mean is the mean of the 11 per-60-frame `gpu avg`
+samples in the window; `f1800`/`f2400` are the per-point GPU ms.
+
+| Build / config | Mean | 1% low | p99 | max | f1800 fps | f2400 fps | GPU mean | GPU f1800/f2400 |
+|---|---|---|---|---|---|---|---|---|
+| `dab9f61` 16:9 default | 60.0 | 48.2 | 20.75 | 22.50 | 60.3 | 60.0 | - | 4.35 / 5.16 |
+| Phase 4 60 FIFO `AA=off` | 60.0 | 49.4 | 20.25 | 22.44 | 60.4 | 59.9 | 4.45 | 4.11 / 4.74 |
+| Phase 4 60 FIFO `AA=fxaa` (default) | 60.0 | 47.6 | 21.00 | 22.78 | 60.3 | 60.0 | 4.73 | 4.41 / 5.17 |
+| Phase 4 60 FIFO `AA=smaa` | 60.0 | 47.1 | 21.25 | 23.89 | 60.3 | 59.8 | 5.23 | 4.90 / 5.82 |
+| `dab9f61` 16:9 unlimited | 124.5 | 69.0 | 14.50 | 18.65 | 138.9 | 129.1 | - | 5.52 / 6.19 |
+| Phase 4 unlimited `AA=off` | 140.0 | 85.1 | 11.75 | 18.24 | 153.8 | 131.6 | 5.44 | 5.20 / 5.75 |
+| Phase 4 unlimited `AA=fxaa` (default) | 131.6 | 74.1 | 13.50 | 18.08 | 147.8 | 129.4 | 5.75 | 5.42 / 6.01 |
+| Phase 4 unlimited `AA=smaa` | 126.5 | 66.7 | 15.00 | 21.51 | 141.0 | 126.0 | 6.22 | 5.61 / 6.57 |
+| Phase 4 60 FIFO `DynamicRes=on` `AA=off` | 60.0 | 47.6 | 21.00 | 29.74 | 60.4 | 60.0 | 4.53 | 4.25 / 4.78 |
+| Phase 4 unlimited `DynamicRes=on` `AA=off` | 164.8 | 93.0 | 10.75 | 30.49 | (613 ms hitch at 1800) | 144.1 | 4.19 | 4.19 / 4.03 |
+
+Repeated runs: `AA=off` 60 FIFO GPU mean 4.49 ms, `AA=smaa` 60 FIFO 5.29 ms (+0.80 ms); `AA=off` unlimited GPU
+mean 5.36 ms / mean 141.2 fps, `AA=smaa` unlimited GPU mean 6.22 ms / 126.5 fps (+0.86 ms). SMAA cost is therefore
+~0.78-0.80 ms GPU at 60 FIFO and 0.47-0.86 ms at unlimited; the first unlimited SMAA run had one 93 ms hitch
+(max 93.22, mean 116.6) not reproduced in the repeat. Because the 1080p cost is above the 0.6 ms target in the
+60 FIFO case, `CRAFTED_AA` keeps `fxaa` as default (also the previous native behavior); SMAA is selectable and
+visually cleaner than FXAA. The Phase 4 16:9 default (FXAA) matches `dab9f61` within noise (60 FIFO 60.0 fps both;
+unlimited 131.6 vs 124.5 fps mean, GPU 5.75 vs 5.52/6.19 ms). Disabling dynamic resolution gives a stable internal
+resolution; enabling it at unlimited drops the render scale under load and raises mean FPS from 140.0 to 164.8
+(GPU 5.44 -> 4.19 ms), with a one-off 613 ms hitch logged at frame 1800 in that run; at 60 FIFO it changes little
+(GPU mean 4.53 vs 4.45 ms).
+
+### Gate 4 integrity
+
+- `yoshi_game.exe` and `CraftedRecomp.exe`: 0 warnings (build logs saved outside the repo). `--selftest` and
+  `--probe-loader`: 0 failures. `tools/build_shaders.py --check`: RC 0 (including the 3 SMAA shaders).
+- `prefs_test.py`: passed (expanded coverage for the new and updated rows and aliases); `nvn_tex_test.py`: passed;
+  Blood `0.0.22` (`blood.exe test`): 25/25 passed, 0 failed, 0 skipped, 0 refused.
+- `CRAFTED_DESWIZZLE=check`: 16,384 regions compared, 0 differ; `CRAFTED_BIND_INC=check`: 0 mismatches in all;
+  `tools/check_content.py`: RC 0. Visual captures and logs live in `C:\\research\\p4\\` outside the repo.
+
+### Phase 4 known issues and pending edges
+
+- Motion blur is not exposed because `r.MotionBlurQuality` showed no observable render effect in 1.0.1; this can be
+  revisited if a scene/mode with active motion blur is identified.
+- SMAA default stayed `fxaa` because the measured 60 FIFO cost (~0.78-0.80 ms) is above the 0.6 ms target despite
+  the visual improvement; SMAA remains one keypress away in F1/launcher.
+- SMAA with DLSS could not be exercised on the GTX 1650 (DLSS unavailable, falls back to FSR 1); SMAA with FSR 1,
+  FSR 3.1 and the game upscaler was verified.
+- Local Vulkan validation layers are not installed; validation was confirmed by runtime error counters (0) and
+  the standalone SMAA harness.
+- `CRAFTED_DYNAMIC_RES=on` at unlimited shows a transient large frame on resolution transitions; default off avoids
+  it.

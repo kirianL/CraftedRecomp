@@ -121,6 +121,8 @@ void settings_bind_reset(void) {
 const char *settings_row_value(const Row *r) {
     if (r->choices == window_mode_choices) return gfx_window_mode_name(gfx_cfg_window_mode());
     if (r->choices == dof_choices) return cfg_dof_normalize(cfg_value(r->key));
+    if (r->choices == aa_choices) return cfg_aa_canonical(cfg_value(r->key));
+    if (r->choices == onoff_choices) return cfg_onoff_canonical(cfg_value(r->key));
     return cfg_value(r->key);
 }
 

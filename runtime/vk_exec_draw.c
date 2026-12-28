@@ -3512,8 +3512,10 @@ static const uint8_t UPSCALE_FS_GAME[32] = {
 
 static int upscale_draw(VkExec *ex, const GfxShader *fs, int32_t count) {
     if (!fs || count != 3 || ex->pass_ncolor != 1 || !ex->color[0].image || !ex->color[0].tex ||
-        memcmp(gfx_shader_input_id(fs), UPSCALE_FS_GAME, 32) || !(vk_scene_on() || vk_fsr_on()))
+        memcmp(gfx_shader_input_id(fs), UPSCALE_FS_GAME, 32))
         return 0;
+    int smaa = vk_smaa_on();   // CRAFTED_AA=smaa (vk_smaa.c)
+    if (!(smaa || vk_scene_on() || vk_fsr_on())) return 0;
     const GfxShaderRes *res;
     if (gfx_shader_resources(fs, GFX_RES_TEX, &res) != 1 || (res->type & 0xff) != 3) return 0;
     // The rectangle: c3 holds texture coordinates half a texel inside it
@@ -3567,17 +3569,37 @@ static int upscale_draw(VkExec *ex, const GfxShader *fs, int32_t count) {
         (uint32_t)(out[1] + out[3]) > ex->color[0].height || sc.offset.x > out[0] || sc.offset.y > out[1] ||
         sc.offset.x + (int)sc.extent.width < out[0] + out[2] || sc.offset.y + (int)sc.extent.height < out[1] + out[3])
         return 0;
+    // SMAA 1x over the tonemapped 3D picture, before any upscaler (vk_smaa.c): its antialiased picture takes the
+    // place of src for FSR 1, FSR 3.1 / DLSS and the game's own upscale draw below, at the same extent and rect.
+    // Depth and motion vectors of the temporal upscalers are untouched. If SMAA cannot start, the paths below run
+    // as without it.
+    VkSmaaOut smaa_out = {0};
+    int smaa_ok = 0;
+    if (smaa) {
+        vk_exec_pass_end(ex);
+        smaa_ok = vk_smaa_apply(ex->cb, ex->fence, src, view, src_format, sw, sh, rect, &smaa_out);
+        if (smaa_ok) {
+            src = smaa_out.image, view = smaa_out.view, src_format = smaa_out.format;
+            if (ex->draw) ex->draw->B.pipe[1] = VK_NULL_HANDLE;   // SMAA bound compute pipelines
+        } else {
+            ex->dirty |= VK_EXEC_DIRTY_VIEWPORT | VK_EXEC_DIRTY_SCISSOR;
+            vk_exec_pass_begin(ex);
+        }
+    }
     int fsr3 = vk_scene_on();
     // Not larger: the game's sample is a copy (FSR 3.1 still runs there: it anti-aliases at the same size)
-    if (out[2] < rect[2] || out[3] < rect[3] || (!fsr3 && out[2] <= rect[2] && out[3] <= rect[3])) return 0;
+    int can_scene = fsr3 && out[2] >= rect[2] && out[3] >= rect[3];
     // Within 1.5% of 1:1 EASU is left out; with sharpness 0 nothing runs and the game's own draw stays
     int near_1to1 = !fsr3 && out[2] <= rect[2] * 1.015f && out[3] <= rect[3] * 1.015f;
-    if (near_1to1 && cfg_int("CRAFTED_FSR_SHARPNESS") <= 0) return 0;
-    vk_exec_pass_end(ex);
-    int ok;
-    if (fsr3) {
+    int can_fsr = !fsr3 && vk_fsr_on() && out[2] >= rect[2] && out[3] >= rect[3] &&
+                  !(out[2] <= rect[2] && out[3] <= rect[3]) && !(near_1to1 && cfg_int("CRAFTED_FSR_SHARPNESS") <= 0);
+    if (!smaa_ok && !can_scene && !can_fsr) return 0;
+    if (!smaa_ok) vk_exec_pass_end(ex);
+    int ok = 0, scene_ran = 0;
+    if (can_scene) {
         ok = vk_scene_upscale(ex->cb, ex->fence, src, view, src_format, sw, sh, rect, ex->color[0].image, out);
-    } else {
+        scene_ran = ok;
+    } else if (can_fsr) {
         const VkTexImage *dimg = ex->color[0].img;
         VkFormat dst_fmt = ex->color[0].format;
         VkImageUsageFlags dst_usage = dimg ? dimg->usage : 0;
@@ -3589,12 +3611,16 @@ static int upscale_draw(VkExec *ex, const GfxShader *fs, int32_t count) {
         ok = vk_fsr_upscale(ex->cb, ex->fence, src, view, sw, sh, rect, ex->color[0].image, dst_view, dst_fmt,
                             dst_usage, out, near_1to1);
     }
+    // With SMAA on, the picture still has to reach the window image when the game's own upscale draw would have
+    // run (CRAFTED_UPSCALER=game, a 1:1 picture with sharpness 0, a smaller output) or when the replacement
+    // upscaler declined this frame: bilinear scaling of the antialiased picture, as the game's draw does.
+    if (!ok && smaa_ok) ok = vk_smaa_blit(ex->cb, ex->color[0].image, out, &smaa_out);
     if (!ok) {
         ex->dirty |= VK_EXEC_DIRTY_VIEWPORT | VK_EXEC_DIRTY_SCISSOR;   // the game's draw goes on in a new pass
         vk_exec_pass_begin(ex);
         return 0;
     }
-    if (fsr3) {
+    if (scene_ran) {
         vk_exec_draw_new_cb(ex);   // its compute pipeline and push descriptors replaced the replay's
     } else if (ex->draw) {
         ex->draw->B.pipe[1] = VK_NULL_HANDLE;   // only the compute pipeline binding changed

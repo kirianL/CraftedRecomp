@@ -18,6 +18,22 @@
 //   the real frame interval. Long pauses (>0.1 s, unfocused window, first tick) reset the step to 1 / target.
 // - Unlimited (advanced): variable delta time as before (fixed/smooth/new-FRC off, upper bound open, FApp::DeltaTime
 //   copied to FApp::FixedDeltaTime clamped to 0.05 s).
+//
+// Render quality switches (live UE4 console variables, per present; see cvars_present):
+// - CRAFTED_DYNAMIC_RES=off/0 (default): r.DynamicResolution.Quality is held at 0 so UE4's dynamic resolution
+//   (which scales the game's internal resolution through r.DynamicResolution.LevelN on top of r.ScreenPercentage,
+//   fixed by the game at 66% once at startup) stops changing the internal render size in gameplay. With on/1 the
+//   variable is left to the game (Switch behavior: 1 in gameplay). runtime/gfx_res.c reads the same setting for the
+//   host's own 3D render-scale adaptation, so both layers follow one switch.
+// - CRAFTED_AA=off or smaa: native UE4 AA is off (r.PostProcessAAQuality 0, r.DefaultFeature.AntiAliasing 0); SMAA
+//   is drawn by runtime/vk_smaa. CRAFTED_AA=fxaa: native FXAA (r.PostProcessAAQuality at the game's value,
+//   r.DefaultFeature.AntiAliasing 1).
+// - CRAFTED_SHADOWS / CRAFTED_BLOOM=on (default): the game's own values, tracked live and restored after an off
+//   period. off: r.ShadowQuality / r.BloomQuality held at 0.
+// The game applies its scalability values a moment after the CVars exist (r.ShadowQuality 5 -> 3, r.BloomQuality
+// 5 -> 3, r.DefaultFeature.AntiAliasing 2 -> 1, r.DynamicResolution.Quality 0 -> 1);
+// nothing is latched or written until those defaults have moved, so "on" and the captured originals are the
+// game's values and not the registration defaults.
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,6 +67,22 @@
 #define APP_FIXED_STEP_SLOT 0x6036a40u
 #define CVAR_DOF_DATA_SLOT 0x6098d50u // CVarDepthOfFieldQuality.Data (TConsoleVariableData<int32>*, UE4 4.18.3)
 #define CVAR_DOF_EXPECT_NATIVE 2
+// Render CVar data slots (TConsoleVariableData<int32>* slots, UE4 4.18.3 in main 1.0.1). The first group is filled
+// by the renderer CVar registration block at main+0xab4a58, the second by the dynamic resolution block at
+// main+0x2320d28; both blocks store the data pointer at the shown offsets (see docs/yoshi-port.md).
+#define CVAR_BLOOM_DATA_SLOT 0x6098c48u     // r.BloomQuality, registered default 5
+#define CVAR_SHADOW_DATA_SLOT 0x6098ca8u    // r.ShadowQuality, registered default 5
+#define CVAR_POST_AA_DATA_SLOT 0x6098cd8u   // r.PostProcessAAQuality, registered default 4
+#define CVAR_SCREEN_PCT_DATA_SLOT 0x6098d68u // r.ScreenPercentage (float), registered default 100, read for logs only
+#define CVAR_FEATURE_AA_DATA_SLOT 0x69073f0u // r.DefaultFeature.AntiAliasing, registered default 2 (TAA); game uses 1 (FXAA)
+#define CVAR_DYN_RES_DATA_SLOT 0x6907510u   // r.DynamicResolution.Quality, registered default 0; game uses 1 in gameplay
+#define CVAR_REG_POST_FN 0xab4a58u           // main offset of the renderer CVar registration block (signature check)
+#define CVAR_REG_DRS_FN 0x2320d28u           // main offset of the dynamic resolution CVar registration block
+#define CVAR_BLOOM_DEFAULT 5
+#define CVAR_SHADOW_DEFAULT 5
+#define CVAR_POST_AA_DEFAULT 4
+#define CVAR_FEATURE_AA_DEFAULT 2
+#define CVAR_SETTLE_NS 10000000000ull        // wait at most this long for the game's scalability values
 #define GAME_NATIVE_HZ CRAFTED_NATIVE_HZ
 #define LIMIT_MIN_HZ 20
 #define LIMIT_MAX_HZ 240
@@ -64,6 +96,26 @@ static int engine_state;       // 0 not checked yet, 1 matched, -1 left alone
 static uint64_t dof_cvar_slot, dof_data_ptr;
 static int dof_state;          // 0 waiting for UE4 init, 1 matched, -1 left alone
 static int32_t dof_orig = CVAR_DOF_EXPECT_NATIVE;
+// TConsoleVariableData<int32> pointers live in globals of main; each slot is read atomically, checked with
+// mem_guest_readable and cached like the DOF one.
+typedef struct {
+    uint32_t slot;             // main offset of the global holding TConsoleVariableData<int32>*
+    uint64_t addr;             // guest address of that global (0: not installed)
+    uint64_t data;             // cached data pointer
+    const char *name;          // CVar name for logs
+} CvarSlot;
+static CvarSlot cv_bloom = {CVAR_BLOOM_DATA_SLOT, 0, 0, "r.BloomQuality"};
+static CvarSlot cv_shadow = {CVAR_SHADOW_DATA_SLOT, 0, 0, "r.ShadowQuality"};
+static CvarSlot cv_post_aa = {CVAR_POST_AA_DATA_SLOT, 0, 0, "r.PostProcessAAQuality"};
+static CvarSlot cv_screen_pct = {CVAR_SCREEN_PCT_DATA_SLOT, 0, 0, "r.ScreenPercentage"};
+static CvarSlot cv_feature_aa = {CVAR_FEATURE_AA_DATA_SLOT, 0, 0, "r.DefaultFeature.AntiAliasing"};
+static CvarSlot cv_dyn_res = {CVAR_DYN_RES_DATA_SLOT, 0, 0, "r.DynamicResolution.Quality"};
+static int cvars_ok;           // 1 when main carried the expected registration blocks and all slots are inside it
+static int cvars_state;        // 0 waiting for UE4 and the game's scalability values, 1 latched, -1 left alone
+static uint64_t cvars_install_ns;
+static int32_t cv_orig_post_aa = 4, cv_orig_shadow = 3, cv_orig_bloom = 3;
+static int cv_ctl_shadow, cv_ctl_bloom, cv_ctl_dyn_res;   // 1 while we hold the CVar at our value
+static int32_t cv_last_dyn_res;   // last non-zero r.DynamicResolution.Quality the game asked for (Switch: 1)
 static uint64_t app_fixed_dt_addr, app_dt_addr, app_bench_addr, app_step_addr;
 static int app_state;
 static double app_fixed_dt;
@@ -134,6 +186,20 @@ void frame_rate_install(void) {
     }
     app_fixed_dt_addr = p[0], app_dt_addr = p[1], app_bench_addr = p[2], app_step_addr = p[3];
     if (CVAR_DOF_DATA_SLOT + 8 <= m->size) dof_cvar_slot = m->base + CVAR_DOF_DATA_SLOT;
+    // Signature of this exact main build for the render CVars: the two registration blocks exist and every data slot
+    // is inside the image. Otherwise the render quality switches stay off (the frame limit and DOF are unaffected).
+    if (rt_dispatch_lookup(m->base + CVAR_REG_POST_FN) && rt_dispatch_lookup(m->base + CVAR_REG_DRS_FN) &&
+        (uint64_t)CVAR_BLOOM_DATA_SLOT + 8 <= m->size && (uint64_t)CVAR_SHADOW_DATA_SLOT + 8 <= m->size &&
+        (uint64_t)CVAR_POST_AA_DATA_SLOT + 8 <= m->size &&
+        (uint64_t)CVAR_SCREEN_PCT_DATA_SLOT + 8 <= m->size &&
+        (uint64_t)CVAR_FEATURE_AA_DATA_SLOT + 8 <= m->size && (uint64_t)CVAR_DYN_RES_DATA_SLOT + 8 <= m->size) {
+        CvarSlot *slots[] = {&cv_bloom, &cv_shadow, &cv_post_aa, &cv_screen_pct, &cv_feature_aa, &cv_dyn_res};
+        for (unsigned i = 0; i < sizeof slots / sizeof *slots; i++) slots[i]->addr = m->base + slots[i]->slot;
+        cvars_install_ns = plat_now_ns();
+        cvars_ok = 1;
+    } else {
+        rt_log("cvars: main is not the expected 1.0.1 render CVar layout; CRAFTED_AA, CRAFTED_SHADOWS, CRAFTED_BLOOM and CRAFTED_DYNAMIC_RES leave the engine CVars alone");
+    }
     if (!rt_dispatch_lookup(m->base + ENGINE_MODE_FN))
         rt_log("frame rate: the game's 30/60 mode setter main+%#llx was not found; fixed fields still apply",
                (unsigned long long)ENGINE_MODE_FN);
@@ -191,6 +257,156 @@ static void dof_present(void) {
         rt_log("dof: r.DepthOfFieldQuality set to %d (%s) at present %llu",
                want, want_off ? "off" : "on", (unsigned long long)rt_presents());
     }
+}
+
+// Reads the TConsoleVariableData<int32>* pointer from a CVar slot, with the same guest checks as the DOF toggle.
+static volatile int32_t *cvar_data(CvarSlot *c) {
+    if (!c->addr) return NULL;
+    uint64_t dp = __atomic_load_n((const volatile uint64_t *)(uintptr_t)c->addr, __ATOMIC_ACQUIRE);
+    if (!dp || (dp & 3) || dp >= RT_ADDRESS_LIMIT) return NULL;
+    if (dp != c->data) {
+        if (!mem_guest_readable(dp, 8)) return NULL;
+        c->data = dp;
+    }
+    return (volatile int32_t *)(uintptr_t)dp;
+}
+
+static int32_t cvar_read(const volatile int32_t *v, int i) { return __atomic_load_n(&v[i], __ATOMIC_ACQUIRE); }
+
+// GameThread value v[0], RenderThread value v[1], like the DOF toggle.
+static void cvar_store_both(volatile int32_t *v, int32_t val) {
+    __atomic_store_n(&v[0], val, __ATOMIC_RELEASE);
+    __atomic_store_n(&v[1], val, __ATOMIC_RELEASE);
+}
+
+// One of the three on/off render CVars. on: the game owns the CVar and its current value is tracked as the native
+// one (so a later off -> on restores it). off: the CVar is held at 0 and logged once per change.
+static void cvars_apply_onoff(CvarSlot *c, const char *setting, int32_t *orig, int *controlled, int want_off,
+                              uint64_t present) {
+    volatile int32_t *v = cvar_data(c);
+    if (!v) return;
+    int32_t gt = cvar_read(v, 0), rt = cvar_read(v, 1);
+    if (!want_off) {
+        if (*controlled) {
+            cvar_store_both(v, *orig);
+            *controlled = 0;
+            rt_log("cvars: %s restored to %d (%s=on) at present %llu", c->name, *orig, setting,
+                   (unsigned long long)present);
+        } else if (gt == rt) {
+            *orig = gt;
+        }
+        return;
+    }
+    if (!*controlled) {
+        *controlled = 1;
+        if (gt == rt) *orig = gt;
+        if (gt != 0 || rt != 0) {
+            cvar_store_both(v, 0);
+            rt_log("cvars: %s set to 0 (%s=off, was %d) at present %llu", c->name, setting, gt,
+                   (unsigned long long)present);
+        } else {
+            rt_log("cvars: %s held at 0 (%s=off) at present %llu", c->name, setting, (unsigned long long)present);
+        }
+    } else if (gt != 0 || rt != 0) {
+        cvar_store_both(v, 0);
+        rt_log("cvars: %s reset to 0 (%s=off, game wrote %d) at present %llu", c->name, setting, gt,
+               (unsigned long long)present);
+    }
+}
+
+// Native UE4 anti-aliasing. off and smaa want no native AA (SMAA is a renderer pass in runtime/vk_smaa); fxaa wants
+// the game's post-process FXAA: r.PostProcessAAQuality at its captured value and r.DefaultFeature.AntiAliasing 1.
+static void cvars_apply_aa(uint64_t present) {
+    volatile int32_t *vp = cvar_data(&cv_post_aa), *vf = cvar_data(&cv_feature_aa);
+    if (!vp || !vf) return;
+    int mode = cfg_aa();
+    int fxaa = mode == CFG_AA_FXAA;
+    int32_t want_p = fxaa ? cv_orig_post_aa : 0;
+    int32_t want_f = fxaa ? 1 : 0;
+    int32_t pg = cvar_read(vp, 0), pr = cvar_read(vp, 1), fg = cvar_read(vf, 0), fr = cvar_read(vf, 1);
+    if (pg == want_p && pr == want_p && fg == want_f && fr == want_f) return;
+    cvar_store_both(vp, want_p);
+    cvar_store_both(vf, want_f);
+    const char *setting = fxaa ? "fxaa" : mode == CFG_AA_OFF ? "off" : "smaa";
+    rt_log("cvars: native AA %s (CRAFTED_AA=%s): r.PostProcessAAQuality %d -> %d, r.DefaultFeature.AntiAliasing %d -> %d at present %llu",
+           fxaa ? "FXAA" : "off", setting, pg, want_p, fg, want_f, (unsigned long long)present);
+}
+
+// UE4 dynamic resolution. off (default): r.DynamicResolution.Quality is held at 0, so the engine keeps the game's
+// r.ScreenPercentage and stops picking r.DynamicResolution.LevelN per frame. on: the game's own values stand
+// (Switch behavior, Quality 1 in gameplay); switching on live restores the last non-zero value the game asked for.
+static void cvars_apply_dynres(uint64_t present) {
+    volatile int32_t *v = cvar_data(&cv_dyn_res);
+    if (!v) return;
+    int on = cfg_bool("CRAFTED_DYNAMIC_RES");
+    int32_t gt = cvar_read(v, 0), rt = cvar_read(v, 1);
+    if (gt == rt && gt > 0) cv_last_dyn_res = gt;
+    if (on) {
+        if (cv_ctl_dyn_res) {
+            int32_t back = cv_last_dyn_res > 0 ? cv_last_dyn_res : 0;
+            if (back > 0) cvar_store_both(v, back);
+            cv_ctl_dyn_res = 0;
+            rt_log("cvars: r.DynamicResolution.Quality restored to %d (CRAFTED_DYNAMIC_RES=on, Switch behavior) at present %llu",
+                   back, (unsigned long long)present);
+        }
+        return;
+    }
+    if (!cv_ctl_dyn_res) {
+        cv_ctl_dyn_res = 1;
+        if (gt != 0 || rt != 0) {
+            cvar_store_both(v, 0);
+            rt_log("cvars: r.DynamicResolution.Quality set to 0 (CRAFTED_DYNAMIC_RES=off, was %d) at present %llu", gt,
+                   (unsigned long long)present);
+        } else {
+            rt_log("cvars: r.DynamicResolution.Quality held at 0 (CRAFTED_DYNAMIC_RES=off) at present %llu",
+                   (unsigned long long)present);
+        }
+    } else if (gt != 0 || rt != 0) {
+        cvar_store_both(v, 0);
+        rt_log("cvars: r.DynamicResolution.Quality reset to 0 (CRAFTED_DYNAMIC_RES=off, game wrote %d) at present %llu",
+               gt, (unsigned long long)present);
+    }
+}
+
+// Latches the game's native render settings once UE4 and the game's scalability pass have initialized them, then
+// applies the CRAFTED_AA, CRAFTED_SHADOWS, CRAFTED_BLOOM and CRAFTED_DYNAMIC_RES switches.
+static void cvars_present(void) {
+    if (!cvars_ok || cvars_state < 0) return;
+    uint64_t present = rt_presents();
+    volatile int32_t *v_paa = cvar_data(&cv_post_aa), *v_faa = cvar_data(&cv_feature_aa);
+    volatile int32_t *v_sh = cvar_data(&cv_shadow), *v_bl = cvar_data(&cv_bloom);
+    volatile int32_t *v_dr = cvar_data(&cv_dyn_res);
+    if (!v_paa || !v_faa || !v_sh || !v_bl || !v_dr) return;
+    if (!cvars_state) {
+        int32_t paa = cvar_read(v_paa, 0), faa = cvar_read(v_faa, 0), sh = cvar_read(v_sh, 0);
+        int32_t bl = cvar_read(v_bl, 0), dr = cvar_read(v_dr, 0);
+        // The values below move from their registration defaults when the game applies scalability
+        // (observed together within a frame or two: 2 -> 1, 0 -> 1, 5 -> 3, 5 -> 3). Wait for that so the
+        // captured originals are the game's values, not the registration defaults; fall back to the current
+        // values after CVAR_SETTLE_NS.
+        int changed = faa != CVAR_FEATURE_AA_DEFAULT && dr != 0 && sh != CVAR_SHADOW_DEFAULT &&
+                      bl != CVAR_BLOOM_DEFAULT;
+        if (!changed && plat_now_ns() - cvars_install_ns < CVAR_SETTLE_NS) return;
+        cv_orig_post_aa = paa > 0 ? paa : CVAR_POST_AA_DEFAULT;
+        cv_orig_shadow = sh;
+        cv_orig_bloom = bl;
+        if (dr > 0) cv_last_dyn_res = dr;
+        cvars_state = 1;
+        float pct = 0.0f;
+        volatile int32_t *v_sp = cvar_data(&cv_screen_pct);
+        if (v_sp) {
+            int32_t raw = cvar_read(v_sp, 0);
+            memcpy(&pct, &raw, 4);
+        }
+        rt_log("cvars: game render settings at present %llu: r.PostProcessAAQuality=%d r.DefaultFeature.AntiAliasing=%d r.ShadowQuality=%d r.BloomQuality=%d r.DynamicResolution.Quality=%d r.ScreenPercentage=%.1f",
+               (unsigned long long)present, paa, faa, sh, bl, dr, pct);
+    }
+    cvars_apply_aa(present);
+    cvars_apply_onoff(&cv_shadow, "CRAFTED_SHADOWS", &cv_orig_shadow, &cv_ctl_shadow,
+                      !cfg_onoff_mode(cfg_value("CRAFTED_SHADOWS")), present);
+    cvars_apply_onoff(&cv_bloom, "CRAFTED_BLOOM", &cv_orig_bloom, &cv_ctl_bloom,
+                      !cfg_onoff_mode(cfg_value("CRAFTED_BLOOM")), present);
+    cvars_apply_dynres(present);
 }
 
 // Applies the engine fields for the mode selected by CRAFTED_FPS_LIMIT. Returns the GEngine pointer (0 if not ready).
@@ -348,9 +564,11 @@ void frame_rate_tick(void) {
     }
 }
 
-// Each present: re-assert the fixed fields the game's 30/60 setter does not own, and run the DOF toggle.
+// Each present: re-assert the fixed fields the game's 30/60 setter does not own, and run the DOF and render CVar
+// switches.
 void frame_rate_present(void) {
     dof_present();
+    cvars_present();
     uint64_t e = frame_rate_engine(NULL);
     if (!e || fr_mode != FR_FIXED) return;
     volatile uint8_t *flags = (volatile uint8_t *)(uintptr_t)(e + ENGINE_FLAGS);

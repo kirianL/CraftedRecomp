@@ -27,7 +27,8 @@ const char *cfg_value(const char *name);
 // Restart-only settings as read by cfg_load, even after a menu edit.
 const char *cfg_start_value(const char *name);
 const char *cfg_default(const char *name);
-// cfg_value parsed: "0" is false, anything else true; an int that does not parse gives 0.
+// cfg_value parsed: "0", "off", "false" or "no" (any case) is false, anything else true; a number that does not
+// parse gives 0.
 int cfg_bool(const char *name);
 int cfg_int(const char *name);
 // CRAFTED_DOF parsed with aliases (full/on/1 -> CFG_DOF_FULL, native/half -> CFG_DOF_NATIVE, off/0 -> CFG_DOF_OFF).
@@ -37,3 +38,45 @@ enum { CFG_DOF_OFF = 0, CFG_DOF_NATIVE = 1, CFG_DOF_FULL = 2 };
 #endif
 const char *cfg_dof_normalize(const char *v);
 int cfg_dof(void);
+
+// Case-insensitive ASCII comparison of two whole strings.
+static inline int cfg_ci_eq(const char *a, const char *b) {
+    for (; *a && *b; a++, b++) {
+        unsigned char ca = (unsigned char)*a, cb = (unsigned char)*b;
+        if (ca >= 'A' && ca <= 'Z') ca += 'a' - 'A';
+        if (cb >= 'A' && cb <= 'Z') cb += 'a' - 'A';
+        if (ca != cb) return 0;
+    }
+    return *a == 0 && *b == 0;
+}
+
+// CRAFTED_AA (frame_rate.c): FXAA (default), SMAA 1x, off. Aliases: smaa/on/1 -> "smaa", fxaa -> "fxaa", off/0 ->
+// "off"; an empty or unrecognized value falls back to "fxaa". The renderer mode is CFG_AA_SMAA / CFG_AA_FXAA /
+// CFG_AA_OFF.
+#ifndef CFG_AA_ENUM_DEFINED
+#define CFG_AA_ENUM_DEFINED
+enum { CFG_AA_OFF = 0, CFG_AA_SMAA = 1, CFG_AA_FXAA = 2 };
+#endif
+static inline const char *cfg_aa_canonical(const char *v) {
+    if (!v || !*v) return "fxaa";
+    if (cfg_ci_eq(v, "fxaa")) return "fxaa";
+    if (cfg_ci_eq(v, "off") || (v[0] == '0' && !v[1])) return "off";
+    if (cfg_ci_eq(v, "smaa") || cfg_ci_eq(v, "smaa 1x") || cfg_ci_eq(v, "on") || (v[0] == '1' && !v[1]))
+        return "smaa";
+    return "fxaa";
+}
+static inline int cfg_aa_mode(const char *v) {
+    const char *c = cfg_aa_canonical(v);
+    return cfg_ci_eq(c, "off") ? CFG_AA_OFF : cfg_ci_eq(c, "fxaa") ? CFG_AA_FXAA : CFG_AA_SMAA;
+}
+const char *cfg_aa_normalize(const char *v);
+int cfg_aa(void);
+
+// On/off graphics switches (CRAFTED_SHADOWS, CRAFTED_BLOOM): on/1/true -> "on",
+// off/0/false -> "off"; an unrecognized value falls back to "on".
+static inline const char *cfg_onoff_canonical(const char *v) {
+    if (!v || !*v) return "on";
+    if (cfg_ci_eq(v, "off") || cfg_ci_eq(v, "false") || (v[0] == '0' && !v[1])) return "off";
+    return "on";
+}
+static inline int cfg_onoff_mode(const char *v) { return !cfg_ci_eq(cfg_onoff_canonical(v), "off"); }

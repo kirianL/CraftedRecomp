@@ -69,6 +69,8 @@ static const char *window_mode(void) {
 static const char *current(const Row *r) {
     if (r->choices == window_mode_choices) return window_mode();
     if (r->choices == dof_choices) return cfg_dof_canonical(value_of(r->key));
+    if (r->choices == aa_choices) return cfg_aa_canonical(value_of(r->key));
+    if (r->choices == onoff_choices) return cfg_onoff_canonical(value_of(r->key));
     return value_of(r->key);
 }
 

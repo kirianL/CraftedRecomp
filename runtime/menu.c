@@ -100,7 +100,8 @@ static void bind_clear(void) {
 }
 
 // ---- scrolling: the rows a tab shows and where
-static int rows_vis(int tab) { return settings_tabs[tab].controls ? ROWS_MAX - 1 : ROWS_MAX; }   // Map controls: a header row
+#define ROWS_FIT 10                     // rows the page draws at once; a tab with more scrolls
+static int rows_vis(int tab) { return settings_tabs[tab].controls ? ROWS_FIT - 1 : ROWS_FIT; }   // Map controls: a header row
 static int rows_top(int tab) { return settings_tabs[tab].controls ? 1 : 0; }   // in rows, under the header
 
 // Selects row r of the current tab and scrolls it into view.
@@ -568,7 +569,7 @@ int menu_sdl_event(const SDL_Event *e) {
 #define HINT_W 24                       // the shoulder hints either side of the tabs
 #define ROWS_Y (TABS_Y + TAB_H + 6)
 #define ROW_H 14
-#define APPLY_Y (ROWS_Y + ROWS_MAX * ROW_H + 3)
+#define APPLY_Y (ROWS_Y + ROWS_FIT * ROW_H + 3)
 #define APPLY_W 150
 #define DESC_Y (APPLY_Y + ITEM_H + 5)
 #define DESC_LINES 4

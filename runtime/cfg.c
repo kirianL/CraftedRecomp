@@ -175,7 +175,7 @@ const char *cfg_file_get(const char *name) { return file_get(name); }
 // changes rarely (cfg_load once, cfg_save from the PC Settings page). Entries are (name, value, generation);
 // a change under file_lock bumps cfg_gen so older entries stop matching and are replaced on the next read.
 // Values in the cache are never freed (the same invariant as file_put).
-#define VAL_CACHE_MAX 64
+#define VAL_CACHE_MAX 128   // every setting key and the runtime test knobs fit without eviction
 static struct {
     const char *lit;              // fast hint: the name pointer the entry was stored with (callers pass literals)
     char name[64];
@@ -248,11 +248,13 @@ const char *cfg_default(const char *name) { return cfg_default_of(name); }
 
 int cfg_bool(const char *name) {
     const char *v = cfg_value(name);
-    return *v != 0 && strcmp(v, "0") != 0;
+    return *v != 0 && !cfg_ci_eq(v, "0") && !cfg_ci_eq(v, "off") && !cfg_ci_eq(v, "false") && !cfg_ci_eq(v, "no");
 }
 int cfg_int(const char *name) { return atoi(cfg_value(name)); }
 const char *cfg_dof_normalize(const char *v) { return cfg_dof_canonical(v); }
 int cfg_dof(void) { return cfg_dof_mode(cfg_value("CRAFTED_DOF")); }
+const char *cfg_aa_normalize(const char *v) { return cfg_aa_canonical(v); }
+int cfg_aa(void) { return cfg_aa_mode(cfg_value("CRAFTED_AA")); }
 
 int rt_knob(const char *name, const char *def) {
     char key[64];
