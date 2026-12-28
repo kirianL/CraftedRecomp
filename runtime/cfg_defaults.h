@@ -19,6 +19,7 @@ static const struct { const char *name, *def; } cfg_defaults[] = {
     {"CRAFTED_MUSIC_VOLUME", "100"}, {"CRAFTED_VOICE_VOLUME", "100"}, {"CRAFTED_EFFECTS_VOLUME", "100"},
     {"CRAFTED_GAME_VOLUME", "100"}, {"CRAFTED_MOVIE_VOLUME", "100"}, {"CRAFTED_OUTPUT_DEVICE", "0"},
     {"CRAFTED_MOUSE_CAMERA", "0"}, {"CRAFTED_CONTROLLER", "0"},
+    {"CRAFTED_GLYPHS", "auto"},         // button glyphs on screen: auto, xbox, dualsense, switch, steamdeck, generic
     {"CRAFTED_MOUSE_SENSITIVITY", "100"},
     {"CRAFTED_STICK_SENSITIVITY", "100"},
     {"CRAFTED_SCENE_SCALE", "100"}, {"CRAFTED_BRIGHTNESS", "100"}, {"CRAFTED_SATURATION", "100"},

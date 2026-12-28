@@ -255,6 +255,8 @@ const char *cfg_dof_normalize(const char *v) { return cfg_dof_canonical(v); }
 int cfg_dof(void) { return cfg_dof_mode(cfg_value("CRAFTED_DOF")); }
 const char *cfg_aa_normalize(const char *v) { return cfg_aa_canonical(v); }
 int cfg_aa(void) { return cfg_aa_mode(cfg_value("CRAFTED_AA")); }
+const char *cfg_glyphs_normalize(const char *v) { return cfg_glyphs_canonical(v); }
+int cfg_glyphs(void) { return cfg_glyphs_mode(cfg_value("CRAFTED_GLYPHS")); }
 
 int rt_knob(const char *name, const char *def) {
     char key[64];

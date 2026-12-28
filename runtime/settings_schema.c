@@ -57,6 +57,11 @@ const Choice dof_choices[] = {{"off", "Off"}, {"native", "Native"}, {"full", "Fu
 const Choice aa_choices[] = {{"smaa", "SMAA 1x"}, {"fxaa", "FXAA"}, {"off", "Off"}};
 // CRAFTED_SHADOWS, CRAFTED_BLOOM (frame_rate.c): graphics switches, read live
 const Choice onoff_choices[] = {{"on", "On"}, {"off", "Off"}};
+// CRAFTED_GLYPHS: the controller button icons drawn on screen, read live
+const Choice glyphs_choices[] = {
+    {"auto", "Auto"}, {"xbox", "Xbox"}, {"dualsense", "DualSense"}, {"switch", "Switch"},
+    {"steamdeck", "Steam Deck"}, {"generic", "Generic"},
+};
 const Choice window_mode_choices[] = {
     {"windowed", "Windowed"}, {"borderless", "Borderless"}, {"fullscreen", "Fullscreen"},
 };
@@ -235,6 +240,9 @@ static const Row control_rows[] = {
     {"CRAFTED_MOUSE_SENSITIVITY", "Mouse sensitivity", gain_choices, N(gain_choices),
      "How much mouse movement turns the camera while the right mouse button is held." ON_APPLY, 0,
      input_apply_camera},
+    {"CRAFTED_GLYPHS", "Button glyphs", glyphs_choices, N(glyphs_choices),
+     "Chooses the button icons shown on screen. Auto follows the connected controller; Switch keeps the original "
+     "icons." ON_APPLY, 0},
     RESTORE_DEFAULTS,
 };
 

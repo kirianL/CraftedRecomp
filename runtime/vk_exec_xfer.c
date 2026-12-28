@@ -520,6 +520,13 @@ static void copy_buffer_image(VkExec *ex, const p_copy_b2t *p, int to_image) {
     vk_mem_count(m.cls, to_image ? VK_MUSE_COPY_SRC : VK_MUSE_GPU_WRITE, size);
     vk_exec_pass_end(ex);
     vk_exec_barrier(ex);
+    // Runtime button-glyph replacement (vk.h, vk_texture.c): a buffer->texture copy into the UI font atlas may be
+    // replaced by a staged copy carrying clean-room glyph cells, recorded in the upload batch (which flushes before
+    // this submission), so the native copy is skipped here.
+    if (to_image && vk_texture_glyph_b2t(p->tex, s.level, s.x, s.y, s.w, s.h, s.nz, p->src, ex->copy_stride)) {
+        if (to_image) vk_texture_gpu_written_level(p->tex, s.level);
+        return;
+    }
     if (to_image) vkCmdCopyBufferToImage(ex->cb, m.buffer, s.img->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
     else vkCmdCopyImageToBuffer(ex->cb, s.img->image, VK_IMAGE_LAYOUT_GENERAL, m.buffer, 1, &c);
     ex->recorded++;

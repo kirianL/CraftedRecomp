@@ -22,12 +22,14 @@
 #include "cfg.h"
 #include "gfx.h"
 #include "host.h"
+#include "input.h"
 #include "nvn_api.h"
 #include "nvn_hmap.h"
 #include "nvn_tex.h"
 #include "tex.h"
 #include "vk.h"
 #include "vk_exec.h"
+#include "vk_glyphs.h"
 #include "platform/platform.h"
 
 typedef struct {
@@ -101,6 +103,23 @@ static int nreleased;
 static uint64_t rel_bytes_total;   // own memory of the released entries
 static Tex *rel_head, *rel_tail;   // released entries in release order (sweep_released drops from the head)
 static uint64_t n_uploads, n_reuploads;
+// Runtime button-glyph replacement (vk_glyphs.c, vk_glyphs.h). The game rasterizes its Switch button icons into the
+// 1024x1024 R8 UI font atlas, which arrives through buffer->texture copies (nvnCommandBufferCopyBufferToTexture from a
+// CPU-readable guest staging buffer) and is sampled by the UI. Each tracked atlas keeps the last native 1024x1024
+// snapshot here, keyed by TexKey (never by Tex pointer, so a released, destroyed or recreated entry is safe); the
+// snapshot feeds clean-room icon substitution and exact native restoration on live style switches.
+#define GLYPH_ATLAS_W 1024u
+#define GLYPH_ATLAS_H 1024u
+#define GLYPH_ATLAS_BYTES ((size_t)GLYPH_ATLAS_W * GLYPH_ATLAS_H)
+#define GLYPH_TRACK_MAX 8
+typedef struct { TexKey key; uint8_t *native; VkImage applied; uint8_t used; } GlyphTrack;   // native: malloc'd linear R8 snapshot; applied: image holding the substituted cells
+static GlyphTrack glyph_tracks[GLYPH_TRACK_MAX];
+static int nglyph_tracks;
+static int glyph_style_applied;   // INPUT_GLYPH_* last applied to the tracked atlases' images
+static int glyph_desc_match(int fmt, uint32_t w, uint32_t h, uint32_t levels, int target, uint32_t layers) {
+    return fmt == NVN_FORMAT_R8 && w == GLYPH_ATLAS_W && h == GLYPH_ATLAS_H && levels <= 1 && target == NVN_TEXTURE_TARGET_2D &&
+           layers == 1;
+}
 // Re-uploads since the last perf line (tex_lock): all, and those of textures a WriteTexels wrote since their last upload.
 static uint64_t ru_n, ru_bytes, ru_ns, ru_wt_n, ru_wt_bytes, ru_wt_ns;
 // CRAFTED_TEX_ALIAS (default on; =0: a new image over live storage starts empty): a new descriptor over the storage of a
@@ -1453,6 +1472,170 @@ static void upload(Tex *e, uint32_t mip_mask) {
     perf_end(PERF_TEX, p0);
 }
 
+// ---- runtime button-glyph replacement: tracked atlases and the B2T hook (vk_exec_xfer.c copy_buffer_image)
+static int glyph_track_find(const TexKey *k) {
+    for (int i = 0; i < nglyph_tracks; i++)
+        if (!memcmp(&glyph_tracks[i].key, k, sizeof *k)) return i;
+    return -1;
+}
+
+// Adds or refreshes a tracked atlas and takes ownership of native (malloc'd 1024x1024 linear R8 native snapshot).
+static void glyph_track_set(const TexKey *k, uint8_t *native) {
+    int i = glyph_track_find(k);
+    if (i < 0) {
+        if (nglyph_tracks == GLYPH_TRACK_MAX) {   // keep the newest: evict the oldest snapshot
+            free(glyph_tracks[0].native);
+            memmove(&glyph_tracks[0], &glyph_tracks[1], sizeof glyph_tracks[0] * (GLYPH_TRACK_MAX - 1));
+            nglyph_tracks--;
+        }
+        i = nglyph_tracks++;
+        memset(&glyph_tracks[i], 0, sizeof glyph_tracks[i]);
+        glyph_tracks[i].key = *k;
+    }
+    free(glyph_tracks[i].native);
+    glyph_tracks[i].native = native;
+    glyph_tracks[i].applied = VK_NULL_HANDLE;
+    glyph_tracks[i].used = native != NULL;
+}
+
+// Marks which image currently carries this tracked atlas's substituted cells (VK_NULL_HANDLE: native content).
+static void glyph_track_mark(const TexKey *k, VkImage img) {
+    int i = glyph_track_find(k);
+    if (i >= 0) glyph_tracks[i].applied = img;
+}
+
+// Builds the atlas image content for style st from a native snapshot: native bytes for SWITCH (exact native restore),
+// clean-room cells for the other styles. Returns 1 when any pixel differs from the native snapshot.
+static int glyph_build_linear(const uint8_t *native, uint8_t *out, int style) {
+    memcpy(out, native, GLYPH_ATLAS_BYTES);
+    if (style == INPUT_GLYPH_SWITCH) return 0;
+    int chg = 0;
+    vk_glyphs_apply_linear(out, GLYPH_ATLAS_W, GLYPH_ATLAS_H, GLYPH_ATLAS_W, &chg);
+    return chg;
+}
+
+// Writes a 1024x1024 R8 linear atlas over img through the open upload batch: the same VkImage is overwritten in
+// place, no image/view is recreated and no GPU memory is allocated beyond the batch's transient staging buffer. The
+// upload batch is submitted before the submission that samples the image (vk_sync.c). tex_lock held.
+static int glyph_stage_copy(const VkTexImage *img, const uint8_t *lin) {
+    if (!img || !img->image || img->gone) return 0;
+    VkBuffer sb;
+    VkCommandBuffer cb = vk_upload_begin();
+    uint8_t *stg = vk_staging((VkDeviceSize)GLYPH_ATLAS_BYTES, &sb, NULL);
+    if (!stg) {
+        vk_upload_end();
+        return 0;
+    }
+    memcpy(stg, lin, GLYPH_ATLAS_BYTES);
+    barrier(cb, ALL_RW, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    VkBufferImageCopy rg = {.bufferOffset = 0, .bufferRowLength = GLYPH_ATLAS_W, .bufferImageHeight = GLYPH_ATLAS_H,
+                            .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                            .imageOffset = {0, 0, 0}, .imageExtent = {GLYPH_ATLAS_W, GLYPH_ATLAS_H, 1}};
+    vkCmdCopyBufferToImage(cb, sb, (VkImage)img->image, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
+    vk_upload_end();
+    return 1;
+}
+
+// Live style switches (called per submit under tex_lock): when the effective style differs from the one the tracked
+// atlases carry, rewrite each tracked atlas image from its native snapshot (native bytes for SWITCH, clean-room icons
+// otherwise). No-op while the style is unchanged; zero cost while no atlas has been tracked (pure native SWITCH play).
+static void glyphs_tick_locked(void) {
+    if (!nglyph_tracks) return;
+    int st = vk_glyphs_style();
+    if (st == glyph_style_applied) return;
+    glyph_style_applied = st;
+    int refreshed = 0;
+    uint8_t *lin = malloc(GLYPH_ATLAS_BYTES);
+    for (int i = 0; lin && i < nglyph_tracks; i++) {
+        GlyphTrack *g = &glyph_tracks[i];
+        if (!g->native) continue;
+        Tex *e = nvn_hm_get(&by_key, &g->key);
+        if (!e || e->pub.scale != 1) continue;
+        glyph_build_linear(g->native, lin, st);
+        if (glyph_stage_copy(&e->pub, lin)) {
+            g->applied = st == INPUT_GLYPH_SWITCH ? VK_NULL_HANDLE : e->pub.image;
+            refreshed++;
+        }
+    }
+    free(lin);
+    vk_glyphs_log_refresh(st, refreshed);
+}
+
+// Buffer->texture copy into the UI font atlas (vk_exec_xfer.c copy_buffer_image, declared in vk.h). The engine updates
+// the atlas with nvnCommandBufferCopyBufferToTexture from a CPU-readable guest staging buffer: whole 1024x1024 R8 rows.
+// Every such copy refreshes the tracked native snapshot (1 MiB CPU copy, no GPU work). Returns 1 when the copy was
+// replaced by a staged copy carrying clean-room glyph cells (the caller skips its native copy); returns 0 when the
+// native copy must run unchanged (style SWITCH, or no recognized icon cell in this update). With SWITCH nothing of the
+// native pixels or the copy path changes, so a later live switch to another style can rewrite the tracked image at once.
+int vk_texture_glyph_b2t(const tex_t *dst, uint32_t level, int32_t x, int32_t y, uint32_t w, uint32_t h, uint32_t nz,
+                         uint64_t src_addr, int64_t copy_stride) {
+    if (!dst || !src_addr || level != 0 || x != 0 || y != 0 || nz != 1 || w != GLYPH_ATLAS_W || h != GLYPH_ATLAS_H) return 0;
+    const nvn_texdesc *d = &dst->d;
+    if (!glyph_desc_match(d->format, d->width, d->height, d->levels, d->target, 1)) return 0;
+    uint64_t stride = copy_stride > 0 ? (uint64_t)copy_stride : GLYPH_ATLAS_W;
+    if (stride < GLYPH_ATLAS_W) return 0;
+    const uint8_t *src = (const uint8_t *)(uintptr_t)src_addr;
+    uint8_t *nat = malloc(GLYPH_ATLAS_BYTES);
+    if (!nat) return 0;
+    if (stride == GLYPH_ATLAS_W) memcpy(nat, src, GLYPH_ATLAS_BYTES);
+    else for (uint32_t r = 0; r < GLYPH_ATLAS_H; r++) memcpy(nat + (size_t)r * GLYPH_ATLAS_W, src + (size_t)r * stride, GLYPH_ATLAS_W);
+    int st = vk_glyphs_style();
+    if (st == INPUT_GLYPH_SWITCH) {
+        // Native style: keep the snapshot for a live switch later; the engine's own copy runs unchanged (no GPU work).
+        lock();
+        TexKey k;
+        make_key(dst, &k);
+        glyph_track_set(&k, nat);
+        glyph_style_applied = INPUT_GLYPH_SWITCH;
+        unlock();
+        return 0;
+    }
+    uint8_t *lin = malloc(GLYPH_ATLAS_BYTES);
+    if (!lin) {
+        free(nat);
+        return 0;
+    }
+    if (!glyph_build_linear(nat, lin, st)) {   // no recognized icon cell in this atlas update (e.g. text only)
+        lock();
+        TexKey k;
+        make_key(dst, &k);
+        glyph_track_set(&k, nat);   // keep the snapshot current (takes ownership of nat)
+        glyph_style_applied = st;   // native pixels are already this style's result for a text-only atlas
+        unlock();
+        free(lin);
+        return 0;
+    }
+    lock();
+    TexKey k;
+    make_key(dst, &k);
+    Tex *e = nvn_hm_get(&by_key, &k);
+    int ti = glyph_track_find(&k);
+    int ok = 0;
+    if (e && e->pub.scale == 1) {
+        if (ti >= 0 && glyph_tracks[ti].native && glyph_style_applied == st &&
+            glyph_tracks[ti].applied == e->pub.image &&
+            !memcmp(glyph_tracks[ti].native, nat, GLYPH_ATLAS_BYTES)) {
+            // Same live image, native atlas and style already carry the substituted cells: nothing to upload, skip
+            // the native copy as well. A recreated image handle fails this check and is written again.
+            ok = 1;
+            free(nat);
+        } else if (glyph_stage_copy(&e->pub, lin)) {
+            e->uploaded = 1, e->wt_n = 0;   // the image is authoritative (its pool storage never holds the atlas texels)
+            glyph_track_set(&k, nat);
+            glyph_track_mark(&k, e->pub.image);
+            glyph_style_applied = st;
+            ok = 1;
+        } else {
+            free(nat);
+        }
+    } else {
+        free(nat);
+    }
+    unlock();
+    free(lin);
+    return ok;
+}
+
 // Whether e's storage fills no 4 KiB page of its own, so the write tracking can only see writes to pages it shares.
 static int fills_no_page(const Tex *e) {
     return ((e->pub.addr + e->t.L.size) & ~0xfffull) <= ((e->pub.addr + 0xfff) & ~0xfffull);
@@ -2129,6 +2312,7 @@ void vk_texture_new_submit(void) {
     sweep_pressure();
     if (__atomic_load_n(&rt_oom_req, __ATOMIC_RELAXED) && __atomic_exchange_n(&rt_oom_req, 0, __ATOMIC_ACQUIRE))
         oom_release();
+    glyphs_tick_locked();
     static uint64_t log_at;
     uint64_t f = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) / 60;
     if ((rt_trace & RT_TRACE_PERF) && f != log_at && tex_alias > 0) {
@@ -2465,6 +2649,30 @@ void vk_write_texels(const tex_t *t, const view_t *v, const NVNcopyRegion *r, co
         if (fresh) storage_rewritten(e, 0, &e->gpu_gen);
     } else if (e) {
         image_texels(e, &g, r, (uint8_t *)src, 1);
+    }
+    // Full-level WriteTexels into the mirrored font atlas: substitute the recognized cells in the written texels and
+    // refresh the tracked snapshot; the staged copy is recorded after image_texels' copy, so it is the final content.
+    // (The runtime updates this atlas with buffer->texture copies instead; partial regions are left native.)
+    if (e && e->pub.mirrored && e->pub.scale == 1 && g.level == 0 && r->xoffset == 0 && r->yoffset == 0 &&
+        g.bw == 1 && g.bh == 1 && g.bpb == 1 && g.wb == GLYPH_ATLAS_W && g.hb == GLYPH_ATLAS_H &&
+        glyph_desc_match(t->d.format, t->d.width, t->d.height, t->d.levels, t->d.target, e->pub.layers)) {
+        int st = vk_glyphs_style();
+        if (st != INPUT_GLYPH_SWITCH) {
+            uint8_t *nat = malloc(GLYPH_ATLAS_BYTES), *lin = malloc(GLYPH_ATLAS_BYTES);
+            if (nat && lin) {
+                size_t rs = row ? (size_t)row : GLYPH_ATLAS_W;
+                for (uint32_t rr = 0; rr < GLYPH_ATLAS_H; rr++)
+                    memcpy(nat + (size_t)rr * GLYPH_ATLAS_W, src + (size_t)rr * rs, GLYPH_ATLAS_W);
+                if (glyph_build_linear(nat, lin, st) && glyph_stage_copy(&e->pub, lin)) {
+                    e->uploaded = 1, e->wt_n = 0;
+                    glyph_track_set(&e->key, nat);
+                    glyph_track_mark(&e->key, e->pub.image);
+                    nat = NULL;
+                    glyph_style_applied = st;
+                }
+            }
+            free(nat), free(lin);
+        }
     }
     unlock();
 }
@@ -3033,6 +3241,8 @@ void vk_texture_shutdown(void) {
     free(tslots), free(sslots);
     tslots = NULL, sslots = NULL, ntslots = nsslots = 0, nreleased = 0, rel_bytes_total = 0;
     rel_head = rel_tail = NULL;
+    for (int gi = 0; gi < nglyph_tracks; gi++) free(glyph_tracks[gi].native);
+    memset(glyph_tracks, 0, sizeof glyph_tracks), nglyph_tracks = 0, glyph_style_applied = 0;
     if (sinfo) memset(sinfo, 0, sizeof *sinfo << 20), memset(sepoch, 0, sizeof *sepoch << 20);   // no slot is registered: tokens 0
     unlock();
 }

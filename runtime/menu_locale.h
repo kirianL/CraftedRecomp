@@ -37,6 +37,7 @@ static inline const char *menu_label(const char *name) {
         {"Invert right stick X", "Invertir eje X derecho"}, {"Invert right stick Y", "Invertir eje Y derecho"},
         {"Controller", "Mando activo"}, {"Right stick speed", "Velocidad palanca der."},
         {"Mouse camera", "Cámara con ratón"}, {"Mouse sensitivity", "Sensibilidad del ratón"},
+        {"Button glyphs", "Iconos de botones"},
         {"Restore defaults", "Restablecer valores"}, {"Reset all bindings", "Restablecer botones"},
         {"Keyboard", "Teclado"}, {"Gamepad", "Mando"}, {"Apply", "Aplicar"}, {"Back", "Volver"},
         {"Confirm", "Confirmar"}, {"Tab", "Pestaña"}, {"Discard", "Descartar"}, {"Keep editing", "Seguir editando"}, {"Apply again", "Aplicar de nuevo"},
@@ -50,7 +51,9 @@ static inline const char *menu_label(const char *name) {
          "No se pudo guardar settings.ini. Revisa la carpeta del perfil y sus permisos y vuelve a aplicar. "
          "Tus cambios siguen pendientes."},
         {"Open", "Abrir"}, {"On", "Sí"}, {"Off", "No"}, {"Full", "Completa"}, {"Native", "Nativa"},
-        {"Muted", "Silencio"}, {"Auto", "Auto"},
+        {"Muted", "Silencio"}, {"Auto", "Automático"},
+        {"Xbox", "Xbox"}, {"DualSense", "DualSense"}, {"Switch", "Switch"}, {"Steam Deck", "Steam Deck"},
+        {"Generic", "Genérico"},
         {"Windowed", "Ventana"}, {"Borderless", "Sin bordes"}, {"Fullscreen", "Pantalla completa"},
         {"Fit", "Ajustar"}, {"Stretch", "Estirar"}, {"Fast", "Rápida"}, {"Unlimited", "Sin límite"},
         {"Handheld", "Portátil"}, {"Docked", "Base"}, {"Low", "Baja"}, {"Normal", "Normal"}, {"Strong", "Fuerte"},
@@ -198,6 +201,8 @@ static inline const char *menu_help(const char *key, const char *fallback) {
         {"STICK_SENSITIVITY", "Ajusta la respuesta de la palanca derecha."},
         {"MOUSE_CAMERA", "Mantén el botón derecho del ratón para girar la cámara."},
         {"MOUSE_SENSITIVITY", "Ajusta la respuesta del ratón."},
+        {"GLYPHS", "Elige los iconos de los botones que se ven en pantalla. Automático sigue al mando conectado; "
+                   "Switch mantiene los iconos originales. Se aplica con Aplicar."},
     };
     for (unsigned i = 0; i < sizeof help / sizeof *help; i++)
         if (!strcmp(help[i].key, key + 8)) return help[i].help;

@@ -136,6 +136,82 @@ static const char *const pad_text[BIND_PAD_CODES] = {
 static volatile int32_t face_label[4];
 // The open gamepad's SDL_GamepadType, SDL_GAMEPAD_TYPE_UNKNOWN (0) without one: written and read as face_label is.
 static volatile int32_t pad_type;
+// The open gamepad's SDL_GetGamepadVendor and SDL_GetGamepadProduct, and its INPUT_PAD_KIND_* (NONE without one):
+// written with pad_type on the window thread, read from any thread as face_label is.
+static volatile int32_t pad_vendor, pad_product, pad_kind;
+
+// ---- gamepad kind and glyph style (input.h)
+// The SDL gamepad type and USB IDs of an open pad to its physical kind. Valve's vendor ID is 0x28de; its controller
+// product IDs (Steam Controller 0x1102 and 0x1142, Steam Deck 0x1205) also count when the vendor is not reported.
+static int pad_kind_map(int sdl_type, int vendor, int product) {
+    if (sdl_type == SDL_GAMEPAD_TYPE_STEAM || vendor == 0x28de ||
+        (vendor == 0 && (product == 0x1102 || product == 0x1142 || product == 0x1205)))
+        return INPUT_PAD_KIND_STEAMDECK;
+    switch (sdl_type) {
+    case SDL_GAMEPAD_TYPE_XBOX360:
+    case SDL_GAMEPAD_TYPE_XBOXONE: return INPUT_PAD_KIND_XBOX;
+    case SDL_GAMEPAD_TYPE_PS3:
+    case SDL_GAMEPAD_TYPE_PS4:
+    case SDL_GAMEPAD_TYPE_PS5: return INPUT_PAD_KIND_DUALSENSE;
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR: return INPUT_PAD_KIND_SWITCH;
+    default: return INPUT_PAD_KIND_GENERIC;   // UNKNOWN, STANDARD, GAMECUBE and anything unclassified
+    }
+}
+
+int input_pad_kind(void) { return __atomic_load_n(&pad_kind, __ATOMIC_RELAXED); }
+
+// Each value of CRAFTED_GLYPHS (any case, spaces around it ignored) and the style it selects.
+static const struct { const char *name; int style; } glyph_aliases[] = {
+    {"auto", INPUT_GLYPH_AUTO},
+    {"xbox", INPUT_GLYPH_XBOX}, {"xboxone", INPUT_GLYPH_XBOX}, {"xinput", INPUT_GLYPH_XBOX},
+    {"dualsense", INPUT_GLYPH_DUALSENSE}, {"ps", INPUT_GLYPH_DUALSENSE}, {"ps4", INPUT_GLYPH_DUALSENSE},
+    {"ps5", INPUT_GLYPH_DUALSENSE}, {"playstation", INPUT_GLYPH_DUALSENSE}, {"dualshock", INPUT_GLYPH_DUALSENSE},
+    {"switch", INPUT_GLYPH_SWITCH}, {"nintendo", INPUT_GLYPH_SWITCH}, {"pro", INPUT_GLYPH_SWITCH},
+    {"steamdeck", INPUT_GLYPH_STEAMDECK}, {"deck", INPUT_GLYPH_STEAMDECK}, {"valve", INPUT_GLYPH_STEAMDECK},
+    {"generic", INPUT_GLYPH_GENERIC}, {"none", INPUT_GLYPH_GENERIC},
+};
+
+// CRAFTED_GLYPHS to INPUT_GLYPH_*: empty, NULL or unknown is AUTO.
+static int glyph_style_parse(const char *v) {
+    if (!v) return INPUT_GLYPH_AUTO;
+    while (*v && isspace((unsigned char)*v)) v++;
+    size_t n = strlen(v);
+    while (n && isspace((unsigned char)v[n - 1])) n--;
+    for (size_t i = 0; i < sizeof glyph_aliases / sizeof *glyph_aliases; i++) {
+        const char *name = glyph_aliases[i].name;
+        if (n == strlen(name) && !strncasecmp(v, name, n)) return glyph_aliases[i].style;
+    }
+    return INPUT_GLYPH_AUTO;
+}
+
+int input_glyph_style(void) {
+    int style = glyph_style_parse(cfg_value("CRAFTED_GLYPHS"));
+    if (style != INPUT_GLYPH_AUTO) return style;   // a manual value wins with or without a gamepad
+    int kind = input_pad_kind();
+    if (kind == INPUT_PAD_KIND_NONE) return INPUT_GLYPH_SWITCH;   // no gamepad: the game's own Switch glyphs
+    switch (kind) {
+    case INPUT_PAD_KIND_XBOX: return INPUT_GLYPH_XBOX;
+    case INPUT_PAD_KIND_DUALSENSE: return INPUT_GLYPH_DUALSENSE;
+    case INPUT_PAD_KIND_SWITCH: return INPUT_GLYPH_SWITCH;
+    case INPUT_PAD_KIND_STEAMDECK: return INPUT_GLYPH_STEAMDECK;
+    case INPUT_PAD_KIND_GENERIC:
+    default: return INPUT_GLYPH_GENERIC;
+    }
+}
+
+static const char *const pad_kind_names[] = {"none", "xbox", "dualsense", "switch", "steamdeck", "generic"};
+static const char *const glyph_style_names[] = {"auto", "xbox", "dualsense", "switch", "steamdeck", "generic"};
+
+const char *input_pad_kind_name(int kind) {
+    return kind >= INPUT_PAD_KIND_NONE && kind <= INPUT_PAD_KIND_GENERIC ? pad_kind_names[kind] : "none";
+}
+
+const char *input_glyph_style_name(int style) {
+    return style >= INPUT_GLYPH_AUTO && style <= INPUT_GLYPH_GENERIC ? glyph_style_names[style] : "auto";
+}
 
 // Keys whose SDL names hold a ',' (the list separator) or a '#' (settings.ini's comment) have names of our own there.
 static const struct { SDL_Scancode sc; const char *name; } key_names[] = {
@@ -400,6 +476,14 @@ void input_apply_camera(void) {
     plat_mutex_unlock(&motion_lock);
 }
 
+// The window thread: one line when a gamepad opens or closes, with its SDL type, USB IDs and glyph styles.
+static void pad_log(const char *what, const char *name, int type, int vendor, int product, int kind, int style) {
+    const char *type_name = SDL_GetGamepadStringForType((SDL_GamepadType)type);
+    rt_log("input: gamepad \"%s\" %s, type %s (%d) vid %04x pid %04x, pad %s, glyphs %s", name ? name : "?",
+           what, type_name ? type_name : "unknown", type, vendor & 0xffff, product & 0xffff,
+           input_pad_kind_name(kind), input_glyph_style_name(style));
+}
+
 static void pad_open(SDL_JoystickID id) {
     if (pad) return;
     SDL_Gamepad *g = SDL_OpenGamepad(id);
@@ -415,14 +499,22 @@ static void pad_open(SDL_JoystickID id) {
     for (int i = 0; i < 4; i++)
         __atomic_store_n(&face_label[i], (int32_t)SDL_GetGamepadButtonLabel(pad, (SDL_GamepadButton)i),
                          __ATOMIC_RELAXED);
-    __atomic_store_n(&pad_type, (int32_t)SDL_GetGamepadType(pad), __ATOMIC_RELAXED);
-    rt_log("input: gamepad \"%s\" is the Pro Controller", SDL_GetGamepadName(pad));
+    int type = (int)SDL_GetGamepadType(pad);
+    int vendor = (int)SDL_GetGamepadVendor(pad), product = (int)SDL_GetGamepadProduct(pad);
+    int kind = pad_kind_map(type, vendor, product);
+    __atomic_store_n(&pad_type, type, __ATOMIC_RELAXED);
+    __atomic_store_n(&pad_vendor, vendor, __ATOMIC_RELAXED);
+    __atomic_store_n(&pad_product, product, __ATOMIC_RELAXED);
+    __atomic_store_n(&pad_kind, kind, __ATOMIC_RELAXED);
+    pad_log("opened", SDL_GetGamepadName(pad), type, vendor, product, kind, input_glyph_style());
     if (gfx_window_focused() || (cfg_bool("CRAFTED_BACKGROUND_INPUT") && cfg_bool("CRAFTED_ASSUME_FOCUS"))) pad_resync();
 }
 
 static void pad_close(SDL_JoystickID id) {
     if (!pad || id != pad_id) return;
-    rt_log("input: gamepad \"%s\" disconnected", SDL_GetGamepadName(pad));
+    int type = (int)SDL_GetGamepadType(pad);
+    int vendor = (int)SDL_GetGamepadVendor(pad), product = (int)SDL_GetGamepadProduct(pad);
+    pad_log("disconnected", SDL_GetGamepadName(pad), type, vendor, product, input_pad_kind(), input_glyph_style());
     plat_mutex_lock(&rumble_io_lock);
     plat_mutex_lock(&rumble_lock);
     SDL_CloseGamepad(pad);
@@ -433,6 +525,9 @@ static void pad_close(SDL_JoystickID id) {
     pad_id = 0;
     for (int i = 0; i < 4; i++) __atomic_store_n(&face_label[i], 0, __ATOMIC_RELAXED);
     __atomic_store_n(&pad_type, SDL_GAMEPAD_TYPE_UNKNOWN, __ATOMIC_RELAXED);
+    __atomic_store_n(&pad_vendor, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&pad_product, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&pad_kind, INPUT_PAD_KIND_NONE, __ATOMIC_RELAXED);
     pad_clear();
     camera_release();
 }

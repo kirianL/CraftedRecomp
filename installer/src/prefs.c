@@ -71,6 +71,7 @@ static const char *current(const Row *r) {
     if (r->choices == dof_choices) return cfg_dof_canonical(value_of(r->key));
     if (r->choices == aa_choices) return cfg_aa_canonical(value_of(r->key));
     if (r->choices == onoff_choices) return cfg_onoff_canonical(value_of(r->key));
+    if (r->choices == glyphs_choices) return cfg_glyphs_canonical(value_of(r->key));
     return value_of(r->key);
 }
 

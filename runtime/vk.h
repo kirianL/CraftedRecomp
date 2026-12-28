@@ -132,6 +132,13 @@ void vk_sampler_register(int id, const samp_par *s);                // sampler d
 void vk_texture_release(const tex_t *t);   // TextureFinalize: the image stays for slots that still name its storage
 void vk_read_texels(const tex_t *t, const view_t *v, const NVNcopyRegion *r, uint8_t *dst, uint64_t row, uint64_t img);
 void vk_write_texels(const tex_t *t, const view_t *v, const NVNcopyRegion *r, const uint8_t *src, uint64_t row, uint64_t img);
+// vk_texture.c: runtime button-glyph replacement for a buffer->texture copy into the UI font atlas (called by
+// vk_exec_xfer.c copy_buffer_image with the resolved destination region and the CPU-readable guest source rows).
+// When the copy targets the 1024x1024 R8 font atlas and the effective glyph style is not SWITCH, recognized native
+// glyph cells are replaced by the clean-room icons of that style through a staged copy in the upload batch and 1 is
+// returned (the caller skips its native copy). 0: the native copy runs unchanged (style SWITCH, or not the atlas).
+int vk_texture_glyph_b2t(const tex_t *dst, uint32_t level, int32_t x, int32_t y, uint32_t w, uint32_t h, uint32_t nz,
+                         uint64_t src_addr, int64_t copy_stride);
 void vk_guest_written(uint64_t addr, uint64_t size);   // a host write write-watch may miss: textures there re-upload
 
 // GPU address -> backing (section 3.1). avail: bytes from offset that stay contiguous in buffer. alloc/alloc_offset:
