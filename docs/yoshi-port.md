@@ -1271,3 +1271,101 @@ Per-frame f1800/f2400 marks were not collected in this pass (the range summary r
   save-state comparison is needed later.
 - `README.md` still describes >60 pacing as variable DeltaTime in the PC Enhancements row; updated there to mention
   fixed-step + experimental, wording otherwise unchanged.
+
+## Phase 2 results: ultrawide and aspect ratios
+
+Phase 2 adds `CRAFTED_GAME_ASPECT` (`auto` default, `16:9`, `16:10`, `21:9`, `32:9`) and
+`CRAFTED_CAMERA_WIDTH` (75% to 150%, default 100%). Both rows are in the F1 PC Settings Display tab and in the
+launcher, persist in `settings.ini`, and have Spanish labels and help. The game aspect is read at start and marked as
+a restart option; Camera width is read live when the projection is built. On a 16:9 window with default settings
+the game resolution, view rect and projection are the same as before (verified with the 245c709 baseline).
+
+### Symbols, offsets and how they were found
+
+All offsets are from the local 1.0.1 extraction (`main` NSO0, base `0x7000000000`) and its lifted C. The method
+was: index every lifted `main` function, scan the mapped image for the console resolution pair `(1920, 1080)`,
+follow data and code cross-references from those candidates, and confirm each candidate by reading the lifted
+code and by runtime probes. No offsets, names or code were taken from another recompilation project.
+
+| Item | Offset / layout | Use |
+|---|---|---|
+| `GSystemResolution` | `main+0x6917198` (`ResX +0`, `ResY +4`, `WindowMode +8`, `bForceRefresh +12`, cached mode byte `+0x6917250`) | Confirms the engine resolution after the update |
+| Resolution update | `main+0x24b4bf4` (parser call `main+0x24b3ca8`, compares with `GSystemResolution`, resizes the viewport through GEngine) | Entry of the per-resolution-string update |
+| Patched width load | `main+0x24b4c98` (`0xb9400fe1`, `ldr w1, [sp, #12]`) | Calls `rt_game_width(parsed_w, parsed_h)` from `runtime/gfx_res.c` |
+| `FMinimalViewInfo::CalculateProjectionMatrixGivenView` | `main+0x1e419a0`; ViewInfo in x0: `FOV +0x18`, `AspectRatio +0x28`, byte `+0x2c` bit 0 `bConstrainAspectRatio`, `ProjectionMode +0x2d`; `FSceneViewProjectionData` in x3: `ViewRect +0x90`, `ConstrainedViewRectangle +0xa0`, `ProjectionMatrix +0x50` (`M[0][0] +0x50`, `M[1][1] +0x64`) | Camera projection and view constraint |
+| Constrained branch | `main+0x1e419c4` (`0x370006e8`, `tbnz w8, #0, +0x1e41aa0`) calling `main+0x24b2734` (`FViewport::CalculateViewExtents`) | Skipped so the view fills the canvas instead of a 16:9 pillarbox/letterbox |
+| Perspective multipliers | `main+0x1e41a0c` computes `s9 = SizeX / SizeY`; `main+0x1e41af0` (`0x1e2e100b`, `fmov s11, #1.0`) sets the x multiplier | Patched to x = `rt_camera_proj_x(aspect)` and y = `16/9` for Hor+ |
+
+The constrain bit is set by the game's cameras with a 16:9 aspect ratio. Bypassing it makes the engine lay out the
+3D view and its upscale draw over the whole widened canvas. `rt_game_width` widens the parsed 16:9 resolution at
+the same height, rounded to a multiple of 8: 16:10 becomes 1728x1080 (1152x720 at 720p), 21:9 becomes 2560x1080
+(1704x720), 32:9 becomes 3840x1080 (2560x720). `Auto` follows the window aspect clamped to [16:10, 32:9]; named
+choices pin the shape and persist across window resizes because `CRAFTED_GAME_ASPECT` is in the startup snapshot
+(`runtime/cfg.c`).
+
+Hor+ is done in the projection: the y multiplier is fixed at 16/9, so the vertical field of view equals the 16:9
+view's, while the x multiplier is `(16/9) / aspect * 100 / CRAFTED_CAMERA_WIDTH`. At 16:9 both multipliers are 1 and
+16/9, identical to the old constrained path. With `CRAFTED_SCENE_PROBE=1 CRAFTED_TRACE=gfx` the 21:9 *Rail-Yard Run*
+camera logged `ViewToClip[0][0]=1.4934 [1][1]=3.5398`; 16:9 gives `1.9912` and `1.9912 * 16/9 = 3.5398`, so the
+vertical framing stayed fixed and the horizontal field grew by 16/9 / (2560/1080) = 0.750. 16:10 trims the sides
+(the x multiplier is 1.111) and 21:9/32:9 add width. Camera width 80% narrowed the horizontal field and 120%
+widened it in level captures, with 100% neutral.
+
+Renderer handling: `render_scale_of` (`runtime/vk_texture.c`) and `vk_scene_note_view` (`runtime/vk_scene.c`) accept
+render targets and views of the game's own shape (plus fixed 16:9 targets). `vk_scene_note_view` ignores views
+smaller than 400x200: without that, a 256x73 preview view was picked as the scene rect at 32:9 and broke the title
+screen's FSR upscale. FSR 1 then upscales the 3D view into the widened window image at every aspect.
+
+### Screens and captures
+
+Verified with 0 validation/shader/`draws skipped`/`unimplemented` errors at 1080p height with FSR 1 sharpness 80:
+16:9 1920x1080, 16:10 1728x1080, 21:9 2560x1080 and 32:9 3840x1080, each on title, world map, stage details over
+the map, loading card, level intro, *Rail-Yard Run* gameplay at frames 1500/1850/2150, and the pause menu. UMG
+widgets anchor correctly to the canvas edges and center without per-widget rules: title logo and Start prompt stay
+centered with their existing offsets, copyright stays bottom right, map banner stays top center, map prompts top
+right, pause panel and stats stay left, flower and coin counters top right, heart counter bottom center. The loading
+card stays a centered 1920x1080 panel over the live level on wider screens. Level intro and gameplay render full
+width with the Hor+ view. Side culling check: 21:9 and 32:9 level captures show the additional side scenery and
+objects (fences, flowers, coins, train area) with no holes or missing chunks compared with 16:9, and 16:10 shows
+the expected trimmed sides.
+
+### Gate 2: 21:9 vs 16:9 benchmark (GTX 1650, 1080p height, FSR 1 sharpness 80, Rail-Yard Run, 2404 frames)
+
+Warm profile, `CRAFTED_TRACE=perf`, `CRAFTED_FT_RANGE=1800-2404` (gameplay window, 605 frames). `245c709` is the
+Phase 1 commit measured with the same script and profile; 16:9 Phase 2 used default `auto` on a 1920x1080 window.
+
+| Build | Aspect / cap | Mean | 1% low | p99 | max | f1800 fps | f2400 fps | GPU avg f1800 / f2400 |
+|---|---|---|---|---|---|---|---|---|
+| 245c709 | 16:9 60 FIFO | 60.0 fps | 40.8 fps | 24.50 ms | 33.09 ms | 60.4 | 60.0 | 4.65 / 5.27 ms |
+| Phase 2 | 16:9 60 FIFO | 60.0 fps | 48.2 fps | 20.75 ms | 22.50 ms | 60.3 | 60.0 | 4.35 / 5.16 ms |
+| Phase 2 | 21:9 60 FIFO | 60.0 fps | 44.4 fps | 22.50 ms | 24.13 ms | 60.0 | 60.0 | 7.06 / 7.76 ms |
+| 245c709 | 16:9 unlimited | 126.8 fps | 66.7 fps | 15.00 ms | 16.25 ms | 148.9 | 130.4 | 5.44 / 6.20 ms |
+| Phase 2 | 16:9 unlimited | 124.5 fps | 69.0 fps | 14.50 ms | 18.65 ms | 138.9 | 129.1 | 5.52 / 6.19 ms |
+| Phase 2 | 21:9 unlimited | 97.9 fps | 51.3 fps | 19.50 ms | 21.83 ms | 109.6 | 100.2 | 7.47 / 8.35 ms |
+
+16:9 matches the 245c709 baseline within run noise (60 FIFO mean 60.0 fps on both, unlimited mean 124.5 vs
+126.8 fps, GPU time 5.5-6.2 ms on both). 21:9 costs about +2.7 ms GPU at 60 FIFO and +2.0 to +2.2 ms unlimited
+(about 33% more rendered pixels on the same height), and lowers unlimited mean FPS by about 21% (97.9 vs 124.5 fps),
+still well above 60. Both 60 FIFO runs hold 60.0 fps mean.
+
+### Gate 2 integrity
+
+- `yoshi_game.exe` and `CraftedRecomp.exe` built with 0 warnings; `--selftest` and `--probe-loader` passed with 0
+  failures; `prefs_test.py` passed; `CRAFTED_DESWIZZLE=check` 0 differ; `CRAFTED_BIND_INC=check` 0 mismatches;
+  `tools/check_content.py` RC=0.
+- F1 Display page captured in English and Spanish showing `Game aspect` / `Formato del juego` and
+  `Camera width` / `Ancho de camara`; Camera width 80/100/120 captures at 21:9 show the expected horizontal field.
+
+### Phase 2 known issues and pending edges
+
+- No 16:9 pillarbox toggle for cinematics was added. Cutscenes and the level intro run full width with the Hor+
+  camera; a reliable cutscene state or per-camera cinematic list was not identified in this phase.
+- Per-widget rules were not needed on the tested screens; other maps, results screens and later worlds were not
+  audited. A widget with hard-coded 16:9 coordinates could still need a rule later.
+- Camera width only scales the horizontal field, so values other than 100% change horizontal versus vertical
+  proportions slightly (anamorphic); 100% is neutral and matches the Hor+ aspect view.
+- The Linux/Steam Deck fitted `out_scale_of` path now follows `game_shape`, but was not validated on Deck hardware
+  in this phase.
+- 32:9 renders a 3840x1080 game image (about 2x the pixels of 16:9 at 1080p); on the GTX 1650 it stays above
+  100 fps unlimited in the tested window but costs about 2 ms more GPU time than 21:9.
+- Full-campaign side culling and extreme aspect checks beyond the tested *Rail-Yard Run* stretch remain pending.

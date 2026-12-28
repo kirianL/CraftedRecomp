@@ -33,8 +33,52 @@ static double win_busy_ns;
 
 static int console_height(void) { return ov_handheld() ? 720 : 1080; }
 
-double gfx_game_aspect(void) { return 16.0 / 9.0; }
-float gfx_game_shape(void) { return 16.0f / 9.0f; }
+static volatile float game_shape = 16.0f / 9.0f;   // width / height of the resolution the game last asked for
+
+// CRAFTED_GAME_ASPECT as width / height. Auto follows the window (between 16:10 and 32:9); the named choices pin
+// the shape. Unknown values are 16:9.
+double gfx_game_aspect(void) {
+    const char *v = cfg_start_value("CRAFTED_GAME_ASPECT");
+    if (!strcmp(v, "16:9")) return 16.0 / 9.0;
+    if (!strcmp(v, "16:10")) return 16.0 / 10.0;
+    if (!strcmp(v, "21:9")) return 64.0 / 27.0;
+    if (!strcmp(v, "32:9")) return 32.0 / 9.0;
+    if (!strcmp(v, "auto")) {
+        int w = 0, h = 0;
+        wsys_client_size(&w, &h);
+        if (w <= 0 || h <= 0) gfx_cfg_window_size(&w, &h);
+        double r = h > 0 ? (double)w / (double)h : 16.0 / 9.0;
+        return r < 16.0 / 10.0 ? 16.0 / 10.0 : r > 32.0 / 9.0 ? 32.0 / 9.0 : r;
+    }
+    return 16.0 / 9.0;
+}
+
+// Width the game gets from its resolution update for the parsed w x h (recomp/patches.py, main+0x24b4bf4; the
+// game's thread). A 16:9 resolution takes the shape CRAFTED_GAME_ASPECT selects at the same height, rounded to a
+// multiple of 8 (1728x1080 at 16:10, 2560x1080 at 21:9); at 16:9 or auto on a 16:9 window it is unchanged.
+uint32_t rt_game_width(uint32_t w, uint32_t h) {
+    if (!h || (uint64_t)w * 9 != (uint64_t)h * 16) return w;
+    double a = gfx_game_aspect();
+    uint32_t nw = (uint32_t)((double)h * a / 8.0 + 0.5) * 8;
+    if (nw < 8) nw = 8;
+    game_shape = (float)nw / (float)h;
+    static uint32_t logged;
+    if (__atomic_exchange_n(&logged, nw * 4096 + h, __ATOMIC_RELAXED) != nw * 4096 + h)
+        rt_log("gfx: game resolution %ux%u becomes %ux%u (CRAFTED_GAME_ASPECT=%s)", w, h, nw, h,
+               cfg_start_value("CRAFTED_GAME_ASPECT"));
+    return nw;
+}
+
+float gfx_game_shape(void) { return game_shape; }
+
+// Projection x multiplier for the camera (recomp/patches.py, FMinimalViewInfo::CalculateProjectionMatrixGivenView):
+// keeps the vertical field of view the 16:9 console views have and widens the horizontal field to the view's aspect
+// (Hor+). CRAFTED_CAMERA_WIDTH scales the horizontal field on top: 100 leaves it alone, more than 100 shows more.
+float rt_camera_proj_x(float aspect) {
+    int pct = cfg_int("CRAFTED_CAMERA_WIDTH");
+    if (pct < 50 || pct > 150) pct = 100;
+    return aspect > 0.0f ? (16.0f / 9.0f) / aspect * (100.0f / (float)pct) : 1.0f;
+}
 
 static float out_scale_of(const char *res) {
     int w = 0, h = 0;
@@ -43,8 +87,8 @@ static float out_scale_of(const char *res) {
     if (h <= 0) gfx_cfg_window_size(&w, &h);
     float fh = (float)h;
 #ifdef __linux__
-    const float shape = 16.0f / 9.0f;
-    if (w > 0 && strcmp(cfg_value("CRAFTED_ASPECT"), "stretch") && (float)w / shape < fh)
+    const float shape = game_shape;   // the game's own shape, see rt_game_width
+    if (w > 0 && shape > 0 && strcmp(cfg_value("CRAFTED_ASPECT"), "stretch") && (float)w / shape < fh)
         fh = (float)w / shape;
 #endif
     float s = fh / (float)console_height();

@@ -30,7 +30,7 @@ static const struct { const char *name, *def; } cfg_defaults[] = {
     // CRAFTED_WINDOW_MODE has no default here: unset, gfx_cfg_window_mode falls back to the older CRAFTED_FULLSCREEN.
     // 1280x720 fits above the taskbar on 1080p laptop screens; the player can pick a larger window or borderless.
     {"CRAFTED_FULLSCREEN", "0"}, {"CRAFTED_WINDOW_SIZE", "1280x720"}, {"CRAFTED_VK_PRESENT", "mailbox"},
-    {"CRAFTED_ASPECT", "fit"},
+    {"CRAFTED_ASPECT", "fit"}, {"CRAFTED_GAME_ASPECT", "auto"}, {"CRAFTED_CAMERA_WIDTH", "100"},
     {"CRAFTED_FPS_LIMIT", "60"},        // frame_rate.c: 60 is Yoshi's native gameplay rate
     {"CRAFTED_FPS_OVERLAY", "0"},       // fps_overlay.c: the frame rate in the window's top left corner
     // Rendering resolution (gfx_res.c, vk_texture.c render_scale_of)

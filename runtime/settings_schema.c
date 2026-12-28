@@ -60,6 +60,10 @@ const Choice window_mode_choices[] = {
 const Choice vsync_choices[] = {{"mailbox", "Fast"}, {"fifo", "On"}, {"immediate", "Off"}};
 // CRAFTED_ASPECT (gfx_present.c gfx_fit_rect), read at each present
 static const Choice aspect_choices[] = {{"fit", "Fit"}, {"stretch", "Stretch"}};
+// CRAFTED_GAME_ASPECT (gfx_res.c gfx_game_aspect, rt_game_width): the game's own picture shape, read at the next start
+const Choice game_aspect_choices[] = {
+    {"auto", "Auto"}, {"16:9", "16:9"}, {"16:10", "16:10"}, {"21:9", "21:9"}, {"32:9", "32:9"},
+};
 // CRAFTED_RUMBLE (input.c input_apply_rumble): the gamepad's rumble strength in percent
 static const Choice rumble_choices[] = {{"0", "Off"}, {"50", "Low"}, {"100", "Normal"}, {"150", "Strong"}};
 
@@ -75,6 +79,11 @@ const Choice dead_choices[] = {
     PCT(0), PCT(5), PCT(10), PCT(15), PCT(20), PCT(25), PCT(30), PCT(35), PCT(40),
 };
 const Choice scene_choices[] = {PCT(50), PCT(60), PCT(67), PCT(75), PCT(80), PCT(90), PCT(100), PCT(110), PCT(120)};
+// CRAFTED_CAMERA_WIDTH (gfx_res.c rt_camera_proj_x): horizontal camera field around the 16:9 Hor+ view
+const Choice camera_width_choices[] = {
+    PCT(75), PCT(80), PCT(85), PCT(90), PCT(95), PCT(100), PCT(105), PCT(110), PCT(115), PCT(120), PCT(130),
+    PCT(140), PCT(150),
+};
 const Choice gain_choices[] = {PCT(25), PCT(50), PCT(75), PCT(100), PCT(125), PCT(150), PCT(175), PCT(200), PCT(300), PCT(400)};
 const Choice color_choices[] = {PCT(50), PCT(60), PCT(70), PCT(80), PCT(90), PCT(100), PCT(110), PCT(120), PCT(130), PCT(140), PCT(150)};
 const Choice saturation_choices[] = {PCT(0), PCT(25), PCT(50), PCT(60), PCT(70), PCT(80), PCT(90), PCT(100), PCT(110), PCT(120), PCT(130), PCT(140), PCT(150)};
@@ -106,12 +115,18 @@ static const Row display_rows[] = {
      gfx_res_apply   // on Linux the game resolution follows the fitted picture (gfx_res.c out_scale_of)
 #endif
     },
+    {"CRAFTED_GAME_ASPECT", "Game aspect", game_aspect_choices, N(game_aspect_choices),
+     "The shape of the 3D view and the interface. Auto follows the window's shape. Wider shapes show more at the "
+     "sides; 16:10 keeps the height and trims the sides." NEXT_START, 1},
     {"CRAFTED_FPS_LIMIT", "Frame limit", fps_choices, N(fps_choices),
      "Display follows the monitor's refresh rate up to 240 FPS. Unlimited removes the cap. Other caps can be typed "
      "into settings.ini or the launcher. Above 60 FPS is experimental and can cause glitches." ON_APPLY, 0},
     {"CRAFTED_VK_PRESENT", "VSync", vsync_choices, N(vsync_choices),
      "Fast: no tearing or waiting, extra frames dropped. On: waits for the monitor. Off: no waiting, may tear."
      ON_APPLY, 0, apply_vsync},
+    {"CRAFTED_CAMERA_WIDTH", "Camera width", camera_width_choices, N(camera_width_choices),
+     "Widens or narrows the camera's horizontal view. 100% matches the 16:9 view; higher values show more at the "
+     "sides and lower values less." ON_APPLY, 0},
     RESTORE_DEFAULTS,
 };
 

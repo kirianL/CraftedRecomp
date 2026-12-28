@@ -22,6 +22,7 @@ static inline const char *menu_label(const char *name) {
         {"Console mode", "Modo de consola"}, {"Text language", "Idioma del texto"},
         {"Run in background", "Jugar en segundo plano"}, {"Gamepad in background", "Mando en segundo plano"},
         {"FPS overlay", "Mostrar FPS"}, {"Window mode", "Modo de ventana"}, {"Game aspect", "Formato del juego"},
+        {"Camera width", "Ancho de cámara"},
         {"Picture fit", "Ajuste de imagen"}, {"Window size", "Resolución"}, {"Frame limit", "Límite de FPS"},
         {"VSync", "Sincronización vertical"}, {"Dynamic resolution", "Resolución dinámica"},
         {"Upscaler", "Reescalado"}, {"FSR sharpness", "Nitidez FSR"},
@@ -157,6 +158,8 @@ static inline const char *menu_help(const char *key, const char *fallback) {
         {"WINDOW_MODE", "Sin bordes usa el escritorio. Pantalla completa usa la resolución más cercana. F11 alterna. "
                         "Confirmas el modo nuevo en 15 segundos."},
         {"GAME_ASPECT", "Los formatos anchos muestran mas a los lados. Se aplica al reiniciar."},
+        {"CAMERA_WIDTH", "Amplia o reduce el campo horizontal de la camara. 100% coincide con la vista 16:9; los "
+                         "valores altos muestran mas a los lados."},
         {"ASPECT", "Ajustar conserva las proporciones. Estirar llena la pantalla."},
         {"WINDOW_SIZE", "Tamaño de la ventana o resolución de pantalla completa. Confirmas el cambio en 15 segundos."},
         {"FPS_LIMIT", "Pantalla sigue la frecuencia del monitor hasta 240 FPS. Otros limites se escriben en "

@@ -509,10 +509,11 @@ static float render_scale_of(const nvn_texdesc *d, const TexVkFormat *f, int mir
                     NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET))
         return 0;
     if (d->width < 256 || d->height < 72) return 0;
-    // 16:9, or the wider shape the game renders at (CRAFTED_GAME_ASPECT, gfx_res.c rt_game_width)
+    // 16:9 (fixed targets), or the game's own shape (CRAFTED_GAME_ASPECT, gfx_res.c rt_game_width)
     double r = (double)d->width / d->height, g = gfx_game_shape();
+    int shape_ok = (r >= 1.70 && r <= 1.86) || (r >= g * 0.96 && r <= g * 1.04);
     int dof_target = 0;
-    if ((r < 1.70 || r > 1.86) && (g < 1.86f || r < g * 0.96 || r > g * 1.04)) {
+    if (!shape_ok) {
         if (!is_dof_target(d, g)) return 0;
         dof_target = 1;
     }

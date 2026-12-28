@@ -164,9 +164,9 @@ int vk_scene_view(const float *ub, VkImage depth, VkFormat format, uint32_t w, u
 // uniform buffer: Yoshi renders a 1268x716 view into the top-left of a 1584x892 3D buffer, and the upscaler
 // replacement needs that rectangle. The smallest view of a frame wins.
 void vk_scene_note_view(float w, float h) {
-    if (!(w >= 256.0f) || !(h >= 72.0f)) return;
-    double shape = (double)w / (double)h;
-    if (shape < 1.70 || shape > 1.86) return;
+    if (!(w >= 400.0f) || !(h >= 200.0f)) return;   // preview / thumbnail views are smaller
+    double shape = (double)w / (double)h, g = gfx_game_shape();
+    if (!(shape >= g * 0.96 && shape <= g * 1.04) && !(shape >= 1.70 && shape <= 1.86)) return;
     plat_mutex_lock(&lock);
     if (!S.view_w || (double)w * h < (double)S.view_w * S.view_h) S.view_w = w, S.view_h = h;
     plat_mutex_unlock(&lock);

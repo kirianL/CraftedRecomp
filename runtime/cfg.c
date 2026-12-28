@@ -30,7 +30,7 @@ static volatile uint32_t cfg_gen;               // bumped on every completed cfg
 // mode and aspect as the running game even if the player saved different settings for the next run.
 static struct { const char *name, *value; } startup[] = {
     {"CRAFTED_OPERATION_MODE"}, {"CRAFTED_LANG"}, {"CRAFTED_ANISO"},
-    {"CRAFTED_OUTPUT_DEVICE"},
+    {"CRAFTED_OUTPUT_DEVICE"}, {"CRAFTED_GAME_ASPECT"},
 };
 static int load_failed;
 static char file_path[PLAT_PATH_MAX], profile_dir[PLAT_PATH_MAX];
