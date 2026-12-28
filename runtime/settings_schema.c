@@ -116,8 +116,17 @@ static const Choice filter_choices[] = {{"game", "Game"}, {"2", "2x"}, {"4", "4x
 
 static const char *reset_text(char *buf, size_t cap) { (void)buf; (void)cap; return ""; }
 static const Action defaults_act = {reset_text, NULL, settings_ui_reset_tab};
+#ifdef SETTINGS_TABLE_ONLY
+static void report_pick(void) {}
+#else
+static void report_pick(void) { settings_ui_report_problem(); }
+#endif
+const Action settings_report_act = {reset_text, NULL, report_pick};
 #define RESTORE_DEFAULTS {"", "Restore defaults", NULL, 0, \
     "Stages this group's default values. Map controls has its own reset. Takes effect on Apply.", 0, NULL, &defaults_act}
+#define REPORT_PROBLEM {"", "Report a problem", NULL, 0, \
+    "Creates a diagnostic zip in profile/reports/ with system details, settings and logs. Game files, keys and saves " \
+    "are not included.", 0, NULL, &settings_report_act}
 
 #define ON_APPLY " Takes effect on Apply."
 #define NEXT_START " Applies the next time you start the game."
@@ -279,6 +288,7 @@ static const Row general_rows[] = {
      "keyboard works only in the game's window." ON_APPLY, 0, input_apply_background},
     {"CRAFTED_FPS_OVERLAY", "FPS overlay", overlay_choices, N(overlay_choices),
      "Shows the game's frame rate and frame time in the top left corner, averaged over half a second." ON_APPLY, 0},
+    REPORT_PROBLEM,
     RESTORE_DEFAULTS,
 };
 

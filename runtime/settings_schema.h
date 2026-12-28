@@ -42,8 +42,10 @@ extern const Choice fps_choices[], window_mode_choices[], device_choices[], upsc
     saturation_choices[], color_choices[], dof_choices[], aa_choices[], onoff_choices[], glyphs_choices[],
     preset_choices[];
 extern const int fps_choice_count;
-extern const Action settings_map_act;   // the Controls tab's Map controls row
+extern const Action settings_map_act;      // the Controls tab's Map controls row
+extern const Action settings_report_act;   // the General tab's Report a problem row
 
-// The action rows Restore defaults and Map controls (menu.c), which the pages tell apart by these.
+// The action rows Restore defaults, Map controls and Report a problem (menu.c), which the pages tell apart by these.
 void settings_ui_reset_tab(void);
 void settings_ui_map_open(void);
+void settings_ui_report_problem(void);

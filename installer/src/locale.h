@@ -377,6 +377,10 @@ typedef enum {
     UI_HELP_ASSUME_FOCUS,
     UI_HELP_BACKGROUND_INPUT,
     UI_HELP_FPS_OVERLAY,
+    UI_LABEL_REPORT_PROBLEM,
+    UI_HELP_REPORT_PROBLEM,
+    UI_NOTICE_REPORT_OK,
+    UI_NOTICE_REPORT_FAIL,
     UI_KEY_COUNT
 } UiKey;
 
@@ -743,6 +747,10 @@ static inline const char *ui_key_name(UiKey k) {
         "schema.help.assume_focus",   // UI_HELP_ASSUME_FOCUS
         "schema.help.background_input",   // UI_HELP_BACKGROUND_INPUT
         "schema.help.fps_overlay",   // UI_HELP_FPS_OVERLAY
+        "schema.label.report_problem",   // UI_LABEL_REPORT_PROBLEM
+        "schema.help.report_problem",   // UI_HELP_REPORT_PROBLEM
+        "ui.notice.report_ok",   // UI_NOTICE_REPORT_OK
+        "ui.notice.report_fail",   // UI_NOTICE_REPORT_FAIL
     };
     return (unsigned)k < UI_KEY_COUNT ? keys[k] : "";
 }
@@ -1105,6 +1113,10 @@ static inline const char *ui_en_text(UiKey k) {
         "On keeps the game running when you switch windows. Off pauses gameplay and loading until you return. Takes effect on Apply.",
         "On: the gamepad keeps controlling the game while another window has the focus, with Run in background on. The keyboard works only in the game's window. Takes effect on Apply.",
         "Shows the game's frame rate and frame time in the top left corner, averaged over half a second. Takes effect on Apply.",
+        "Report a problem",
+        "Creates a diagnostic zip in profile/reports/ with system details, settings and logs. Game files, keys and saves are not included.",
+        "Diagnostic report saved: %s",
+        "Could not create the diagnostic report. Check the profile folder.",
     };
     return (unsigned)k < UI_KEY_COUNT ? en[k] : NULL;
 }
@@ -1467,6 +1479,10 @@ static inline const char *ui_es_text(UiKey k) {
         "Sí mantiene el juego en marcha al cambiar de ventana. No pausa el juego y la carga hasta que vuelves. Se aplica con Aplicar.",
         "Sí: el mando sigue controlando el juego mientras otra ventana tiene el foco, con Jugar en segundo plano activado. El teclado solo funciona en la ventana del juego. Se aplica con Aplicar.",
         "Muestra los FPS y el tiempo de cada fotograma en la esquina superior izquierda, promediados durante medio segundo. Se aplica con Aplicar.",
+        "Informar de un problema",
+        "Crea un zip de diagnóstico en profile/reports/ con datos del sistema, ajustes y registros. No incluye archivos del juego, claves ni partidas.",
+        "Informe de diagnóstico guardado: %s",
+        "No se pudo crear el informe de diagnóstico. Revisa la carpeta del perfil.",
     };
     return (unsigned)k < UI_KEY_COUNT ? es[k] : NULL;
 }

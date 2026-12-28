@@ -145,6 +145,7 @@ static const LocaleEntry locale_table[] = {
     {"row.run_background", "Run in background", "Jugar en segundo plano"},
     {"row.pad_background", "Gamepad in background", "Mando en segundo plano"},
     {"row.fps_overlay", "FPS overlay", "Mostrar FPS"},
+    {"row.report_problem", "Report a problem", "Informar de un problema"},
 
     // ---- choice labels and values
     {"choice.open", "Open", "Abrir"},
@@ -411,6 +412,16 @@ static const LocaleEntry locale_table[] = {
      "Apply.",
      "Prepara las asignaciones por defecto de teclado y mando. Los ajustes de las palancas y la vibración no cambian. "
      "Se aplica con Aplicar."},
+    {"help.ACTION_REPORT_PROBLEM",
+     "Creates a diagnostic zip in profile/reports/ with system details, settings and logs. Game files, keys and saves "
+     "are not included.",
+     "Crea un zip de diagnóstico en profile/reports/ con datos del sistema, ajustes y registros. No incluye archivos "
+     "del juego, claves ni partidas."},
+
+    // ---- Report a problem notice banner (menu.c)
+    {"ui.notice.report_ok", "Diagnostic report saved: %s", "Informe de diagnóstico guardado: %s"},
+    {"ui.notice.report_fail", "Could not create the diagnostic report. Check the profile folder.",
+     "No se pudo crear el informe de diagnóstico. Revisa la carpeta del perfil."},
 
     // ---- why a row has no effect (settings_model.c settings_row_unused)
     {"unused.env", "Controlled by the environment.", "Lo controla el entorno."},

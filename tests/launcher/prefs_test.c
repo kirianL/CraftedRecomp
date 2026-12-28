@@ -784,7 +784,8 @@ int main(int argc, char **argv) {
         if ((en && !*en) || (es && !*es) || (k && !*k)) ui_empty++;
         const char *all[3] = {k, en, es};
         for (int a = 0; a < 3; a++)
-            if (all[a] && (strstr(all[a], "\xE2\x80\x94") || strstr(all[a], "\xC2\xB7"))) ui_forbidden++;
+            if (all[a] && (strstr(all[a], "\xE2\x80\x94") || strstr(all[a], "\xE2\x80\x93") ||
+                           strstr(all[a], "\xC2\xB7"))) ui_forbidden++;
         char fe[256], fs[256];
         fmt_specs(en ? en : "", fe, sizeof fe);
         fmt_specs(es ? es : "", fs, sizeof fs);
@@ -1021,6 +1022,83 @@ int main(int argc, char **argv) {
         txt = NULL;
         g_ui_test_langid = 0x0409;
     }
+    // ---- Report a problem: F1 General action row, runtime/launcher locale entries and their parity
+    int loc_bad_key = 0, loc_empty = 0, loc_forbidden = 0, loc_fmt_bad = 0, loc_n = locale_entry_count();
+    for (int i = 0; i < loc_n; i++) {
+        const LocaleEntry *e = locale_entry_at(i);
+        if (!e || !e->key || !*e->key || !e->en || !*e->en || !e->es || !*e->es) {
+            loc_empty++;
+            continue;
+        }
+        const char *all[3] = {e->key, e->en, e->es};
+        for (int a = 0; a < 3; a++)
+            if (strstr(all[a], "\xE2\x80\x94") || strstr(all[a], "\xE2\x80\x93") || strstr(all[a], "\xC2\xB7"))
+                loc_forbidden++;
+        char fe[256], fs[256];
+        fmt_specs(e->en, fe, sizeof fe);
+        fmt_specs(e->es, fs, sizeof fs);
+        if (strcmp(fe, fs)) {
+            printf("runtime format mismatch %s: %s vs %s\n", e->key, fe, fs);
+            loc_fmt_bad++;
+        }
+        for (int j = i + 1; j < loc_n; j++) {
+            const LocaleEntry *o = locale_entry_at(j);
+            if (o && o->key && !strcmp(e->key, o->key)) loc_bad_key++;
+        }
+    }
+    printf("runtime locale table: %d keys, duplicate / empty / forbidden / format errors: %d / %d / %d / %d\n",
+           loc_n, loc_bad_key, loc_empty, loc_forbidden, loc_fmt_bad);
+    CHECK(loc_bad_key == 0 && loc_empty == 0 && loc_forbidden == 0 && loc_fmt_bad == 0);
+    const Row *report_row = NULL;
+    for (int k = 0; k < settings_tabs[TAB_GENERAL].n; k++)
+        if (!strcmp(settings_tabs[TAB_GENERAL].rows[k].label, "Report a problem"))
+            report_row = &settings_tabs[TAB_GENERAL].rows[k];
+    CHECK(report_row != NULL && report_row->act == &settings_report_act && !report_row->choices &&
+          !report_row->restart && !report_row->apply && report_row->bind == 0 &&
+          report_row->key && !*report_row->key);
+    CHECK(settings_tabs[TAB_GENERAL].n <= ROWS_MAX &&
+          !strcmp(settings_tabs[TAB_GENERAL].rows[settings_tabs[TAB_GENERAL].n - 1].label, "Restore defaults"));
+    if (report_row) {
+        CHECK(report_row->act->pick != NULL && report_row->act->step == NULL);
+        CHECK(strstr(report_row->desc, "profile/reports/") != NULL);
+        CHECK(strstr(report_row->desc, "Game files") != NULL && strstr(report_row->desc, "saves") != NULL);
+    }
+    g_ui_lang = UI_LANG_EN;
+    CHECK(find(4, "Report a problem") == -1);   // action rows stay in the F1 panel, not the launcher settings rows
+    const LocaleEntry *rp = locale_find_key("row.report_problem");
+    const LocaleEntry *rh = locale_find_key("help.ACTION_REPORT_PROBLEM");
+    const LocaleEntry *rok = locale_find_key("ui.notice.report_ok");
+    const LocaleEntry *rfail = locale_find_key("ui.notice.report_fail");
+    CHECK(rp && !strcmp(rp->en, "Report a problem") && !strcmp(rp->es, "Informar de un problema"));
+    CHECK(rh && strstr(rh->en, "profile/reports/") && strstr(rh->es, "profile/reports/"));
+    CHECK(rh && report_row && !strcmp(rh->en, report_row->desc));
+    CHECK(rok && strstr(rok->en, "%s") && strstr(rok->es, "%s"));
+    CHECK(rfail && rfail->en[0] && rfail->es[0]);
+    CHECK(!strcmp(ui_key_name(UI_LABEL_REPORT_PROBLEM), "schema.label.report_problem") &&
+          rp && !strcmp(ui_en_text(UI_LABEL_REPORT_PROBLEM), rp->en) &&
+          !strcmp(ui_es_text(UI_LABEL_REPORT_PROBLEM), rp->es));
+    CHECK(!strcmp(ui_key_name(UI_HELP_REPORT_PROBLEM), "schema.help.report_problem") &&
+          rh && !strcmp(ui_en_text(UI_HELP_REPORT_PROBLEM), rh->en) &&
+          !strcmp(ui_es_text(UI_HELP_REPORT_PROBLEM), rh->es));
+    CHECK(!strcmp(ui_key_name(UI_NOTICE_REPORT_OK), "ui.notice.report_ok") &&
+          rok && !strcmp(ui_en_text(UI_NOTICE_REPORT_OK), rok->en) &&
+          !strcmp(ui_es_text(UI_NOTICE_REPORT_OK), rok->es));
+    CHECK(!strcmp(ui_key_name(UI_NOTICE_REPORT_FAIL), "ui.notice.report_fail") &&
+          rfail && !strcmp(ui_en_text(UI_NOTICE_REPORT_FAIL), rfail->en) &&
+          !strcmp(ui_es_text(UI_NOTICE_REPORT_FAIL), rfail->es));
+    test_language = "en-US";
+    CHECK(!strcmp(menu_label("Report a problem"), "Report a problem"));
+    test_language = "es";
+    CHECK(!strcmp(menu_label("Report a problem"), "Informar de un problema"));
+    CHECK(report_row && rh && !strcmp(menu_label(report_row->desc), rh->es));
+    char nbuf[160];
+    CHECK(snprintf(nbuf, sizeof nbuf, locale_t_in(LOCALE_ES, "ui.notice.report_ok", NULL), "report.zip") ==
+              (int)strlen("Informe de diagnóstico guardado: report.zip") &&
+          strstr(nbuf, "report.zip") != NULL);
+    const char *nfail_es = locale_t_in(LOCALE_ES, "ui.notice.report_fail", NULL);
+    CHECK(nfail_es && strstr(nfail_es, "diagnóstico") != NULL);
+    test_language = "en-US";
+
     printf(fails ? "%d failed\n" : "Launcher settings tests passed\n", fails);
     return fails != 0;
 }

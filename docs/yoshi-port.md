@@ -1812,3 +1812,35 @@ scale-down with hysteresis, and provide structured diagnostics plus a friendly E
   `nvn_tex_test.py` OK, `build_shaders.py --check` RC 0, `build_glyphs.py --check` OK (85 masks), Blood
   `0.0.22` `25/25 passed`, `CRAFTED_DESWIZZLE=check` 0 differ, `CRAFTED_BIND_INC=check` 0 mismatches,
   `tools/check_content.py` RC 0, `git diff --check` RC 0.
+
+## Item 10 results (2026-12-28, in-game "Report a problem" diagnostic bundle)
+
+Objective: add a privacy-safe diagnostic report generator in `F1 -> General` that packages system info,
+sanitized settings, and recent logs into a GitHub-ready `.zip` without ever including game files, saves,
+keys, or unredacted Windows usernames.
+
+### Implementation
+
+- `runtime/diag_bundle.h` and `runtime/diag_bundle.c`: pure-C atomic ZIP Store writer with zlib CRC-32,
+  writing `profile/reports/craftedrecomp-report-YYYYMMDD-HHMMSS.zip`. Strict whitelist: `system_info.txt`,
+  sanitized `settings.ini`, up to 8 recent `.log`/`.txt` files (last 512 KiB each), and `README_ATTACH.txt`
+  (EN/ES). Case-insensitive `%USERPROFILE%` redaction across all copied text; sensitive key/path lines omitted
+  from `settings.ini`.
+- `runtime/settings_schema.h/.c` and `runtime/menu.c`: added `Report a problem` / `Informar de un problema`
+  action row in `F1 -> General` with a non-blocking 8 s notice banner displaying the generated filename.
+- `runtime/locale.h` (219 keys) and `installer/src/locale.h` (360 keys): 100% EN/ES parity verified by
+  `tests/launcher/prefs_test.c`.
+- `tests/diag_bundle_test.py`: automated privacy and integrity test with decoy `prod.keys`, `save/Slot00`,
+  `romfs/dummy.pak`, `.nsp`, `.xci`, and `C:\Users\TestUserName\...` paths confirming `testzip() is None`,
+  whitelisted entries only, and 0 username/decoy leaks.
+
+### Verification
+
+- Build: `yoshi_game.exe` and `CraftedRecomp.exe` 0 warnings.
+- Live F1 test (1080p, EN and ES, `C:\research\item10\live_report_test.py`): both runs created valid zips
+  (`testzip=None`, entries `system_info.txt`, `settings.ini`, `README_ATTACH.txt`, `username_leaks=[]`) and
+  rendered the localized notice banner cleanly without disrupting the session.
+- Integrity: `prefs_test.py` (`360/219` keys, `0/0/0/0` errors), `diag_bundle_test.py` OK, `nvn_tex_test.py`
+  OK, `build_shaders.py --check` RC 0, `build_glyphs.py --check` OK (85 masks), `--selftest` and
+  `--probe-loader` 0 failures, Blood `0.0.22` `25/25 passed`, `CRAFTED_DESWIZZLE=check` 0 differ,
+  `CRAFTED_BIND_INC=check` 0 mismatches, `tools/check_content.py` RC 0, `git diff --check` RC 0.

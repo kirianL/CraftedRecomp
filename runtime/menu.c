@@ -46,6 +46,7 @@
 
 #include "audio.h"
 #include "cfg.h"
+#include "diag_bundle.h"
 #include "game_profile.h"
 #include "gfx.h"
 #include "gfx_wsys.h"
@@ -77,6 +78,27 @@ static int stick_dir, stick_x;   // window thread: the left stick's last step on
 
 static int ld(volatile int32_t *p) { return __atomic_load_n(p, __ATOMIC_RELAXED); }
 static void st(volatile int32_t *p, int v) { __atomic_store_n(p, v, __ATOMIC_RELAXED); }
+
+// The Report a problem notice: a non-blocking banner over the help area showing the generated file name or a
+// failure. The window thread writes the inactive text buffer before publishing g_notice; the present reads the one
+// g_notice names: 0 none; 1 ok slot 0, 2 ok slot 1, 3 fail slot 0, 4 fail slot 1.
+#define NOTICE_MS 8000
+static char notice_file[2][96];
+static volatile int32_t g_notice;
+static uint64_t notice_until;   // window thread, plat_now_ns
+static int notice_slot;         // window thread
+
+static void notice_clear(void) {
+    if (ld(&g_notice)) st(&g_notice, 0);
+    notice_until = 0;
+}
+
+static void notice_show(int ok, const char *file) {
+    notice_slot ^= 1;
+    snprintf(notice_file[notice_slot], sizeof notice_file[notice_slot], "%s", file ? file : "");
+    __atomic_store_n(&g_notice, 1 + notice_slot + (ok ? 0 : 2), __ATOMIC_RELEASE);
+    notice_until = plat_now_ns() + (uint64_t)NOTICE_MS * 1000000ull;
+}
 
 // The column a Map controls row has its cursor in: the keyboard's on a stick direction, which has no gamepad column.
 static int bind_col(int a) { return input_action_has_pad(a) ? ld(&g_col) : BIND_KEY; }
@@ -138,6 +160,7 @@ static void set_open(int on) {
     st(&g_leave_after, 0);
     st(&g_sel, ITEM_RESUME);
     st(&g_screen, SCREEN_QUIT);
+    notice_clear();
     st(&g_open, on);
     stick_dir = stick_x = 0;
     drain_button = on ? -1 : via_button;
@@ -151,6 +174,7 @@ static void close_panel(void) { set_open(0); }
 static void page_open(void) {
     st(&g_prompt, PROMPT_NONE);
     st(&g_leave_after, 0);
+    notice_clear();
     set_tab(0);
     st(&g_screen, SCREEN_SETTINGS);
     rt_log("menu: PC Settings opened");
@@ -160,6 +184,7 @@ static void page_close(void) {
     st(&g_capture, 0);
     st(&g_prompt, PROMPT_NONE);
     st(&g_leave_after, 0);
+    notice_clear();
     st(&g_screen, SCREEN_QUIT);
     st(&g_sel, ITEM_SETTINGS);
     rt_log("menu: PC Settings closed");
@@ -220,6 +245,7 @@ void menu_check_display(void) {
         if (on_page()) preview_finish(0);
         else settings_preview_finish(0);
     }
+    if (notice_until && plat_now_ns() >= notice_until) notice_clear();
 }
 
 // ---- moving
@@ -241,6 +267,23 @@ static void switch_tab(int d) {
 // The Controls tab's Map controls row: the page of bindings, at its first row. Changes on either wait for Apply.
 static void map_open(void) { set_tab(TAB_MAP); }
 void settings_ui_map_open(void) { map_open(); }
+
+// The General tab's Report a problem row: builds the diagnostic zip (diag_bundle.c) and shows its file name in the
+// notice banner, without closing the panel, touching the window or stopping the game.
+void settings_ui_report_problem(void) {
+    char path[PLAT_PATH_MAX] = "";
+    int rc = diag_create_bundle(path, sizeof path);
+    if (rc == 0 && path[0]) {
+        const char *name = path;
+        for (const char *p = path; *p; p++)
+            if (*p == '/' || *p == '\\') name = p + 1;
+        notice_show(1, name);
+        rt_log("menu: diagnostic report saved: %s", path);
+    } else {
+        notice_show(0, "");
+        rt_log("menu: diagnostic report failed (result %d, path '%s')", rc, path);
+    }
+}
 
 static void back(void) {
     if (ld(&g_screen) == SCREEN_SETTINGS && ld(&g_tab) == TAB_MAP) {   // back to the Controls tab, changes kept
@@ -316,6 +359,7 @@ enum { IN_NONE, IN_UP, IN_DOWN, IN_LEFT, IN_RIGHT, IN_OK, IN_BACK, IN_PREV, IN_N
 
 static void act(int in) {
     if (in == IN_NONE) return;
+    notice_clear();
     if (ld(&g_prompt) != PROMPT_NONE) {
         if (in == IN_OK) prompt_pick();
         else if (in == IN_BACK) st(&g_prompt, PROMPT_NONE);
@@ -709,6 +753,7 @@ static void scroll_rows(int d) {
 }
 
 static void page_mouse(const SDL_Event *e, float u, float v, int click, int right, int wheel) {
+    if (click || wheel) notice_clear();
     if (v >= BAR_Y && v < BAR_Y + BAR_H) {
         if (click && !right) bar_act(bar_hint_at(u));
         return;
@@ -1038,6 +1083,22 @@ static int bar_hint_at(float u) {
     return x >= 0 && x < back_w ? IN_BACK : x >= back_w + gap && x < ok_end ? IN_OK : IN_NONE;
 }
 
+// The Report a problem notice: a non-blocking banner over the help area, in the accent colour on success or the
+// warning colour on failure, with the generated file name.
+static void paint_notice(const Canvas *cv) {
+    int n = __atomic_load_n(&g_notice, __ATOMIC_ACQUIRE);
+    if (!n) return;
+    int slot = (n - 1) & 1, ok = ((n - 1) >> 1) == 0;
+    const char *fmt = L(ok ? "ui.notice.report_ok" : "ui.notice.report_fail");
+    char msg[192];
+    if (ok) snprintf(msg, sizeof msg, fmt, notice_file[slot]);
+    else snprintf(msg, sizeof msg, "%s", fmt);
+    int x = MARGIN + 2, w = PAGE_W - 2 * MARGIN - 4;
+    ui_round(cv, x, DESC_Y - 2, w, 30, UI_RADIUS_S, ok ? UI_ACCENT : UI_WARN, 0.14f);
+    ui_round_line(cv, x, DESC_Y - 2, w, 30, UI_RADIUS_S, 0.35f, ok ? UI_ACCENT : UI_WARN, 0.75f);
+    text_wrap(cv, x + 5, DESC_Y + 1, w - 10, 3, msg, ok ? UI_ACCENT : UI_WARN);
+}
+
 // A prompt's card over the page, the page behind it dimmed
 static void box(const Canvas *cv, const char *title_key) {
     ui_round(cv, 0, 0, PAGE_W, PAGE_H, UI_RADIUS, UI_BLACK, 0.45f);
@@ -1186,9 +1247,11 @@ static void paint_settings(const Canvas *cv) {
     else button(cv, ax, APPLY_Y, APPLY_W, ITEM_H - 3, pending ? &UI_CHANGED : NULL);
     ui_text_c(cv, ax, APPLY_W, APPLY_Y + 2.5f, menu_ascii(apply_text), on ? UI_ON_ACCENT : pending ? UI_CHANGED : UI_TEXT3,
               on || pending ? UI_FONT_BOLD : UI_FONT_BODY);
-    // the help line
+    // the help line, or the Report a problem notice
     divider(cv, MARGIN, DESC_Y - 4, PAGE_W - 2 * MARGIN);
-    if (sel < t->n && t->rows[sel].bind) {
+    if (__atomic_load_n(&g_notice, __ATOMIC_ACQUIRE)) {
+        paint_notice(cv);
+    } else if (sel < t->n && t->rows[sel].bind) {
         char d[360];
         int a = t->rows[sel].bind - 1;
         text_wrap(cv, MARGIN + 4, DESC_Y, PAGE_W - 2 * MARGIN - 8, DESC_LINES, menu_ascii(bind_desc(a, d, sizeof d)),
