@@ -80,9 +80,18 @@ int vk_init(void);                          // idempotent; 1 on success, 0 on fa
 void vk_shutdown(void);
 int vk_selftest(void);                      // 0 on success
 // Call with the result of a failed queue submit, present or wait before stopping on it: VK_ERROR_DEVICE_LOST logs
-// what VK_EXT_device_fault reports (description, faulting addresses with their precision, vendor codes) once per
-// process. Any other result returns at once.
+// what VK_EXT_device_fault reports (description, faulting addresses with their precision, vendor codes), dumps the
+// diagnostics (GPU, VRAM used/budget/peak, window, scene scale, last step), shows a friendly error dialog unless the
+// run is automated (CRAFTED_ASSUME_FOCUS=1 in env or settings.ini, --frames, --null-gfx or CRAFTED_TEST_DEVICE_LOST)
+// and exits cleanly, once per process. Any other result returns at once.
 void vk_device_fault_report(VkResult r);
+// CRAFTED_TEST_DEVICE_LOST=1: the device-lost handler runs cleanly at the first present (vk_mem_census).
+void vk_device_simulate_lost(void);
+// 1 once the device-lost handler started (oom.c gives up its memory wait instead of stalling on a dead device).
+int vk_device_lost(void);
+// What the runtime was doing when the fault happened (vk_memory.c notes submissions and presents), lock-free reader.
+void vk_device_note_step(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+const char *vk_device_last_step(void);
 
 // ---- window and present (gfx_present.c). Host threads only.
 // vk_present_image: blits the crop rectangle {x, y, w, h} of src (NULL, or w/h <= 0: the whole w x h image), scaled
@@ -225,8 +234,20 @@ void vk_mem_census(uint64_t frame);               // at each present: pool censu
                                                   // with CRAFTED_TRACE=perf, every 1800 frames
 // VRAM in use and its budget, summed over the DEVICE_LOCAL heaps. exact 1: VK_EXT_memory_budget (the whole process),
 // 0: this allocator's own allocations against the heap sizes. 0 when unknown. Where device memory takes host memory
-// (vk_mem_host_room) the budget is at most the use plus that room.
+// (vk_mem_host_room) the budget is at most the use plus that room. CRAFTED_VRAM_LIMIT_MIB and the test override
+// CRAFTED_TEST_VRAM_CAP_MB (vk_mem_low_vram_init) both cap the budget.
 int vk_mem_vram(uint64_t *used, uint64_t *budget, int *exact);
+// Session peaks of vk_mem_vram's used and budget, for the diagnostics of a device loss.
+void vk_mem_vram_peaks(uint64_t *used_peak, uint64_t *budget_peak);
+// CRAFTED_TEST_VRAM_CAP_MB in bytes (0 when unset or not positive): overrides the detected device-local heap total and
+// budget to that many MiB, so the Low VRAM profile and the budget cap are testable on a larger card.
+uint64_t vk_mem_test_vram_cap(void);
+// Low VRAM detection (vk_device.c calls this once the device exists): queries the DEVICE_LOCAL heap total and
+// VK_EXT_memory_budget; below 3840 MiB, and with no explicit graphics setting in the environment or settings.ini,
+// applies the Low VRAM profile as runtime overrides (CRAFTED_SCENE_SCALE=75, CRAFTED_UPSCALER=fsr, CRAFTED_AA=off,
+// CRAFTED_DOF=off, CRAFTED_DYNAMIC_RES=1) without writing settings.ini.
+void vk_mem_low_vram_init(void);
+int vk_mem_low_vram_profile(void);   // 1 when the Low VRAM profile was applied automatically
 // Bytes the system can still give device memory beyond a reserve (CRAFTED_MEM_RESERVE_MIB) where device memory takes host
 // memory: a UMA GPU (commit and physical memory), or a discrete GPU whose device-local memory took process commit in
 // vk_mem_host_probe (commit). UINT64_MAX elsewhere.
@@ -462,6 +483,7 @@ void vk_texture_stats(uint64_t *images, uint64_t *uploads, uint64_t *reuploads);
 // (images not bound into pool memory).
 typedef struct { uint64_t live, released, own_live, own_released, bytes_live, bytes_released; } VkTexCensus;
 void vk_texture_census(VkTexCensus *s);
+uint64_t vk_texture_released_bytes(void);   // own memory of the released texture entries (eviction headroom)
 void vk_texture_released_log(uint64_t frame);       // mem: released lines of vram_log
 void vk_texture_shutdown(void);                     // vk_mem_shutdown calls it
 void vk_texture_new_submit(void);                   // a queue submit starts: draw bindings check storage again

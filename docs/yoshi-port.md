@@ -1772,3 +1772,43 @@ English fallback, OS locale auto-detection, live switching, and automated key-pa
 - Integrity: `prefs_test.py` passed (`locale table: 354 keys, 0/0/0/0 errors`), `nvn_tex_test.py` passed,
   `tools/build_shaders.py --check` RC 0, `tools/build_glyphs.py --check` OK (85 masks), `--selftest` and
   `--probe-loader` 0 failures, `tools/check_content.py` RC 0, `git diff --check` RC 0.
+
+## Item 12 results (2026-12-28, Low VRAM protection < 4 GB, issue #2)
+
+Objective: protect GPUs with less than 4 GB of VRAM without degrading 4 GB GPUs, add preventive VRAM-budget
+scale-down with hysteresis, and provide structured diagnostics plus a friendly EN/ES dialog on
+`VK_ERROR_DEVICE_LOST`.
+
+### Implementation
+
+- **Startup `< 4 GB` detection** (`runtime/vk_memory.c`, `runtime/vk_device.c`, `runtime/cfg.c/.h`): queries
+  `DEVICE_LOCAL` heap total and `VK_EXT_memory_budget` at init. Threshold is `device_local_heap < 3840 MiB`
+  (a real 4 GiB GTX 1650 reports 4149 MiB heap / ~3543 MiB WDDM budget and does not falsely trigger). When
+  `< 3840 MiB` and the user has no explicit graphics overrides in `settings.ini` or environment, runtime-only
+  overrides (`cfg_override_set()`, never written to `settings.ini`) apply `SCENE_SCALE=75`, `UPSCALER=fsr`,
+  `AA=off`, `DOF=off`, `DYNAMIC_RES=1`. Opt-in `CRAFTED_TEST_VRAM_CAP_MB` caps heap and budget for testing.
+- **Preventive scale-down with hysteresis** (`runtime/gfx_res.c`, `runtime/vk_memory.c`, `runtime/vk_texture.c`):
+  samples every 8 presents; steps down by `0.88x` after 12 consecutive samples >= `91%` (cooldown 24 samples),
+  and restores only after 24 consecutive samples < `78%` (cooldown 16 samples). Bounds dynamic resolution
+  scale-up via `vram_ceiling`.
+- **Friendly `VK_ERROR_DEVICE_LOST`** (`runtime/vk_device.c`, `runtime/oom.c`, `runtime/locale.h`,
+  `installer/src/locale.h`): logs structured diagnostics (GPU, VRAM used/budget/peak, window size, scene scale,
+  last step), shows a localized UTF-16 `MessageBoxW` (skipped in headless/automated runs), flushes saves, and
+  exits cleanly. Opt-in `CRAFTED_TEST_DEVICE_LOST=1` triggers the handler at present 1.
+
+### Verification
+
+- Build: `yoshi_game.exe` and `CraftedRecomp.exe` 0 warnings.
+- Simulated tests on GTX 1650 (`C:\research\item12\test_item12.py`):
+  - `2048 MiB` and `3072 MiB` clean profiles: Low VRAM profile applied, 0 errors.
+  - `2048 MiB` with `scene_scale = 90` in `settings.ini`: manual settings preserved, 0 errors.
+  - Normal 4 GB GTX 1650 (4149 MiB heap / 3543 MiB budget): Low VRAM mode not triggered.
+  - `384 MiB` pressure test (320 frames): preventive scale-down `100% -> 88%` at 95% usage, 0 errors.
+  - `CRAFTED_TEST_DEVICE_LOST=1` (EN and ES): diagnostics logged, clean exit `rc=0`.
+- Non-regression benchmarks (GTX 1650, Rail-Yard Run 2404 f, 1800-2404, FSR 1 80):
+  - `1080p 60 FIFO`: 60.0 fps mean, 1% low 42.1, p99 23.75 ms, GPU 6.19/6.80 ms, VRAM peak 1547 / 3534 MiB (44%).
+  - `1440p 60 FIFO`: 58.2 fps mean (one isolated 103.49 ms hitch), GPU 9.48/10.47 ms, VRAM peak 2092 / 3534 MiB (59%).
+- Integrity: `--selftest` and `--probe-loader` 0 failures, `prefs_test.py` (`356 keys, 0/0/0/0 errors`),
+  `nvn_tex_test.py` OK, `build_shaders.py --check` RC 0, `build_glyphs.py --check` OK (85 masks), Blood
+  `0.0.22` `25/25 passed`, `CRAFTED_DESWIZZLE=check` 0 differ, `CRAFTED_BIND_INC=check` 0 mismatches,
+  `tools/check_content.py` RC 0, `git diff --check` RC 0.

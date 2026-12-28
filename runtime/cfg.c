@@ -45,7 +45,55 @@ static const char *file_get(const char *name) {
     return NULL;
 }
 
-// The value without the hot cache or file_lock: environment, then settings.ini, then the default.
+// Runtime-only overrides (automatic Low VRAM profile): names and values are never freed once published, as in
+// file_vals. file_lock serialises writers; readers take the count with acquire and the value pointer with acquire.
+#define OVR_MAX 32
+static struct { char name[64]; const char *volatile value; } ovr_vals[OVR_MAX];
+static volatile int32_t ovr_n;
+
+static const char *override_get(const char *name) {
+    int n = __atomic_load_n(&ovr_n, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < n; i++)
+        if (!strcmp(ovr_vals[i].name, name)) {
+            const char *v = __atomic_load_n(&ovr_vals[i].value, __ATOMIC_ACQUIRE);
+            return v && *v ? v : NULL;
+        }
+    return NULL;
+}
+
+const char *cfg_override_get(const char *name) { return override_get(name); }
+
+void cfg_override_set(const char *name, const char *value) {
+    if (!name || !*name || strlen(name) >= sizeof ovr_vals[0].name) return;
+    char *copy = value && *value ? strdup(value) : NULL;
+    if (value && *value && !copy) return;
+    plat_mutex_lock(&file_lock);
+    int n = ovr_n, slot = -1;
+    for (int i = 0; i < n; i++)
+        if (!strcmp(ovr_vals[i].name, name)) { slot = i; break; }
+    if (slot < 0) {
+        if (!copy || n == OVR_MAX) {
+            plat_mutex_unlock(&file_lock);
+            free(copy);
+            return;
+        }
+        slot = n;
+        snprintf(ovr_vals[slot].name, sizeof ovr_vals[slot].name, "%s", name);
+        __atomic_store_n(&ovr_vals[slot].value, copy, __ATOMIC_RELEASE);
+        __atomic_store_n(&ovr_n, n + 1, __ATOMIC_RELEASE);
+    } else {
+        __atomic_store_n(&ovr_vals[slot].value, copy, __ATOMIC_RELEASE);   // old string stays valid for readers
+    }
+    __atomic_fetch_add(&cfg_gen, 1, __ATOMIC_RELEASE);
+    plat_mutex_unlock(&file_lock);
+    rt_log("cfg: runtime override %s=%s (settings.ini unchanged)", name, copy ? copy : "");
+}
+
+int cfg_explicit(const char *name) {
+    return cfg_from_env(name) || file_get(name) != NULL;
+}
+
+// The value without the hot cache or file_lock: environment, then settings.ini, then a runtime override, then the default.
 static const char *cfg_value_raw(const char *name) {
     const char *v = cfg_get(name);
     return v ? v : cfg_default(name);
@@ -166,7 +214,8 @@ int cfg_set(const char *name, const char *value) {
 const char *cfg_get(const char *name) {
     const char *v = getenv(name);
     if (v && *v) return v;
-    return file_get(name);
+    v = file_get(name);
+    return v ? v : override_get(name);
 }
 
 const char *cfg_file_get(const char *name) { return file_get(name); }
@@ -195,6 +244,7 @@ const char *cfg_value(const char *name) {
     const char *env = getenv(name);
     int from_env = env && *env;
     const char *v = from_env ? env : file_get(name);
+    if (!v) v = override_get(name);
     if (!v) v = cfg_default(name);
     plat_mutex_lock(&file_lock);
     uint32_t g2 = __atomic_load_n(&cfg_gen, __ATOMIC_ACQUIRE);
@@ -202,6 +252,7 @@ const char *cfg_value(const char *name) {
         env = getenv(name);
         from_env = env && *env;
         v = from_env ? env : file_get(name);
+        if (!v) v = override_get(name);
         if (!v) v = cfg_default(name);
     }
     if (strlen(name) >= sizeof val_cache[0].name) {

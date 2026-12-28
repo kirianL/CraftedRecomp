@@ -240,6 +240,8 @@ typedef enum {
     UI_NOTICE_DLSS_DL_FAILED,
     UI_ERR_START_GAME,
     UI_ERR_GAME_EXIT,
+    UI_ERR_DEVICE_LOST_TITLE,
+    UI_ERR_DEVICE_LOST_BODY,
     UI_NO_LOG,
     UI_TAB_DISPLAY,
     UI_TAB_GRAPHICS,
@@ -604,6 +606,8 @@ static inline const char *ui_key_name(UiKey k) {
         "ui.task.notice_dlss_dl_failed",   // UI_NOTICE_DLSS_DL_FAILED
         "ui.task.err_start_game",   // UI_ERR_START_GAME
         "ui.task.err_game_exit",   // UI_ERR_GAME_EXIT
+        "ui.err.device_lost.title",   // UI_ERR_DEVICE_LOST_TITLE
+        "ui.err.device_lost.body",   // UI_ERR_DEVICE_LOST_BODY
         "ui.task.no_log",   // UI_NO_LOG
         "schema.tab.display",   // UI_TAB_DISPLAY
         "schema.tab.graphics",   // UI_TAB_GRAPHICS
@@ -964,6 +968,8 @@ static inline const char *ui_en_text(UiKey k) {
         "DLSS could not be downloaded; FSR stands in for it.",
         "cannot start %s",
         "the game stopped with exit code %lld (0x%llx). The end of game/logs/yoshi_game.log:\n%s",
+        "Graphics device lost",
+        "The graphics driver stopped responding (VK_ERROR_DEVICE_LOST). Try lowering the resolution or graphics preset, or launch with Safe Display enabled. Diagnostic details were written to the log.",
         "(no log)",
         "Display",
         "Graphics",
@@ -1324,6 +1330,8 @@ static inline const char *ui_es_text(UiKey k) {
         "No se pudo descargar DLSS; FSR hace sus veces.",
         "no se puede iniciar %s",
         "el juego se detuvo con código de salida %lld (0x%llx). Final de game/logs/yoshi_game.log:\n%s",
+        "Se perdió el dispositivo gráfico",
+        "El controlador gráfico dejó de responder (VK_ERROR_DEVICE_LOST). Prueba a bajar la resolución o el preajuste gráfico, o inicia con Pantalla segura activada. Los detalles de diagnóstico se guardaron en el registro.",
         "(sin registro)",
         "Pantalla",
         "Gráficos",

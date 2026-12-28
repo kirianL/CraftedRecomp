@@ -638,6 +638,17 @@ static volatile uint64_t mirror_frame;   // the frame vk_mem_census last saw, fo
 
 void vk_mem_census(uint64_t frame) {
     mirror_frame = frame;
+    vk_device_note_step("present frame %llu", (unsigned long long)frame);
+    // CRAFTED_TEST_DEVICE_LOST=1 (opt-in): run the friendly device-lost path at the first present.
+    static volatile int32_t lost_checked;
+    if (!__atomic_exchange_n(&lost_checked, 1, __ATOMIC_RELAXED)) {
+        const char *tl = cfg_get("CRAFTED_TEST_DEVICE_LOST");
+        if (tl && *tl && strcmp(tl, "0")) {
+            rt_log("vram: CRAFTED_TEST_DEVICE_LOST=%s: simulating VK_ERROR_DEVICE_LOST at present frame %llu", tl,
+                   (unsigned long long)frame);
+            vk_device_simulate_lost();
+        }
+    }
     static uint64_t window_start;
     if ((rt_trace & RT_TRACE_PERF) && frame % 600 == 0) vram_log(frame);
     if (vk_mem_census_on) dirty_frame(frame);
@@ -719,6 +730,93 @@ static uint64_t vram_limit(void) {
         if (limit) rt_log("mem: device-local budget limited to %lld MiB (CRAFTED_VRAM_LIMIT_MIB)", (long long)(limit >> 20));
     }
     return (uint64_t)limit;
+}
+
+// CRAFTED_TEST_VRAM_CAP_MB (opt-in, disabled by default): overrides the detected device-local heap total and budget
+// to this many MiB, so the Low VRAM profile and the VRAM pressure scale-down can be exercised on a larger card (a
+// 4 GB GTX 1650). It also caps the effective budget vk_mem_vram reports.
+static uint64_t vram_test_cap(void) {
+    static int64_t cap = -1;
+    if (cap < 0) {
+        const char *s = cfg_get("CRAFTED_TEST_VRAM_CAP_MB");
+        unsigned long long mb = s && *s ? strtoull(s, NULL, 10) : 0;
+        if (mb > (UINT64_MAX >> 20)) mb = UINT64_MAX >> 20;
+        cap = (int64_t)(mb << 20);
+        if (cap) rt_log("vram: device-local heap and budget capped to %llu MiB for testing (CRAFTED_TEST_VRAM_CAP_MB)",
+                        mb);
+    }
+    return (uint64_t)cap;
+}
+
+uint64_t vk_mem_test_vram_cap(void) { return vram_test_cap(); }
+
+// The device-local heap total and the VK_EXT_memory_budget (or the heap total without it) the driver reports for the
+// whole process, before any test cap.
+static uint64_t device_local_heap_bytes(const VkCtx *c) {
+    uint64_t total = 0;
+    for (uint32_t h = 0; h < c->mem_props.memoryHeapCount && h < VK_MAX_MEMORY_HEAPS; h++)
+        if (c->mem_props.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+            total += c->mem_props.memoryHeaps[h].size;
+    return total;
+}
+
+static uint64_t device_local_budget_bytes(const VkCtx *c) {
+    if (c->has_memory_budget) {
+        VkPhysicalDeviceMemoryBudgetPropertiesEXT b = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+        VkPhysicalDeviceMemoryProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, .pNext = &b};
+        vkGetPhysicalDeviceMemoryProperties2(c->phys, &p2);
+        uint64_t total = 0;
+        for (uint32_t h = 0; h < p2.memoryProperties.memoryHeapCount && h < VK_MAX_MEMORY_HEAPS; h++)
+            if (p2.memoryProperties.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+                total += b.heapBudget[h];
+        if (total) return total;
+    }
+    return device_local_heap_bytes(c);
+}
+
+// Below 3840 MiB of device-local heap the Low VRAM profile applies automatically. A real 4 GiB card (4096 MiB heap,
+// even with a WDDM budget near 3.3-3.5 GiB) is not below the line, so it keeps its normal defaults.
+#define LOW_VRAM_HEAP_MAX ((uint64_t)3840 << 20)
+static volatile int32_t low_vram_profile;
+
+int vk_mem_low_vram_profile(void) { return __atomic_load_n(&low_vram_profile, __ATOMIC_RELAXED); }
+
+static const char *const low_vram_keys[] = {
+    "CRAFTED_SCENE_SCALE", "CRAFTED_UPSCALER", "CRAFTED_AA", "CRAFTED_DOF",
+    "CRAFTED_SHADOWS", "CRAFTED_BLOOM", "CRAFTED_DYNAMIC_RES",
+};
+
+// vk_device.c calls this after the logical device exists. Sets the Low VRAM profile as runtime overrides only (never
+// writes settings.ini), and only when the user has not saved or set any of the graphics settings explicitly.
+void vk_mem_low_vram_init(void) {
+    VkCtx *c = vk_ctx();
+    if (!c) return;
+    uint64_t heap = device_local_heap_bytes(c), budget = device_local_budget_bytes(c), cap = vram_test_cap();
+    if (cap) heap = budget = cap;   // the test override replaces both the detected heap and the budget
+    rt_log("vram: device-local heap %llu MiB, budget %llu MiB (%s)", (unsigned long long)(heap >> 20),
+           (unsigned long long)(budget >> 20), c->props.deviceName);
+    if (heap >= LOW_VRAM_HEAP_MAX) return;
+    char explicit_keys[256];
+    size_t k = 0;
+    explicit_keys[0] = 0;
+    for (size_t i = 0; i < sizeof low_vram_keys / sizeof *low_vram_keys; i++)
+        if (cfg_explicit(low_vram_keys[i]) && k < sizeof explicit_keys - 32)
+            k += (size_t)snprintf(explicit_keys + k, sizeof explicit_keys - k, "%s%s", k ? "," : "",
+                                  low_vram_keys[i] + 8);
+    if (k) {
+        rt_log("vram: low-VRAM GPU detected (%s, %llu MiB device-local, %llu MiB budget); manual graphics settings "
+               "preserved (%s)", c->props.deviceName, (unsigned long long)(heap >> 20),
+               (unsigned long long)(budget >> 20), explicit_keys);
+        return;
+    }
+    rt_log("vram: low-VRAM GPU detected (%s, %llu MiB device-local, %llu MiB budget), applying Low VRAM profile",
+           c->props.deviceName, (unsigned long long)(heap >> 20), (unsigned long long)(budget >> 20));
+    cfg_override_set("CRAFTED_SCENE_SCALE", "75");
+    cfg_override_set("CRAFTED_UPSCALER", "fsr");
+    cfg_override_set("CRAFTED_AA", "off");
+    cfg_override_set("CRAFTED_DOF", "off");
+    cfg_override_set("CRAFTED_DYNAMIC_RES", "1");
+    __atomic_store_n(&low_vram_profile, 1, __ATOMIC_RELAXED);
 }
 
 // Device memory that takes host memory. A UMA GPU's memory is the machine's RAM. On Windows the AMD driver charges
@@ -807,11 +905,17 @@ static void vram_peak_note(uint64_t used, uint64_t budget) {
     }
 }
 
+void vk_mem_vram_peaks(uint64_t *used_peak, uint64_t *budget_peak) {
+    if (used_peak) *used_peak = __atomic_load_n(&vram_peak_used, __ATOMIC_RELAXED);
+    if (budget_peak) *budget_peak = __atomic_load_n(&vram_peak_budget, __ATOMIC_RELAXED);
+}
+
 int vk_mem_vram(uint64_t *used, uint64_t *budget, int *exact) {
     VkCtx *c = vk_ctx();
     *used = *budget = 0, *exact = 0;
     if (!c) return 0;
-    uint64_t limit = vram_limit();
+    uint64_t limit = vram_limit(), tcap = vram_test_cap();
+    if (tcap && (!limit || tcap < limit)) limit = tcap;
     const VkPhysicalDeviceMemoryProperties *mp = &c->mem_props;
     if (c->has_memory_budget) {
         VkPhysicalDeviceMemoryBudgetPropertiesEXT b = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
@@ -3194,7 +3298,12 @@ uint64_t vk_upload_flush(int wait) {
     }
     if (c && wait) {
         while (ninflight && done_seq < seq) {
-            vkWaitForFences(c->device, 1, &inflight[0].fence, VK_TRUE, UINT64_MAX);
+            vk_device_note_step("upload batch wait seq %llu", (unsigned long long)seq);
+            VkResult wr = vkWaitForFences(c->device, 1, &inflight[0].fence, VK_TRUE, UINT64_MAX);
+            if (wr == VK_ERROR_DEVICE_LOST) {
+                vk_device_fault_report(wr);
+                rt_fatal("vk: upload wait failed (%d)", (int)wr);
+            }
             retire(c, 0);
         }
     }
@@ -3270,6 +3379,7 @@ void vk_mem_fault_log(void) {
 }
 
 void vk_mem_note_fence(uint64_t timeline_value) {
+    vk_device_note_step("submit value %llu", (unsigned long long)timeline_value);
     plat_once(&cmd_once, cmd_init, NULL);
     plat_rmutex_lock(&cmd_lock);
     if (timeline_value > __atomic_load_n(&tl_noted, __ATOMIC_RELAXED))

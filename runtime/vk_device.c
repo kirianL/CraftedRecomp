@@ -3,12 +3,26 @@
 // Ported from LAS Recomp, runtime/nvn/vulkan/device.c:33-330
 // (https://github.com/peiikai/LASRecomp @ da35b83a9611d046a9a681aae668d7085954d37f, MIT, Copyright (c) 2026 Peiikai),
 // without SDL. The VMA implementation is runtime/vk_vma.cpp (VMA is C++ only).
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 #include "cfg.h"
+#include "fs.h"
+#include "gfx_wsys.h"
 #include "host.h"
+#include "locale.h"
 #include "memx.h"
 #include "vk.h"
 #include "vk_dlss.h"
@@ -515,7 +529,7 @@ int vk_init(void) {
     if (!g_ready) {
         memset(&g_vk, 0, sizeof g_vk);
         if (create_instance() && pick_device() && create_device())
-            g_ready = 1, vk_mem_host_probe(), vk_upload_pools_init();
+            g_ready = 1, vk_mem_low_vram_init(), vk_mem_host_probe(), vk_upload_pools_init();
         else destroy_all();
     }
     int ok = g_ready;
@@ -544,54 +558,174 @@ static const char *fault_address_type(VkDeviceFaultAddressTypeEXT t) {
     }
 }
 
-// The query runs once per process. Threads that hit the loss at the same time wait on the lock until it is logged, so
-// none of them reaches its rt_fatal and ends the process before the report is written.
-void vk_device_fault_report(VkResult r) {
+// ---- last operation / step (shown in the device-lost diagnostics)
+static PlatMutex g_step_lock = PLAT_MUTEX_INIT;
+static char g_step[160] = "startup";
+static volatile int32_t g_device_lost;
+
+int vk_device_lost(void) { return __atomic_load_n(&g_device_lost, __ATOMIC_ACQUIRE); }
+
+void vk_device_note_step(const char *fmt, ...) {
+    char buf[160];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    plat_mutex_lock(&g_step_lock);
+    memcpy(g_step, buf, sizeof g_step);
+    g_step[sizeof g_step - 1] = 0;
+    plat_mutex_unlock(&g_step_lock);
+}
+
+const char *vk_device_last_step(void) {
+    static _Thread_local char copy[160];
+    plat_mutex_lock(&g_step_lock);
+    memcpy(copy, g_step, sizeof copy);
+    plat_mutex_unlock(&g_step_lock);
+    return copy;
+}
+
+// Localized text for key, with an English fallback when the key is not in locale.h yet.
+static const char *dl_text(const char *key, const char *fallback_en) {
+    const char *s = locale_t(key);
+    return s && strcmp(s, key) ? s : fallback_en;
+}
+
+// Automated or headless runs must not wait on a modal dialog.
+static int dl_dialog_suppressed(const char **why) {
+    const RtConfig *rc = rt_config();
+    if (rc && (rc->null_gfx || rc->frames)) {
+        *why = rc->null_gfx ? "--null-gfx" : "--frames automated run";
+        return 1;
+    }
+    const char *af = cfg_get("CRAFTED_ASSUME_FOCUS");   // explicit in the environment or settings.ini (not the default)
+    if (af && *af && strcmp(af, "0") && !cfg_ci_eq(af, "off") && !cfg_ci_eq(af, "false") && !cfg_ci_eq(af, "no")) {
+        *why = "CRAFTED_ASSUME_FOCUS=1";
+        return 1;
+    }
+    const char *tl = cfg_get("CRAFTED_TEST_DEVICE_LOST");
+    if (tl && *tl && strcmp(tl, "0")) {
+        *why = "CRAFTED_TEST_DEVICE_LOST test";
+        return 1;
+    }
+    return 0;
+}
+
+#ifdef _WIN32
+static wchar_t *dl_wide(const char *s) {
+    int n = MultiByteToWideChar(CP_UTF8, 0, s && *s ? s : "", -1, NULL, 0);
+    if (n <= 0) n = 1;
+    wchar_t *w = calloc((size_t)n, sizeof *w);
+    if (!w) return NULL;
+    if (MultiByteToWideChar(CP_UTF8, 0, s && *s ? s : "", -1, w, n) <= 0) w[0] = 0;
+    return w;
+}
+#endif
+
+// VK_ERROR_DEVICE_LOST: once per process, log the fault report and structured diagnostics, show a friendly native
+// dialog (unless automated/headless), then exit cleanly. Holds the lock so other threads that hit the loss wait for
+// the exit instead of reaching rt_fatal before the report is written.
+static _Noreturn void device_lost_once(int simulated) {
     static PlatMutex lock = PLAT_MUTEX_INIT;
     static int done;
-    if (r != VK_ERROR_DEVICE_LOST) return;
     plat_mutex_lock(&lock);
-    if (done) { plat_mutex_unlock(&lock); return; }
-    done = 1;
-    vk_mem_fault_log();
-    vk_exec_pool_journal_log();
-    VkCtx *c = vk_ctx();
-    PFN_vkGetDeviceFaultInfoEXT get =
-        c && c->has_device_fault ? (PFN_vkGetDeviceFaultInfoEXT)vkGetDeviceProcAddr(c->device, "vkGetDeviceFaultInfoEXT")
-                                 : NULL;
-    if (!get) {
-        rt_log("vk: device lost; no fault report (VK_EXT_device_fault %s)", c && c->has_device_fault ? "has no entry point"
-                                                                                                    : "not enabled");
+    if (done) {
         plat_mutex_unlock(&lock);
-        return;
+        for (;;) plat_sleep_ms(1000);   // unreachable: the first caller exits the process
     }
-    VkDeviceFaultCountsEXT n = {.sType = VK_STRUCTURE_TYPE_DEVICE_FAULT_COUNTS_EXT};
-    VkResult q = get(c->device, &n, NULL);
-    VkDeviceFaultAddressInfoEXT *ai = calloc(n.addressInfoCount + 1, sizeof *ai);
-    VkDeviceFaultVendorInfoEXT *vi = calloc(n.vendorInfoCount + 1, sizeof *vi);
-    VkDeviceFaultInfoEXT info = {.sType = VK_STRUCTURE_TYPE_DEVICE_FAULT_INFO_EXT, .pAddressInfos = ai, .pVendorInfos = vi};
-    uint64_t binary = n.vendorBinarySize;
-    n.vendorBinarySize = 0;   // the vendor binary is not fetched; its size alone is logged
-    if (q == VK_SUCCESS && ai && vi) q = get(c->device, &n, &info);
-    if (q != VK_SUCCESS && q != VK_INCOMPLETE) {
-        rt_log("vk: device lost; vkGetDeviceFaultInfoEXT failed (%d)", (int)q);
+    done = 1;
+    __atomic_store_n(&g_device_lost, 1, __ATOMIC_RELEASE);
+    if (!simulated) {
+        vk_mem_fault_log();
+        vk_exec_pool_journal_log();
+    }
+    VkCtx *c = vk_ctx();
+    if (simulated) {
+        rt_log("vk: device lost (simulated with CRAFTED_TEST_DEVICE_LOST)");
     } else {
-        rt_log("vk: device fault: \"%s\" (%u address infos, %u vendor infos, vendor binary %llu bytes)", info.description,
-               n.addressInfoCount, n.vendorInfoCount, (unsigned long long)binary);
-        // The faulting access lies in the precision-aligned range around the reported address.
-        for (uint32_t i = 0; i < n.addressInfoCount; i++) {
-            rt_log("vk: device fault address %u: %s at %#llx, precision %#llx", i, fault_address_type(ai[i].addressType),
-                   (unsigned long long)ai[i].reportedAddress, (unsigned long long)ai[i].addressPrecision);
-            ab_report(ai[i].reportedAddress, ai[i].addressPrecision);
+        PFN_vkGetDeviceFaultInfoEXT get =
+            c && c->has_device_fault ? (PFN_vkGetDeviceFaultInfoEXT)vkGetDeviceProcAddr(c->device, "vkGetDeviceFaultInfoEXT")
+                                     : NULL;
+        if (!get) {
+            rt_log("vk: device lost; no fault report (VK_EXT_device_fault %s)",
+                   c && c->has_device_fault ? "has no entry point" : "not enabled");
+        } else {
+            VkDeviceFaultCountsEXT n = {.sType = VK_STRUCTURE_TYPE_DEVICE_FAULT_COUNTS_EXT};
+            VkResult q = get(c->device, &n, NULL);
+            VkDeviceFaultAddressInfoEXT *ai = calloc(n.addressInfoCount + 1, sizeof *ai);
+            VkDeviceFaultVendorInfoEXT *vi = calloc(n.vendorInfoCount + 1, sizeof *vi);
+            VkDeviceFaultInfoEXT info = {.sType = VK_STRUCTURE_TYPE_DEVICE_FAULT_INFO_EXT, .pAddressInfos = ai,
+                                         .pVendorInfos = vi};
+            uint64_t binary = n.vendorBinarySize;
+            n.vendorBinarySize = 0;   // the vendor binary is not fetched; its size alone is logged
+            if (q == VK_SUCCESS && ai && vi) q = get(c->device, &n, &info);
+            if (q != VK_SUCCESS && q != VK_INCOMPLETE) {
+                rt_log("vk: device lost; vkGetDeviceFaultInfoEXT failed (%d)", (int)q);
+            } else {
+                rt_log("vk: device fault: \"%s\" (%u address infos, %u vendor infos, vendor binary %llu bytes)",
+                       info.description, n.addressInfoCount, n.vendorInfoCount, (unsigned long long)binary);
+                // The faulting access lies in the precision-aligned range around the reported address.
+                for (uint32_t i = 0; i < n.addressInfoCount; i++) {
+                    rt_log("vk: device fault address %u: %s at %#llx, precision %#llx", i,
+                           fault_address_type(ai[i].addressType), (unsigned long long)ai[i].reportedAddress,
+                           (unsigned long long)ai[i].addressPrecision);
+                    ab_report(ai[i].reportedAddress, ai[i].addressPrecision);
+                }
+                for (uint32_t i = 0; i < n.vendorInfoCount; i++)
+                    rt_log("vk: device fault vendor info %u: \"%s\" code %#llx data %#llx", i, vi[i].description,
+                           (unsigned long long)vi[i].vendorFaultCode, (unsigned long long)vi[i].vendorFaultData);
+            }
+            free(ai);
+            free(vi);
         }
-        for (uint32_t i = 0; i < n.vendorInfoCount; i++)
-            rt_log("vk: device fault vendor info %u: \"%s\" code %#llx data %#llx", i, vi[i].description,
-                   (unsigned long long)vi[i].vendorFaultCode, (unsigned long long)vi[i].vendorFaultData);
     }
-    free(ai);
-    free(vi);
-    plat_mutex_unlock(&lock);
+    // Structured diagnostics: GPU, VRAM used / budget / peak, window resolution, active scene scale, last step.
+    uint64_t used = 0, budget = 0, peak = 0, peak_budget = 0;
+    int exact = 0;
+    if (c) vk_mem_vram(&used, &budget, &exact);
+    vk_mem_vram_peaks(&peak, &peak_budget);
+    int ww = 0, wh = 0;
+    wsys_client_size(&ww, &wh);
+    if (ww <= 0 || wh <= 0) gfx_cfg_window_size(&ww, &wh);
+    float scene = gfx_res_scene_scale();
+    const char *conf = cfg_get("CRAFTED_SCENE_SCALE");
+    if (!conf || !*conf) conf = cfg_override_get("CRAFTED_SCENE_SCALE");
+    if (!conf || !*conf) conf = "100";
+    rt_log("device lost diagnostics: gpu=\"%s\"; vram_used=%.0f MiB; vram_budget=%.0f MiB; vram_peak=%.0f MiB; "
+           "vram_peak_budget=%.0f MiB; window=%dx%d; scene_scale=%.2f; configured_scene_scale=%s%%; last_step=%s",
+           c ? c->props.deviceName : "none", used / 1048576.0, budget / 1048576.0, peak / 1048576.0,
+           peak_budget / 1048576.0, ww, wh, (double)scene, conf, vk_device_last_step());
+    const char *skip_why = NULL;
+    if (dl_dialog_suppressed(&skip_why)) {
+        rt_log("device lost: dialog skipped (%s); exiting", skip_why);
+    } else {
+        const char *title = dl_text("err.device_lost.title", "Graphics device lost");
+        const char *body = dl_text("err.device_lost.body",
+            "The graphics driver stopped responding (VK_ERROR_DEVICE_LOST). Try lowering the resolution or graphics "
+            "preset, or launch with Safe Display enabled. Diagnostic details were written to the log.");
+        rt_log("device lost: showing dialog: %s", title);
+#ifdef _WIN32
+        wchar_t *wt = dl_wide(title), *wb = dl_wide(body);
+        if (wt && wb) MessageBoxW(NULL, wb, wt, MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST);
+        else rt_log("device lost: could not convert the dialog text to UTF-16");
+        free(wt);
+        free(wb);
+#else
+        rt_log("device lost: %s: %s", title, body);
+#endif
+        rt_log("device lost: dialog dismissed; exiting");
+    }
+    fs_save_flush_ms(2000);
+    fflush(stdout);
+    fflush(stderr);
+    plat_exit(0);
 }
+
+void vk_device_fault_report(VkResult r) {
+    if (r == VK_ERROR_DEVICE_LOST) device_lost_once(0);
+}
+
+void vk_device_simulate_lost(void) { device_lost_once(1); }
 
 int vk_selftest(void) {
     if (!vk_init()) return 1;

@@ -21,8 +21,15 @@ int cfg_save(const CfgEdit *edits, int count);
 int cfg_from_env(const char *name);
 // Logs the CRAFTED_* variables the environment sets. Called once at start.
 void cfg_init(void);
-// The setting's value: the environment's, else settings.ini's, else the default in cfg.c's table (on a Steam Deck
-// its Deck table first, Linux only); "" for a key without a row.
+// Runtime-only overrides (not written to settings.ini), for automatic profiles such as Low VRAM. Precedence is the
+// environment, then settings.ini, then the override, then the default in cfg.c's table. Setting one bumps the cache
+// generation so later reads pick it up; an empty or NULL value removes it.
+void cfg_override_set(const char *name, const char *value);
+const char *cfg_override_get(const char *name);
+// 1 when the environment or settings.ini sets name (non-empty), so a manual setting wins over an automatic profile.
+int cfg_explicit(const char *name);
+// The setting's value: the environment's, else settings.ini's, else a runtime override, else the default in cfg.c's
+// table (on a Steam Deck its Deck table first, Linux only); "" for a key without a row.
 const char *cfg_value(const char *name);
 // Restart-only settings as read by cfg_load, even after a menu edit.
 const char *cfg_start_value(const char *name);

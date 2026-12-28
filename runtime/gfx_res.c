@@ -25,11 +25,33 @@
 #define DYN_LOW 0.70
 #define DYN_AIM 0.82
 
+// Preventive VRAM protection (runs every present, with or without dynamic resolution): when VRAM use stays above 91%
+// of the budget after the regular texture eviction (vk_texture.c sweep_pressure), the 3D render scale steps down and
+// only returns toward the configured maximum after use stays below 78% for a while. Samples are taken every 8 presents.
+#define VRAM_SAMPLE_EVERY 8
+#define VRAM_HIGH 0.91
+#define VRAM_LOW 0.78
+#define VRAM_DOWN_SAMPLES 12   // 96 frames above 91% before a step down
+#define VRAM_UP_SAMPLES 24     // 192 frames below 78% before a step back up
+#define VRAM_DOWN_COOLDOWN 24  // 192 frames between step-downs
+#define VRAM_UP_COOLDOWN 16    // 128 frames between step-ups
+#define VRAM_DOWN_FACTOR 0.88f
+
 static PlatMutex res_lock = PLAT_MUTEX_INIT;
 static float cur_out = 1, cur_max = 1, cur_scene = 1;
+static volatile float cur_scene_pub = 1;   // lock-free copy for diagnostics (vk_device.c device-lost report)
 static int dyn_on;
 static uint64_t win_start, win_frames, hold_until;
 static double win_busy_ns;
+// VRAM protection state (res_lock): vram_ceiling is the highest scale the VRAM controller allows (cur_max until a
+// step down); the high and low runs count samples in a row above 91% and below 78%.
+static float vram_ceiling = 1;
+static uint32_t vram_seq, vram_high_run, vram_low_run, vram_down_hold, vram_up_hold;
+
+static void scene_set(float s) {
+    cur_scene = s;
+    __atomic_store_n(&cur_scene_pub, s, __ATOMIC_RELAXED);
+}
 
 static int console_height(void) { return ov_handheld() ? 720 : 1080; }
 
@@ -113,8 +135,14 @@ void gfx_res_apply(void) {
         perf_gpu_timing_force(dyn);
         win_start = win_frames = 0, win_busy_ns = 0;
         perf_gpu_busy_take();
+        vram_seq = vram_high_run = vram_low_run = vram_down_hold = vram_up_hold = 0;
     }
-    if (!dyn || max != cur_max || !dyn_on) cur_scene = max;
+    if (!dyn || max != cur_max || !dyn_on) {
+        scene_set(max);
+        vram_ceiling = max;
+    } else if (vram_ceiling > max || !(vram_ceiling > 0)) {
+        vram_ceiling = max;
+    }
     dyn_on = dyn, cur_out = out, cur_max = max;
     vk_texture_set_render_scale(cur_out, cur_scene);
     vk_texture_set_dof_scale(cfg_dof() == CFG_DOF_FULL);
@@ -128,9 +156,74 @@ static double budget_ns(void) {
     return 1e9 / hz;
 }
 
+// VRAM protection step (res_lock held). Queries the budget every VRAM_SAMPLE_EVERY presents, steps the 3D render scale
+// down after VRAM_DOWN_SAMPLES consecutive samples above VRAM_HIGH, and back up toward cur_max after VRAM_UP_SAMPLES
+// consecutive samples below VRAM_LOW, with cooldowns in between.
+static void vram_tick(void) {
+    vram_seq++;
+    if (vram_seq & (VRAM_SAMPLE_EVERY - 1)) return;
+    if (vram_down_hold) vram_down_hold--;
+    if (vram_up_hold) vram_up_hold--;
+    uint64_t used = 0, budget = 0;
+    int exact = 0;
+    if (!vk_mem_vram(&used, &budget, &exact) || !budget) {
+        vram_high_run = vram_low_run = 0;
+        return;
+    }
+    double ratio = (double)used / (double)budget;
+    if (ratio >= VRAM_HIGH) {
+        vram_high_run++, vram_low_run = 0;
+    } else if (ratio < VRAM_LOW) {
+        vram_low_run++, vram_high_run = 0;
+    } else {
+        vram_high_run = vram_low_run = 0;   // between the thresholds: neither run counts
+    }
+    float lo = cur_max * 0.5f;
+    if (lo < 0.25f) lo = 0.25f;
+    if (vram_high_run >= VRAM_DOWN_SAMPLES && !vram_down_hold && cur_scene > lo) {
+        float old = cur_scene, s = old * VRAM_DOWN_FACTOR;
+        s = roundf(s / DYN_STEP) * DYN_STEP;
+        if (s >= old) s = old - DYN_STEP;
+        if (s < lo) s = lo;
+        if (s < old) {
+            uint64_t rel = vk_texture_released_bytes();
+            rt_log("vram: pressure %.0f%% (%.0f of %.0f MiB) sustained above %.0f%%; 3D render scale %.0f%% -> %.0f%% "
+                   "(preventive; released textures hold %.0f MiB)", ratio * 100, used / 1048576.0, budget / 1048576.0,
+                   VRAM_HIGH * 100, old / cur_max * 100, s / cur_max * 100, rel / 1048576.0);
+            scene_set(s);
+            vram_ceiling = s;
+            vram_high_run = vram_low_run = 0;
+            vram_down_hold = VRAM_DOWN_COOLDOWN;
+            vram_up_hold = VRAM_UP_COOLDOWN;
+            hold_until = plat_now_ns() + DYN_HOLD_NS;
+            vk_texture_set_render_scale(cur_out, cur_scene);
+        }
+        return;
+    }
+    if (vram_low_run >= VRAM_UP_SAMPLES && !vram_up_hold && vram_ceiling < cur_max) {
+        float old = cur_scene, old_c = vram_ceiling;
+        float c = old_c + DYN_STEP, s = old + DYN_STEP;
+        if (c > cur_max) c = cur_max;
+        if (s > c) s = c;
+        if (s > old || c > old_c) {
+            rt_log("vram: pressure %.0f%% (%.0f of %.0f MiB) below %.0f%%; 3D render scale %.0f%% -> %.0f%% (restored)",
+                   ratio * 100, used / 1048576.0, budget / 1048576.0, VRAM_LOW * 100, old / cur_max * 100,
+                   s / cur_max * 100);
+            scene_set(s);
+            vram_ceiling = c;
+            vram_high_run = vram_low_run = 0;
+            vram_up_hold = VRAM_UP_COOLDOWN;
+            vram_down_hold = 0;
+            hold_until = plat_now_ns() + DYN_HOLD_NS;
+            vk_texture_set_render_scale(cur_out, cur_scene);
+        }
+    }
+}
+
 void gfx_res_frame(void) {
-    if (!__atomic_load_n(&dyn_on, __ATOMIC_RELAXED)) return;
     plat_mutex_lock(&res_lock);
+    vram_tick();   // preventive VRAM scale-down runs on every present, dynamic resolution or not
+    if (!__atomic_load_n(&dyn_on, __ATOMIC_RELAXED)) goto out;
     uint64_t now = plat_now_ns();
     if (!dyn_on) goto out;
     win_busy_ns += (double)perf_gpu_busy_take();
@@ -140,26 +233,22 @@ void gfx_res_frame(void) {
     double share = win_busy_ns / (double)win_frames / budget_ns();
     win_start = now, win_frames = 0, win_busy_ns = 0;
     if (now < hold_until || !(share > 0)) goto out;
-    float lo = cur_max * 0.5f, s = cur_scene;
+    float lo = cur_max * 0.5f, hi = vram_ceiling < cur_max ? vram_ceiling : cur_max, s = cur_scene;
     if (lo < 0.25f) lo = 0.25f;
+    if (hi < lo) hi = lo;
     if (share > DYN_HIGH && s > lo) s = (float)(s * sqrt(DYN_AIM / share));
-    else if (share < DYN_LOW && s < cur_max) s = (float)fmin(s * sqrt(DYN_AIM / share), s + 2 * DYN_STEP);
+    else if (share < DYN_LOW && s < hi) s = (float)fmin(s * sqrt(DYN_AIM / share), s + 2 * DYN_STEP);
     else goto out;
     s = roundf(s / DYN_STEP) * DYN_STEP;
-    s = s < lo ? lo : s > cur_max ? cur_max : s;
+    s = s < lo ? lo : s > hi ? hi : s;
     if (fabsf(s - cur_scene) < DYN_STEP / 2) goto out;
     rt_log("gfx: dynamic resolution: GPU busy %.0f%% of the frame, 3D render scale %.0f%% -> %.0f%%", share * 100,
            cur_scene * 100, s * 100);
-    cur_scene = s;
+    scene_set(s);
     hold_until = now + DYN_HOLD_NS;
     vk_texture_set_render_scale(cur_out, cur_scene);
 out:
     plat_mutex_unlock(&res_lock);
 }
 
-float gfx_res_scene_scale(void) {
-    plat_mutex_lock(&res_lock);
-    float s = cur_scene;
-    plat_mutex_unlock(&res_lock);
-    return s;
-}
+float gfx_res_scene_scale(void) { return __atomic_load_n(&cur_scene_pub, __ATOMIC_RELAXED); }

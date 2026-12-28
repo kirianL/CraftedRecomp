@@ -15,6 +15,7 @@
 
 #include "cfg.h"
 #include "host.h"
+#include "vk.h"
 #include "platform/platform.h"
 
 #define OOM_WAIT_MS 30000u
@@ -68,6 +69,11 @@ void rt_oom_request(void) { __atomic_store_n(&rt_oom_req, 1, __ATOMIC_RELEASE); 
 
 int rt_oom_wait(const char *what, uint64_t bytes, int (*retry)(void *arg), void *arg) {
     rt_oom_request();
+    // A lost graphics device makes every device allocation fail for good: do not stall for 30 s waiting on it.
+    if (vk_device_lost()) {
+        rt_log("%s of %llu bytes failed: graphics device lost, not waiting for memory", what, (unsigned long long)bytes);
+        return 0;
+    }
     static volatile int32_t reports;
     int report = plat_inc32(&reports) <= OOM_REPORTS;
     double proc, used, limit;
@@ -78,6 +84,11 @@ int rt_oom_wait(const char *what, uint64_t bytes, int (*retry)(void *arg), void 
     }
     uint64_t t0 = plat_now_ms();
     for (int n = 1; plat_now_ms() - t0 < OOM_WAIT_MS; n++) {
+        if (vk_device_lost()) {
+            rt_log("%s of %llu bytes: graphics device lost, giving up the wait after %llu ms", what,
+                   (unsigned long long)bytes, (unsigned long long)(plat_now_ms() - t0));
+            return 0;
+        }
         plat_sleep_ms(OOM_STEP_MS);
         if (retry(arg)) {
             if (report)

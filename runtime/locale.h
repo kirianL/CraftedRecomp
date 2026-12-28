@@ -439,6 +439,14 @@ static const LocaleEntry locale_table[] = {
     {"fmt.unavailable", "(unavailable)", "(no disponible)"},
     {"fmt.unavailable_tail", " (unavailable)", " (no disponible)"},
     {"fmt.got", "%s (got %s)", "%s (se obtuvo %s)"},
+
+    // ---- error panels
+    {"err.device_lost.title", "Graphics device lost", "Se perdió el dispositivo gráfico"},
+    {"err.device_lost.body",
+     "The graphics driver stopped responding (VK_ERROR_DEVICE_LOST). Try lowering the resolution or graphics preset, "
+     "or launch with Safe Display enabled. Diagnostic details were written to the log.",
+     "El controlador gráfico dejó de responder (VK_ERROR_DEVICE_LOST). Prueba a bajar la resolución o el preajuste "
+     "gráfico, o inicia con Pantalla segura activada. Los detalles de diagnóstico se guardaron en el registro."},
 };
 
 static inline int locale_entry_count(void) { return (int)(sizeof locale_table / sizeof locale_table[0]); }

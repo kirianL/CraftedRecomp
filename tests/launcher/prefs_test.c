@@ -807,6 +807,20 @@ int main(int argc, char **argv) {
           !strcmp(ui_lookup(UI_LANG_ES, UI_SAFE_DISPLAY), "Pantalla segura"));
     CHECK(strstr(ui_lookup(UI_LANG_ES, UI_HELP_SCENE_SCALE), "resolución") != NULL &&
           strstr(ui_lookup(UI_LANG_ES, UI_HELP_SCENE_SCALE), "límite máximo") != NULL);
+    // Device-lost error panel: runtime keys and launcher keys carry the same EN/ES text
+    const LocaleEntry *dl_title = locale_find_key("err.device_lost.title");
+    const LocaleEntry *dl_body = locale_find_key("err.device_lost.body");
+    CHECK(dl_title && dl_title->en && dl_title->es && dl_body && dl_body->en && dl_body->es);
+    CHECK(dl_title && !strcmp(dl_title->en, "Graphics device lost") &&
+          !strcmp(dl_title->es, "Se perdió el dispositivo gráfico"));
+    CHECK(dl_body && strstr(dl_body->en, "VK_ERROR_DEVICE_LOST") && strstr(dl_body->es, "VK_ERROR_DEVICE_LOST"));
+    CHECK(!strcmp(ui_key_name(UI_ERR_DEVICE_LOST_TITLE), "ui.err.device_lost.title") &&
+          !strcmp(ui_key_name(UI_ERR_DEVICE_LOST_BODY), "ui.err.device_lost.body"));
+    CHECK(dl_title && dl_body &&
+          !strcmp(ui_lookup(UI_LANG_EN, UI_ERR_DEVICE_LOST_TITLE), dl_title->en) &&
+          !strcmp(ui_lookup(UI_LANG_ES, UI_ERR_DEVICE_LOST_TITLE), dl_title->es) &&
+          !strcmp(ui_lookup(UI_LANG_EN, UI_ERR_DEVICE_LOST_BODY), dl_body->en) &&
+          !strcmp(ui_lookup(UI_LANG_ES, UI_ERR_DEVICE_LOST_BODY), dl_body->es));
     // Pure language rule: explicit CRAFTED_UI_LANG, then CRAFTED_LANG, then the Windows UI language id
     static const struct { const char *ui, *game; unsigned short langid; int want; } lang_cases[] = {
         {"auto", "auto", 0x0409, UI_LANG_EN}, {"auto", "auto", 0x0C0A, UI_LANG_ES},

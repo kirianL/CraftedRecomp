@@ -3244,6 +3244,15 @@ void vk_texture_census(VkTexCensus *s) {
     unlock();
 }
 
+// Own memory still held by released textures, the headroom regular eviction (sweep_pressure) works on. Reported by the
+// preventive VRAM scale-down in gfx_res.c when it steps the 3D render scale down after eviction.
+uint64_t vk_texture_released_bytes(void) {
+    lock();
+    uint64_t b = rel_bytes_total;
+    unlock();
+    return b;
+}
+
 // CRAFTED_TRACE=perf, with mem: vram: what the released entries in own memory hold and how long they waited.
 void vk_texture_released_log(uint64_t frame) {
     VkCtx *c = vk_ctx();
