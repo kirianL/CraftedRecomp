@@ -52,7 +52,7 @@
 #include "gfx_wsys.h"
 #include "host.h"
 #include "input.h"
-#include "locale.h"
+#include "ui_locale.h"
 #include "menu.h"
 #include "menu_locale.h"
 #include "settings_model.h"

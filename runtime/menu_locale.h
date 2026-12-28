@@ -9,7 +9,7 @@
 #include <string.h>
 
 #include "game_profile.h"
-#include "locale.h"
+#include "ui_locale.h"
 #include "ov.h"
 
 static inline int menu_spanish(void) { return !strncmp(ov_language(), "es", 2); }

@@ -22,7 +22,7 @@
 #include "fs.h"
 #include "gfx_wsys.h"
 #include "host.h"
-#include "locale.h"
+#include "ui_locale.h"
 #include "memx.h"
 #include "vk.h"
 #include "vk_dlss.h"
