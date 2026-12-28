@@ -4,6 +4,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "hd_rumble.h"
+
 union SDL_Event;
 
 // nn::hid::NpadButton bits
@@ -69,10 +71,20 @@ void input_apply_sticks(void);
 void input_apply_camera(void);
 void input_select_controller(void);
 int input_selected_event(const union SDL_Event *e);
-// ---- rumble: the game's vibration (ov_hid.c) on the open gamepad's motors
-// Any thread: the controller's vibration now, as the amplitudes (0..1) of its low (160 Hz) and high (320 Hz) bands.
-// They drive the gamepad's low and high frequency motors, scaled by CRAFTED_RUMBLE.
+// ---- rumble: the game's vibration (ov_hid.c) per player slot (0..3 = P1..P4)
+// Any thread: one player's vibration now, the controller's left and right motors (amplitudes 0..1, frequencies in Hz;
+// NULL is zero). A DualSense with HD rumble active and CRAFTED_HD_RUMBLE=auto gets hd_rumble_send; every other gamepad
+// (or CRAFTED_HD_RUMBLE=off, or a failed HD send) gets SDL_RumbleGamepad on that player's gamepad, both scaled by
+// CRAFTED_RUMBLE. None of these block on HID or USB: the rumble thread dispatches.
+void input_player_rumble(int slot, const HdRumbleValue *left, const HdRumbleValue *right);
+// Any thread: the controller's vibration now for player 1 as the amplitudes (0..1) of its low (160 Hz) and high
+// (320 Hz) bands (the old 1P entry point; both controller halves get them).
 void input_rumble(float low, float high);
+// Any thread: stops every player's rumble now, HD and SDL: focus loss, pause, shutdown.
+void input_rumble_stop_all(void);
+// Any thread: the backend that handles slot's rumble now: "hd" (DualSense HD rumble), "sdl" (standard SDL rumble) or
+// "none" (no gamepad on that slot). Does not touch SDL or HID.
+const char *input_rumble_backend_name(int slot);
 // Window thread: reads CRAFTED_RUMBLE, the strength in percent, 0 for none (input_sdl_init, the menu's Apply).
 void input_apply_rumble(void);
 // menu.c, window thread: lets go of every key and gamepad button and stick (as losing the focus); resync 1 then reads

@@ -43,8 +43,9 @@ Screenshots captured from the standalone SDL3 launcher (`CraftedRecomp.exe`) wit
 - Automatic Low VRAM protection (`< 4 GB` GPUs): detects `< 3840 MiB` device-local heaps without affecting 4 GB GPUs, applies a safe Low VRAM profile when no manual graphics settings exist, scales down preventively with hysteresis near the VRAM budget, and shows a friendly localized dialog with structured diagnostics on `VK_ERROR_DEVICE_LOST`.
 
 ### Controls and Localization
+- Local 2-player co-op (`CRAFTED_P2_INPUT`: `auto`, `gamepad`, `keyboard`, `off`) with independent per-player SDL rumble and optional DualSense HD Rumble (`CRAFTED_HD_RUMBLE`: `auto`, `off`) powered by upstream **RenHDrum** (`trzz1214/RenHDrum`, MIT) over USB 4-channel haptics and Bluetooth HID `0x32`, with automatic fallback to standard SDL vibration.
 - Clean-room procedural controller button glyphs with automatic SDL detection (`Xbox`, `DualSense`, `Switch`, `Steam Deck`, `Generic`) and manual override via `CRAFTED_GLYPHS`. Native `Switch` mode adds zero GPU overhead.
-- Unified English and Spanish string tables for both the F1 overlay (219 keys) and the Windows launcher (360 keys) with OS locale auto-detection, live language switching (`CRAFTED_UI_LANG`), and all 14 NACP `0x7bff` game languages (`CRAFTED_LANG`).
+- Unified English and Spanish string tables for both the F1 overlay (229 keys) and the Windows launcher (379 keys) with OS locale auto-detection, live language switching (`CRAFTED_UI_LANG`), and all 14 NACP `0x7bff` game languages (`CRAFTED_LANG`).
 
 ### Installer and Diagnostics
 - Standalone Windows launcher (`CraftedRecomp.exe`) with direct GitHub Releases toolchain downloads, SHA-256 verification, automatic retry, Safe Display (`60 FPS`) recovery, and automatic shader-cache cleanup when the translator version changes.
@@ -106,6 +107,7 @@ If the game fails to start after a display change, use **Safe Display** in the l
 - **DLSS on RTX hardware:** DLSS execution on RTX Tensor cores has not been tested on the local GTX 1650; fallback to FSR 1 and the game upscaler at 1440p and 2160p is verified with 0 errors.
 - **Controller glyph coverage:** Observed prompt cells (A/B 56 and 32, Plus 42 and 36, X/Y 42) are replaced; shoulder, trigger, Minus, D-pad, and stick cells remain native Switch icons until additional atlas probes are captured.
 - **Cutscene pillarboxing:** Cutscenes currently render at full width with Hor+ on ultrawide displays; an optional 16:9 cutscene pillarbox toggle is not yet implemented.
+- **DualSense HD Rumble on physical hardware:** DualSense USB 4-channel and Bluetooth HID `0x32` synthesis and packet framing are verified against upstream RenHDrum golden waveforms and protocol tests; live physical DualSense hardware testing is pending while standard per-player SDL vibration is verified on Xbox 360 hardware.
 - **Supersampling above 100%:** At `CRAFTED_SCENE_SCALE=150` or `200`, FSR 1, FSR 3.1, and DLSS are bypassed because the internal 3D buffer exceeds output dimensions; downscaling is handled by the game's bilinear pass or SMAA blit.
 
 ## Building from Source
@@ -136,6 +138,6 @@ See [`docs/building.md`](docs/building.md) for full prerequisites (MSYS2 CLANG64
 - [`installer/README.md`](installer/README.md): standalone launcher usage and packaging.
 - [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md): full upstream attributions and licenses.
 
-Released under the MIT License ([`LICENSE`](LICENSE)). Upstream credits include the static recompilation runtime, AMD FidelityFX, **SMAA 1x (`iryoku/smaa`, MIT, Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro, Diego Gutierrez)**, SDL3, libvpx, Opus, Baloo 2, and stb_truetype.
+Released under the MIT License ([`LICENSE`](LICENSE)). Upstream credits include the static recompilation runtime, AMD FidelityFX, **SMAA 1x (`iryoku/smaa`, MIT, Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro, Diego Gutierrez)**, **RenHDrum (`trzz1214/RenHDrum`, MIT, Three-Dola)**, SDL3, libvpx, Opus, Baloo 2, and stb_truetype.
 
 If you find CraftedRecomp useful, optional support is available through [GitHub Sponsors](https://github.com/sponsors/kirianL).

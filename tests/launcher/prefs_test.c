@@ -1507,7 +1507,7 @@ int main(int argc, char **argv) {
     CHECK(p2_row != NULL && p2_schema_row >= 0 && p2 >= 0 &&
           p2_row == &settings_tabs[TAB_CONTROLS].rows[p2_schema_row] &&
           !strcmp(p2_row->label, prefs_label(3, p2)));
-    CHECK(settings_tabs[TAB_CONTROLS].n == 13 && settings_tabs[TAB_CONTROLS].n <= ROWS_MAX && ROWS_MAX == 16 &&
+    CHECK(settings_tabs[TAB_CONTROLS].n == 14 && settings_tabs[TAB_CONTROLS].n <= ROWS_MAX && ROWS_MAX == 16 &&
           !strcmp(settings_tabs[TAB_CONTROLS].rows[settings_tabs[TAB_CONTROLS].n - 1].label, "Restore defaults"));
     if (p2_row) {
         CHECK(!strcmp(p2_row->label, "Player 2 input") && p2_row->choices == p2_input_choices && p2_row->n == 4);
@@ -1692,6 +1692,226 @@ int main(int argc, char **argv) {
                 char eh[600];
                 const char *es_help = prefs_help(3, p2_es, eh, sizeof eh);
                 CHECK(strstr(es_help, "Elige cómo se controla el jugador 2.") &&
+                      !strstr(es_help, "Se aplica con Aplicar.") && !strstr(es_help, "Takes effect on Apply."));
+            }
+        }
+    }
+    // ---- CRAFTED_HD_RUMBLE: config helpers (cfg.h), F1 schema row (settings_schema.c), locale and launcher (prefs.c)
+    g_ui_test_langid = 0x0409;
+    g_ui_lang = UI_LANG_EN;
+    test_language = "en-US";
+    prefs_discard();
+    txt = NULL;
+    CHECK(!strcmp(cfg_default_of("CRAFTED_HD_RUMBLE"), "auto"));
+    static const struct { const char *in, *canon; int on; } hd_cfg_cases[] = {
+        {NULL, "auto", 1}, {"", "auto", 1},
+        {"auto", "auto", 1}, {"Auto", "auto", 1}, {"AUTO", "auto", 1},
+        {"on", "auto", 1}, {"On", "auto", 1}, {"ON", "auto", 1},
+        {"1", "auto", 1}, {"true", "auto", 1}, {"TRUE", "auto", 1},
+        {"yes", "auto", 1}, {"Yes", "auto", 1}, {"YES", "auto", 1},
+        {"off", "off", 0}, {"Off", "off", 0}, {"OFF", "off", 0},
+        {"0", "off", 0}, {"false", "off", 0}, {"FALSE", "off", 0},
+        {"no", "off", 0}, {"No", "off", 0}, {"NO", "off", 0},
+        {"sdl", "off", 0}, {"SDL", "off", 0}, {"Sdl", "off", 0},
+        {"banana", "auto", 1}, {"unknown", "auto", 1}, {"00", "auto", 1},
+        {"sdl2", "auto", 1}, {"auto ", "auto", 1}, {"hd", "auto", 1},
+    };
+    for (unsigned i = 0; i < sizeof hd_cfg_cases / sizeof *hd_cfg_cases; i++) {
+        CHECK(!strcmp(cfg_hd_rumble_canonical(hd_cfg_cases[i].in), hd_cfg_cases[i].canon));
+        CHECK(cfg_hd_rumble_mode(hd_cfg_cases[i].in) == hd_cfg_cases[i].on);
+    }
+    // The F1 schema row and its two choices, on the Controls tab, right after Rumble, applied with ON_APPLY
+    const Row *hd_row = NULL;
+    int hd_schema_row = -1, rumble_schema_row = -1;
+    for (int k = 0; k < settings_tabs[TAB_CONTROLS].n; k++) {
+        const Row *r = &settings_tabs[TAB_CONTROLS].rows[k];
+        if (!strcmp(r->key, "CRAFTED_RUMBLE")) rumble_schema_row = k;
+        if (!strcmp(r->key, "CRAFTED_HD_RUMBLE")) {
+            hd_row = r;
+            hd_schema_row = k;
+        }
+    }
+    int hd = find(3, "HD rumble");
+    CHECK(hd_row != NULL && hd_schema_row >= 0 && rumble_schema_row >= 0 && hd >= 0 &&
+          hd_schema_row == rumble_schema_row + 1 &&
+          hd_row == &settings_tabs[TAB_CONTROLS].rows[hd_schema_row] &&
+          !strcmp(hd_row->label, prefs_label(3, hd)));
+    if (hd_row) {
+        CHECK(!strcmp(hd_row->label, "HD rumble") && hd_row->choices == hd_rumble_choices && hd_row->n == 2);
+        CHECK(!hd_row->restart && !hd_row->apply && !hd_row->act && hd_row->bind == 0);
+        CHECK(strstr(hd_row->desc, "Uses DualSense HD rumble over USB or Bluetooth when available, falling back to "
+                                   "standard controller vibration.") != NULL);
+        CHECK(strstr(hd_row->desc, "Takes effect on Apply.") != NULL);
+        CHECK(!strstr(hd_row->desc, "next time you start"));
+        CHECK(!strcmp(hd_rumble_choices[0].value, "auto") && !strcmp(hd_rumble_choices[0].name, "Auto") &&
+              !strcmp(hd_rumble_choices[1].value, "off") && !strcmp(hd_rumble_choices[1].name, "Off"));
+    }
+    if (hd >= 0) {
+        // Launcher: default auto, stepping, wrap, apply, persist, alias canonicalization and reset
+        char hdini[160];
+        int hdlen = snprintf(hdini, sizeof hdini, "# hd check\nshadows = off\n");
+        CHECK(!write_file_atomic(p, hdini, (size_t)hdlen));
+        prefs_load();
+        pos = -1, cnt = 0;
+        prefs_position(3, hd, &pos, &cnt);
+        CHECK(pos == 0 && cnt == 2 && !strcmp(prefs_value(3, hd, b, sizeof b), "Auto") && !prefs_pending(3, hd));
+        char hh[600];
+        const char *hdhelp = prefs_help(3, hd, hh, sizeof hh);
+        CHECK(strstr(hdhelp, "Uses DualSense HD rumble over USB or Bluetooth when available, falling back to standard "
+                             "controller vibration.") &&
+              !strstr(hdhelp, "Takes effect on Apply.") && !strstr(hdhelp, "next time you start"));
+        prefs_step(3, hd, 1, 0);
+        CHECK(!strcmp(prefs_value(3, hd, b, sizeof b), "Off") && prefs_pending(3, hd));
+        prefs_step(3, hd, 1, 0);   // already at the last choice: stays Off
+        CHECK(!strcmp(prefs_value(3, hd, b, sizeof b), "Off") && prefs_pending(3, hd));
+        prefs_step(3, hd, 1, 1);   // wrap to Auto, the value in use: nothing pending
+        CHECK(!strcmp(prefs_value(3, hd, b, sizeof b), "Auto") && !prefs_pending(3, hd));
+        prefs_step(3, hd, -1, 1);  // wrap back to Off
+        CHECK(!strcmp(prefs_value(3, hd, b, sizeof b), "Off") && prefs_pending(3, hd));
+        prefs_step(3, hd, -1, 0);  // Off -> Auto
+        CHECK(!strcmp(prefs_value(3, hd, b, sizeof b), "Auto") && !prefs_pending(3, hd));
+        prefs_step(3, hd, 1, 0);   // Auto -> Off
+        CHECK(prefs_pending(3, hd) && prefs_pending_count() == 1);
+        CHECK(prefs_apply() == 1 && prefs_pending_count() == 0);
+        free(txt);
+        txt = read_file(p, NULL);
+        CHECK(txt && strstr(txt, "hd_rumble = off") && strstr(txt, "# hd check") && strstr(txt, "shadows = off"));
+        free(txt);
+        txt = NULL;
+        prefs_load();   // persists across a fresh load
+        prefs_position(3, hd, &pos, &cnt);
+        CHECK(pos == 1 && cnt == 2 && !strcmp(prefs_value(3, hd, b, sizeof b), "Off") &&
+              !prefs_pending(3, hd));
+        prefs_step(3, hd, -1, 0);   // Off -> Auto
+        CHECK(prefs_pending(3, hd) && prefs_pending_count() == 1 && prefs_apply() == 1 && prefs_pending_count() == 0);
+        free(txt);
+        txt = read_file(p, NULL);
+        CHECK(txt && strstr(txt, "hd_rumble = auto") && !strstr(txt, "hd_rumble = off"));
+        free(txt);
+        txt = NULL;
+        // Removing the line, or leaving it empty, unknown or mis-cased, shows Auto again; aliases map to canonical choices
+        static const struct { const char *lines, *label; int idx; } hd_ini_cases[] = {
+            {"shadows = off\n", "Auto", 0},
+            {"hd_rumble =\n", "Auto", 0},
+            {"hd_rumble = AUTO\n", "Auto", 0},
+            {"hd_rumble = banana\n", "Auto", 0},
+            {"hd_rumble = ON\n", "Auto", 0},
+            {"hd_rumble = 1\n", "Auto", 0},
+            {"hd_rumble = true\n", "Auto", 0},
+            {"hd_rumble = YES\n", "Auto", 0},
+            {"hd_rumble = auto\n", "Auto", 0},
+            {"hd_rumble = off\n", "Off", 1},
+            {"hd_rumble = OFF\n", "Off", 1},
+            {"hd_rumble = 0\n", "Off", 1},
+            {"hd_rumble = False\n", "Off", 1},
+            {"hd_rumble = NO\n", "Off", 1},
+            {"hd_rumble = SDL\n", "Off", 1},
+            {"hd_rumble = sdl\n", "Off", 1},
+        };
+        for (unsigned i = 0; i < sizeof hd_ini_cases / sizeof *hd_ini_cases; i++) {
+            char ini[160];
+            int io = snprintf(ini, sizeof ini, "# hd alias check\n%s", hd_ini_cases[i].lines);
+            CHECK(!write_file_atomic(p, ini, (size_t)io));
+            prefs_load();
+            prefs_position(3, hd, &pos, &cnt);
+            CHECK(pos == hd_ini_cases[i].idx && cnt == 2 && !prefs_pending(3, hd) &&
+                  !strcmp(prefs_value(3, hd, b, sizeof b), hd_ini_cases[i].label));
+        }
+        // An alias shows its canonical choice, stepping away and back clears the change, and Apply writes the canonical value
+        {
+            const char *ini = "# hd alias apply\nshadows = off\nhd_rumble = SDL\n";
+            CHECK(!write_file_atomic(p, ini, strlen(ini)));
+            prefs_load();
+            prefs_position(3, hd, &pos, &cnt);
+            CHECK(pos == 1 && cnt == 2 && !strcmp(prefs_value(3, hd, b, sizeof b), "Off") &&
+                  !prefs_pending(3, hd));
+            prefs_step(3, hd, -1, 0);
+            CHECK(prefs_pending(3, hd) && !strcmp(prefs_value(3, hd, b, sizeof b), "Auto"));
+            prefs_step(3, hd, 1, 0);
+            CHECK(!prefs_pending(3, hd) && !strcmp(prefs_value(3, hd, b, sizeof b), "Off"));
+            prefs_step(3, hd, -1, 0);   // Off -> Auto
+            CHECK(prefs_apply() == 1 && prefs_pending_count() == 0);
+            free(txt);
+            txt = read_file(p, NULL);
+            CHECK(txt && strstr(txt, "hd_rumble = auto") && !strstr(txt, "SDL") &&
+                  strstr(txt, "# hd alias apply") && strstr(txt, "shadows = off"));
+            free(txt);
+            txt = NULL;
+        }
+        // Discard drops a pending change
+        prefs_step(3, hd, 1, 0);   // Auto -> Off
+        CHECK(prefs_pending(3, hd) && !strcmp(prefs_value(3, hd, b, sizeof b), "Off"));
+        prefs_discard();
+        CHECK(!prefs_pending(3, hd) && prefs_pending_count() == 0 &&
+              !strcmp(prefs_value(3, hd, b, sizeof b), "Auto"));
+        // Restore defaults stages Auto and Apply writes it; resetting again when already Auto stages nothing
+        {
+            const char *ini = "# hd reset\nhd_rumble = off\n";
+            CHECK(!write_file_atomic(p, ini, strlen(ini)));
+            prefs_load();
+            prefs_position(3, hd, &pos, &cnt);
+            CHECK(pos == 1 && cnt == 2 && !strcmp(prefs_value(3, hd, b, sizeof b), "Off"));
+            prefs_reset_tab(3);
+            CHECK(!strcmp(prefs_value(3, hd, b, sizeof b), "Auto") && prefs_pending(3, hd) &&
+                  prefs_pending_count() == 1);
+            CHECK(prefs_apply() == 1 && !prefs_pending(3, hd) && prefs_pending_count() == 0);
+            free(txt);
+            txt = read_file(p, NULL);
+            CHECK(txt && strstr(txt, "hd_rumble = auto") && strstr(txt, "# hd reset"));
+            free(txt);
+            txt = NULL;
+            prefs_reset_tab(3);
+            CHECK(!prefs_pending(3, hd) && prefs_pending_count() == 0);
+        }
+    }
+    // EN/ES parity for the new row, choices and help in both the runtime and launcher tables
+    const LocaleEntry *r_hd = locale_find_key("row.hd_rumble");
+    const LocaleEntry *h_hd = locale_find_key("help.HD_RUMBLE");
+    const LocaleEntry *c_auto = locale_find_key("choice.auto");
+    const LocaleEntry *c_off = locale_find_key("choice.off");
+    CHECK(r_hd && !strcmp(r_hd->en, "HD rumble") && !strcmp(r_hd->es, "Vibración HD"));
+    CHECK(c_auto && !strcmp(c_auto->en, "Auto") && !strcmp(c_auto->es, "Automático"));
+    CHECK(c_off && !strcmp(c_off->en, "Off") && !strcmp(c_off->es, "No"));
+    CHECK(h_hd && hd_row && !strcmp(h_hd->en, hd_row->desc) && strstr(h_hd->es, "vibración HD") &&
+          strstr(h_hd->es, "DualSense") && strstr(h_hd->es, "Aplicar"));
+    CHECK(r_hd && h_hd &&
+          !strstr(r_hd->en, " - ") && !strstr(r_hd->es, " - ") &&
+          !strstr(h_hd->en, " - ") && !strstr(h_hd->es, " - ") &&
+          !strstr(h_hd->en, "\xE2\x80\x94") && !strstr(h_hd->en, "\xE2\x80\x93") &&
+          !strstr(h_hd->es, "\xE2\x80\x94") && !strstr(h_hd->es, "\xE2\x80\x93") &&
+          !strstr(h_hd->en, "\xC2\xB7") && !strstr(h_hd->es, "\xC2\xB7"));
+    CHECK(!strcmp(ui_key_name(UI_LABEL_HD_RUMBLE), "schema.label.hd_rumble") &&
+          r_hd && !strcmp(ui_en_text(UI_LABEL_HD_RUMBLE), r_hd->en) &&
+          !strcmp(ui_es_text(UI_LABEL_HD_RUMBLE), r_hd->es));
+    CHECK(!strcmp(ui_key_name(UI_HELP_HD_RUMBLE), "schema.help.hd_rumble") &&
+          h_hd && !strcmp(ui_en_text(UI_HELP_HD_RUMBLE), h_hd->en) &&
+          !strcmp(ui_es_text(UI_HELP_HD_RUMBLE), h_hd->es));
+    test_language = "en-US";
+    CHECK(!menu_spanish() && !strcmp(menu_label("HD rumble"), "HD rumble") &&
+          !strcmp(menu_help("CRAFTED_HD_RUMBLE", "fallback"), "fallback"));
+    test_language = "es";
+    CHECK(menu_spanish() && !strcmp(menu_label("HD rumble"), "Vibración HD"));
+    CHECK(!strcmp(menu_label("Auto"), "Automático") && !strcmp(menu_label("Off"), "No"));
+    const char *hd_es_help = menu_help("CRAFTED_HD_RUMBLE", NULL);
+    CHECK(hd_es_help && strstr(hd_es_help, "vibración HD") && strstr(hd_es_help, "Aplicar"));
+    test_language = "en-US";
+    // Launcher Spanish rendering of the row, choices and help
+    g_ui_test_langid = 0x0C0A;
+    g_ui_lang = UI_LANG_ES;
+    {
+        static const char *const hd_es_cases[2][2] = {{"auto", "Automático"}, {"off", "No"}};
+        for (int k = 0; k < 2; k++) {
+            char ini[128];
+            int len = snprintf(ini, sizeof ini, "# hd es\nhd_rumble = %s\n", hd_es_cases[k][0]);
+            CHECK(!write_file_atomic(p, ini, (size_t)len));
+            prefs_load();
+            int hd_es = find(3, "Vibración HD");
+            CHECK(hd_es >= 0 && !strcmp(prefs_label(3, hd_es), "Vibración HD") &&
+                  !strcmp(prefs_value(3, hd_es, b, sizeof b), hd_es_cases[k][1]) && !prefs_pending(3, hd_es));
+            if (k == 0 && hd_es >= 0) {
+                char eh[600];
+                const char *es_help = prefs_help(3, hd_es, eh, sizeof eh);
+                CHECK(strstr(es_help, "Usa la vibración HD de DualSense por USB o Bluetooth") &&
                       !strstr(es_help, "Se aplica con Aplicar.") && !strstr(es_help, "Takes effect on Apply."));
             }
         }

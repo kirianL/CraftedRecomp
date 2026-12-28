@@ -311,6 +311,7 @@ const char *cfg_glyphs_normalize(const char *v) { return cfg_glyphs_canonical(v)
 int cfg_glyphs(void) { return cfg_glyphs_mode(cfg_value("CRAFTED_GLYPHS")); }
 const char *cfg_p2_input_normalize(const char *v) { return cfg_p2_input_canonical(v); }
 int cfg_p2_input(void) { return cfg_p2_input_mode(cfg_value("CRAFTED_P2_INPUT")); }
+int cfg_hd_rumble(void) { return cfg_hd_rumble_mode(cfg_value("CRAFTED_HD_RUMBLE")); }
 int cfg_vignette(void) { return cfg_onoff_mode(cfg_value("CRAFTED_VIGNETTE")); }
 int cfg_sharpen(void) { return cfg_sharpen_parse(cfg_value("CRAFTED_SHARPEN")); }
 

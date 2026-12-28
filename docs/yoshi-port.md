@@ -2000,3 +2000,53 @@ Clean-room static audit of local Update `1.0.1` (`main`, build `44ae9fd12897c702
   `build_glyphs.py --check` OK (85 masks), `--selftest` and `--probe-loader` 0 failures, Blood `0.0.22`
   `25/25 passed`, `CRAFTED_DESWIZZLE=check` 0 differ, `CRAFTED_BIND_INC=check` 0 mismatches,
   `tools/check_content.py` RC 0, `git diff --check` RC 0.
+
+## Phase C results (2026-12-28, Per-player rumble and DualSense HD Rumble via RenHDrum)
+
+Objective: route Switch `nn::hid` vibration per player slot (`NpadId` 0..3 and `0x20` handheld), integrate
+upstream **RenHDrum** (`trzz1214/RenHDrum`, MIT) as a pure C DualSense HD Rumble backend (USB 4-channel
+haptics and Bluetooth HID `0x32` with CRC-32), fall back seamlessly to standard per-player SDL rumble on
+other controllers, and expose live `CRAFTED_HD_RUMBLE` (`auto`/`off`) in F1 and the launcher.
+
+### Upstream RenHDrum integration and DualSense backend
+
+- Upstream source: `https://github.com/trzz1214/RenHDrum`, commit `546460844ae0c29d702849a2982ef76ad7a3afb0`
+  (`v0.8.1-3-g5464608`), MIT OR Apache-2.0 (MIT option used). Upstream licenses, `UPSTREAM.txt`, reference
+  sources, and golden waveforms are stored under `THIRD_PARTY/renhdrum/` and credited in
+  `THIRD_PARTY_NOTICES.md` and `README.md`.
+- `runtime/hd_rumble.h`, `runtime/hd_rumble.c`: pure C port of RenHDrum's DualSense dual-band synthesizer
+  (no Rust/Cargo required in the end-user toolchain), 4-channel 48 kHz USB haptic buffer formatting
+  (`ch0/ch1 = 0.0f`, `ch2/ch3 = L/R`), SDL3 USB haptic endpoint discovery that skips the default audio device
+  and `CRAFTED_OUTPUT_DEVICE`, upstream-exact 142-byte Bluetooth HID `0x32` report packing with `0xA2`-seeded
+  CRC-32 at bytes `138..141` (plus 78-byte `0x31` helper), rate-limited Bluetooth worker thread, and safe
+  `0`-return fallback without log spam.
+- `tests/hd_rumble_test.py`: C harness compiled with `-DHD_RUMBLE_TEST_HARNESS`; **54,875 checks, 0 failures**,
+  golden waveform max diff `2.4e-06`, silent `0x32` CRC `0x26E20C96`.
+
+### Per-player routing, config, F1/launcher UI, and localization
+
+- `runtime/ov_hid.c`: vibration handles encode real player slots (`0..3` full-key, `0x20` handheld);
+  `GetVibrationDeviceHandles`, `SendVibrationValue`, `detail::SendVibrationValues`, `GetVibrationDeviceInfo`,
+  `InitializeVibrationDevice`, and `detail::GetActualVibrationValue` all operate per player slot.
+- `runtime/input.h`, `runtime/input.c`: background rumble worker dispatches per player slot using live
+  `CRAFTED_RUMBLE` (`0..100`) and `cfg_hd_rumble()`; detects DualSense (`SDL_GAMEPAD_TYPE_PS5` or Sony
+  `0x054C` PID `0x0CE6`/`0x0DF2`), routes to `hd_rumble_send` with instant fallback to per-player
+  `SDL_RumbleGamepad`, and guarantees clean `(0, 0)` stop on disconnect, focus loss, pause, or shutdown.
+- `runtime/cfg_defaults.h`, `runtime/cfg.h`, `runtime/cfg.c`, `runtime/settings_schema.h/.c`,
+  `runtime/settings_model.c`, `runtime/ui_locale.h`, `installer/src/prefs.c`, `installer/src/locale.h`,
+  `tests/launcher/prefs_test.c`: added live `CRAFTED_HD_RUMBLE` (`auto`/`off`) next to `CRAFTED_RUMBLE` in
+  `F1 -> Controls` and the launcher (`379` launcher keys, `229` runtime keys, `0/0/0/0` errors).
+
+### Gate C verification
+
+- Build: `yoshi_game.exe` and `CraftedRecomp.exe` 0 warnings.
+- Harness: `tests/hd_rumble_test.py` `54,875 checks, 0 failures`.
+- Live 2P + physical Xbox 360 hardware (`CRAFTED_TEST_P2=1`, `CRAFTED_HD_RUMBLE=auto`, `CRAFTED_RUMBLE=100`,
+  1,900 frames): `RC=0`, `0` Vulkan/shader errors, `0` audio underruns (`audout: closed after 0 samples, 0
+  underruns`), confirmed `hid: player 1 rumble active (backend sdl)` and `input: first rumble, low 1503 high
+  578 of 65535` on Xbox 360 (`045e:028e`) plus independent P2 inputs and clean exit stop.
+- Note: no physical DualSense was attached to this test machine; DualSense USB 4-channel and Bluetooth HID
+  `0x32` synthesis and packet framing were verified via the upstream golden waveform and protocol harness.
+- Integrity: 12/12 Python tests, `build_shaders.py --check` RC 0, `build_glyphs.py --check` OK (85 masks),
+  `--selftest` and `--probe-loader` 0 failures, Blood `0.0.22` `25/25 passed`, `CRAFTED_DESWIZZLE=check`
+  0 differ, `CRAFTED_BIND_INC=check` 0 mismatches, `tools/check_content.py` RC 0, `git diff --check` RC 0.

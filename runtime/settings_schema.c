@@ -88,6 +88,8 @@ const Choice game_aspect_choices[] = {
 };
 // CRAFTED_RUMBLE (input.c input_apply_rumble): the gamepad's rumble strength in percent
 static const Choice rumble_choices[] = {{"0", "Off"}, {"50", "Low"}, {"100", "Normal"}, {"150", "Strong"}};
+// CRAFTED_HD_RUMBLE (hd_rumble.c): DualSense HD rumble when available, or standard SDL rumble
+const Choice hd_rumble_choices[] = {{"auto", "Auto"}, {"off", "Off"}};
 
 // The present mode is picked when the swapchain is made: the next present makes a new one.
 static void apply_vsync(void) { gfx_window_mark_dirty(); }
@@ -264,6 +266,9 @@ static const Row control_rows[] = {
     {"CRAFTED_RUMBLE", "Rumble", rumble_choices, N(rumble_choices),
      "How strongly the gamepad rumbles when the game vibrates the controller. Off: never." ON_APPLY, 0,
      input_apply_rumble},
+    {"CRAFTED_HD_RUMBLE", "HD rumble", hd_rumble_choices, N(hd_rumble_choices),
+     "Uses DualSense HD rumble over USB or Bluetooth when available, falling back to standard controller vibration."
+     ON_APPLY, 0},
     {"CRAFTED_LEFT_DEADZONE", "Left stick dead zone", dead_choices, N(dead_choices),
      "Raise this if your character moves when you let go of the stick. Lower values answer smaller movements."
      ON_APPLY, 0, input_apply_sticks},

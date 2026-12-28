@@ -168,6 +168,7 @@ const char *settings_row_value(const Row *r) {
     if (r->choices == onoff_choices) return cfg_onoff_canonical(cfg_value(r->key));
     if (r->choices == glyphs_choices) return cfg_glyphs_canonical(cfg_value(r->key));
     if (r->choices == p2_input_choices) return cfg_p2_input_canonical(cfg_value(r->key));
+    if (r->choices == hd_rumble_choices) return cfg_hd_rumble_canonical(cfg_value(r->key));
     if (!strcmp(r->key, "CRAFTED_UI_LANG")) return cfg_ui_lang_canonical(cfg_value(r->key));
     return cfg_value(r->key);
 }

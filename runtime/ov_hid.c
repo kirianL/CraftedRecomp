@@ -8,11 +8,12 @@
 // VibrationNode::DefaultVibrationSampleInterval) and the SDK's pure library classes (VibrationNode, VibrationMixer,
 // VibrationPlayer, VibrationTarget, ControllerSupportArg) stay lifted.
 //
-// Rumble: the controller has two vibration devices, its left and right motors. The game plays its effects through
+// Rumble: each controller has two vibration devices, its left and right motors. The game plays its effects through
 // VibrationPlayer / VibrationMixer nodes into a VibrationTarget per device; VibrationNode::Update (the SDK's vibration
 // thread, every 5 ms) queues each target's value and sends them with nn::hid::detail::SendVibrationValues, which the
-// SDK would pass to the hid service. That and the public SendVibrationValue end here (vibration_send): the newest
-// value of each motor, merged, goes to input.c's input_rumble.
+// SDK would pass to the hid service. That and the public SendVibrationValue end here (vibration_send): vibration
+// handles carry the player's Npad slot, and the newest left and right values of each player go to input.c's
+// input_player_rumble, which routes them to that player's HD rumble or SDL gamepad.
 #include <stdio.h>
 #include <string.h>
 
@@ -228,34 +229,62 @@ static void ov_touch_state(Cpu *c) { zero_out(c, 0, TOUCH_STATE_16_BYTES, "GetTo
 
 // ---- vibration devices
 // A VibrationDeviceHandle is 32 bits the game only hands back: ours holds the controller's style index in bits 0-7
-// (NpadStyleIndex: 3 full key, 4 handheld), its player number in 8-15 (0 for No1, 8 for Handheld) and the device in
-// 16-23 (0 left, 1 right). VibrationDeviceInfo: the device type (1, a linear resonant actuator) and position (1 left,
-// 2 right).
-typedef struct { float amp_low, freq_low, amp_high, freq_high; } VibrationValue;
+// (NpadStyleIndex: 3 full key, 4 handheld), its player number in 8-15 (0..3 for Npad ids No1..No4, 8 for Handheld)
+// and the device in 16-23 (0 left, 1 right). VibrationDeviceInfo: the device type (1, a linear resonant actuator) and
+// position (1 left, 2 right). HdRumbleValue and VibrationValue share the same four floats.
+typedef HdRumbleValue VibrationValue;
 typedef struct { uint32_t type, position; } VibrationDeviceInfo;
 _Static_assert(sizeof(VibrationValue) == 16 && sizeof(VibrationDeviceInfo) == 8, "vibration ABI");
 enum { VIB_TYPE_LRA = 1, VIB_DEVICES = 2 };
 
-static uint32_t vib_handle(int device) {
-    return (on_handheld() ? 4u : 3u) | (on_handheld() ? 8u : 0u) << 8 | (uint32_t)device << 16;
+static uint32_t vib_handle(int slot, int device) {
+    int handheld = slot == 0 && on_handheld();
+    uint32_t style = handheld ? 4u : 3u;                  // NpadStyleIndex: Handheld or FullKey
+    uint32_t pnum = handheld ? 8u : (uint32_t)slot;       // player number: Handheld is 8, else Npad id No1..No4
+    return style | pnum << 8 | (uint32_t)device << 16;
 }
-// The device a handle names, or -1 for one that is not ours
-static int vib_device(uint32_t h) {
-    int d = (int)(h >> 16 & 0xff);
-    return d < VIB_DEVICES && h == vib_handle(d) ? d : -1;
+// The player slot and motor a handle names: 1 for one of ours, 0 for any other value.
+static int vib_decode(uint32_t h, int *slot, int *device) {
+    if (h >> 24) return 0;
+    uint32_t style = h & 0xff, pnum = h >> 8 & 0xff, d = h >> 16 & 0xff;
+    if (d >= VIB_DEVICES) return 0;
+    int s;
+    if (style == 3) {
+        if (pnum >= NPAD_SLOTS) return 0;
+        s = (int)pnum;
+    } else if (style == 4) {
+        if (pnum != 8) return 0;
+        s = 0;
+    } else {
+        return 0;
+    }
+    *slot = s;
+    *device = (int)d;
+    return 1;
 }
 
 // int GetVibrationDeviceHandles(VibrationDeviceHandle *out, int count, const NpadIdType &id, NpadStyleSet style):
-// the two motors of the connected controller in its own style; none for any other id or style.
+// the two motors of a connected player's controller in its own style; none for an unknown id or another style.
 static void ov_vibration_handles(Cpu *c) {
     uint32_t *out = arg_p(c, 0);
     int64_t cap = (int64_t)arg_x(c, 1);
     uint32_t id = *need_id(c, 2, "GetVibrationDeviceHandles");
     uint32_t style = (uint32_t)arg_x(c, 3);
     if (!out && cap > 0) rt_fatal("nn::hid::GetVibrationDeviceHandles: null output");
+    int slot = id_slot(id), live = 0;
+    if (slot == 0) {
+        live = id == pad_id() && (style & pad_style()) != 0;
+    } else if (slot > 0) {
+        int connected = slot_connected(slot);
+        plat_mutex_lock(&lock);
+        note_input_locked(slot, id, connected);
+        uint32_t live_styles = live_styles_locked(id, slot, connected);
+        plat_mutex_unlock(&lock);
+        live = (style & live_styles) != 0;
+    }
     int n = 0;
-    if (id == pad_id() && (style & pad_style()))
-        for (; n < VIB_DEVICES && n < cap; n++) out[n] = vib_handle(n);
+    if (live)
+        for (; n < VIB_DEVICES && n < cap; n++) out[n] = vib_handle(slot, n);
     ret_x(c, (uint64_t)n);
 }
 
@@ -264,28 +293,75 @@ static void ov_vibration_info(Cpu *c) {
     VibrationDeviceInfo *out = arg_p(c, 0);
     const uint32_t *h = arg_p(c, 1);
     if (!out || !h) rt_fatal("nn::hid::GetVibrationDeviceInfo: null argument");
-    int d = vib_device(*h);
-    *out = d < 0 ? (VibrationDeviceInfo){0, 0} : (VibrationDeviceInfo){VIB_TYPE_LRA, (uint32_t)d + 1};
+    int slot, d;
+    int ok = vib_decode(*h, &slot, &d);
+    *out = ok ? (VibrationDeviceInfo){VIB_TYPE_LRA, (uint32_t)d + 1} : (VibrationDeviceInfo){0, 0};
 }
 
-// The newest value of each motor (lock), merged into one pair of band amplitudes for input_rumble: the louder of the
-// two motors in each band, as the host's gamepad has one low and one high frequency motor for both hands.
-static VibrationValue vib_now[VIB_DEVICES];
+// The newest value of each motor of each player (lock). vibration_send hands the two motors of every player a send
+// touched to input.c's input_player_rumble.
+static VibrationValue vib_now[NPAD_SLOTS][VIB_DEVICES];
+static int vib_logged[NPAD_SLOTS];   // the first rumble of each player is logged once
+static int vib_nonzero(const VibrationValue *v) { return v->amp_low > 0.0f || v->amp_high > 0.0f; }
+// void InitializeVibrationDevice(const VibrationDeviceHandle &handle): that player's motor starts silent, and the
+// player's other motor keeps its value.
+static void ov_vibration_initialize(Cpu *c) {
+    const uint32_t *h = arg_p(c, 0);
+    int slot = 0, d = 0, ok = 0;
+    VibrationValue left, right;
+    plat_mutex_lock(&lock);
+    if (h && vib_decode(*h, &slot, &d)) {
+        ok = 1;
+        vib_now[slot][d] = (VibrationValue){0, 0, 0, 0};
+        left = vib_now[slot][0];
+        right = vib_now[slot][1];
+    }
+    plat_mutex_unlock(&lock);
+    if (ok) input_player_rumble(slot, &left, &right);
+}
 static void vibration_send(const uint32_t *handles, const VibrationValue *values, int64_t n) {
     if (n < 0 || n > 64 || (n && (!handles || !values)))
         rt_fatal("nn::hid::SendVibrationValues: invalid value list (%lld values)", (long long)n);
+    VibrationValue left[NPAD_SLOTS], right[NPAD_SLOTS];
+    int on[NPAD_SLOTS] = {0};
+    uint32_t touched = 0;
     plat_mutex_lock(&lock);
     for (int64_t i = 0; i < n; i++) {
-        int d = vib_device(handles[i]);
-        if (d >= 0) vib_now[d] = values[i];
+        int slot, d;
+        if (!vib_decode(handles[i], &slot, &d)) continue;
+        vib_now[slot][d] = values[i];
+        touched |= 1u << slot;
     }
-    float low = 0, high = 0;
-    for (int d = 0; d < VIB_DEVICES; d++) {
-        if (vib_now[d].amp_low > low) low = vib_now[d].amp_low;
-        if (vib_now[d].amp_high > high) high = vib_now[d].amp_high;
+    for (int s = 0; s < NPAD_SLOTS; s++) {
+        if (!(touched & (1u << s))) continue;
+        left[s] = vib_now[s][0];
+        right[s] = vib_now[s][1];
+        on[s] = vib_nonzero(&left[s]) || vib_nonzero(&right[s]);
     }
     plat_mutex_unlock(&lock);
-    input_rumble(low, high);
+    for (int s = 0; s < NPAD_SLOTS; s++) {
+        if (!(touched & (1u << s))) continue;
+        input_player_rumble(s, &left[s], &right[s]);
+        if (on[s] && !__atomic_load_n(&vib_logged[s], __ATOMIC_RELAXED)) {
+            const char *backend = input_rumble_backend_name(s);
+            if (strcmp(backend, "none") != 0 &&
+                !__atomic_exchange_n(&vib_logged[s], 1, __ATOMIC_RELAXED))
+                rt_log("hid: player %d rumble active (backend %s)", s + 1, backend);
+        }
+    }
+}
+// Result detail::GetActualVibrationValue(VibrationValue *out, const VibrationDeviceHandle &handle): the newest value
+// sent for that handle's motor and player (all zero for an unknown handle).
+static void ov_vibration_actual(Cpu *c) {
+    VibrationValue *out = arg_p(c, 0);
+    const uint32_t *h = arg_p(c, 1);
+    if (!out || !h) rt_fatal("nn::hid::GetActualVibrationValue: null argument");
+    int slot = 0, d = 0;
+    plat_mutex_lock(&lock);
+    int ok = vib_decode(*h, &slot, &d);
+    *out = ok ? vib_now[slot][d] : (VibrationValue){0, 0, 0, 0};
+    plat_mutex_unlock(&lock);
+    ret_x(c, 0);
 }
 // void SendVibrationValue(const VibrationDeviceHandle &handle, const VibrationValue &value)
 static void ov_vibration_value(Cpu *c) { vibration_send(arg_p(c, 0), arg_p(c, 1), 1); }
@@ -382,10 +458,13 @@ HOST_OVERRIDE("_ZN2nn3hid17StopSixAxisSensorERKNS0_19SixAxisSensorHandleE", ov_v
 HOST_OVERRIDE("_ZN2nn3hid25SetGyroscopeZeroDriftModeERKNS0_19SixAxisSensorHandleERKNS0_22GyroscopeZeroDriftModeE", ov_void);
 HOST_OVERRIDE("_ZN2nn3hid25GetVibrationDeviceHandlesEPNS0_21VibrationDeviceHandleEiRKjNS_4util10BitFlagSetILi32ENS0_12NpadStyleTagEEE",
               ov_vibration_handles);
-HOST_OVERRIDE("_ZN2nn3hid25InitializeVibrationDeviceERKNS0_21VibrationDeviceHandleE", ov_void);
+HOST_OVERRIDE("_ZN2nn3hid25InitializeVibrationDeviceERKNS0_21VibrationDeviceHandleE", ov_vibration_initialize);
 HOST_OVERRIDE("_ZN2nn3hid18SendVibrationValueERKNS0_21VibrationDeviceHandleERKNS0_14VibrationValueE", ov_vibration_value);
 // Not imported by the game: the SDK's own sender, which VibrationNode::Update calls through a relocation of the SDK
 HOST_OVERRIDE("_ZN2nn3hid6detail19SendVibrationValuesEPKNS0_21VibrationDeviceHandleEPKNS0_14VibrationValueEi",
               ov_vibration_values);
 HOST_OVERRIDE("_ZN2nn3hid22GetVibrationDeviceInfoEPNS0_19VibrationDeviceInfoERKNS0_21VibrationDeviceHandleE",
               ov_vibration_info);
+// Not imported by the game: the SDK's own reader of the value in effect for a handle
+HOST_OVERRIDE("_ZN2nn3hid6detail23GetActualVibrationValueEPNS0_14VibrationValueERKNS0_21VibrationDeviceHandleE",
+              ov_vibration_actual);

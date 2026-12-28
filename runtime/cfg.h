@@ -220,6 +220,24 @@ static inline int cfg_p2_input_mode(const char *v) {
 const char *cfg_p2_input_normalize(const char *v);
 int cfg_p2_input(void);
 
+// CRAFTED_HD_RUMBLE: HD rumble on a DualSense over USB or Bluetooth when available, else standard SDL rumble.
+// Canonical values: auto, off. Aliases are matched without case (on/1/true/yes -> auto; 0/false/no/sdl -> off); empty
+// or unknown -> "auto".
+static inline const char *cfg_hd_rumble_canonical(const char *v) {
+    if (!v || !*v) return "auto";
+    if (cfg_ci_eq(v, "auto") || cfg_ci_eq(v, "on") || cfg_ci_eq(v, "1") || cfg_ci_eq(v, "true") ||
+        cfg_ci_eq(v, "yes"))
+        return "auto";
+    if (cfg_ci_eq(v, "off") || cfg_ci_eq(v, "0") || cfg_ci_eq(v, "false") || cfg_ci_eq(v, "no") ||
+        cfg_ci_eq(v, "sdl"))
+        return "off";
+    return "auto";
+}
+static inline int cfg_hd_rumble_mode(const char *v) {
+    return cfg_ci_eq(cfg_hd_rumble_canonical(v), "off") ? 0 : 1;
+}
+int cfg_hd_rumble(void);
+
 // CRAFTED_UI_LANG (locale.h): interface language. Canonical values: auto, en, es. An English or Spanish tag matches
 // its language (en-US -> en, es-419 -> es); an empty or unknown value falls back to auto.
 static inline const char *cfg_ui_lang_canonical(const char *v) {

@@ -103,6 +103,7 @@ static const char *current(const Row *r) {
     if (r->choices == onoff_choices) return cfg_onoff_canonical(value_of(r->key));
     if (r->choices == glyphs_choices) return cfg_glyphs_canonical(value_of(r->key));
     if (r->choices == p2_input_choices) return cfg_p2_input_canonical(value_of(r->key));
+    if (r->choices == hd_rumble_choices) return cfg_hd_rumble_canonical(value_of(r->key));
     if (!strcmp(r->key, "CRAFTED_LANG")) return ui_game_lang_value(value_of(r->key));
     if (!strcmp(r->key, "CRAFTED_UI_LANG")) return ui_lang_value(value_of(r->key));
     return value_of(r->key);

@@ -29,8 +29,10 @@
 // while another window has the focus (issue 15). Regaining the focus reads the gamepad's state again. The keyboard
 // stays the focused window's: reading it in the background would take a system-wide hook.
 //
-// Rumble: the game's vibration (input_rumble, below) runs the open gamepad's motors, scaled by CRAFTED_RUMBLE (the
-// Controls tab's Rumble row).
+// Rumble: the game's vibration (input_player_rumble, below) is routed per player. A DualSense with HD rumble attached
+// (hd_rumble.c) gets the game's left and right values through hd_rumble_send while CRAFTED_HD_RUMBLE is auto; any
+// other pad, or a failed HD send, gets SDL_RumbleGamepad on that player's gamepad; both are scaled by CRAFTED_RUMBLE
+// (the Controls tab's Rumble row). A background rumble thread does the HID/USB writes.
 //
 // The input script (--input-script FILE) is for headless runs: it presses buttons on given presents, so a run with
 // --frames N is the same every time. One entry per line, '#' starts a comment:
@@ -400,11 +402,13 @@ static PadDev pad_devs[INPUT_MAX_PLAYERS];
 #define pad_id (pad_devs[0].id)
 #define pad_axis (pad_devs[0].axis)
 static PlatMutex rumble_lock = PLAT_MUTEX_INIT;
-static PlatMutex rumble_io_lock = PLAT_MUTEX_INIT;   // guards SDL_RumbleGamepad vs SDL_CloseGamepad
+static PlatMutex rumble_io_lock = PLAT_MUTEX_INIT;   // guards SDL_RumbleGamepad/HD rumble vs SDL_CloseGamepad
 static PlatCond rumble_cv = PLAT_COND_INIT;
 static PlatThread *rumble_thr;
 static int rumble_dirty, rumble_force, rumble_stop;
 static void rumble_reset(void);
+static void rumble_push(int force);
+static void hd_reconcile_locked(void);
 // Each gamepad input's NpadButton bits (input_apply_bindings): written on the window thread, read by input_poll.
 static volatile uint64_t pad_act[BIND_PAD_CODES];
 // Buttons that went down since the last poll of a slot (gamepad and the keyboard when routed to it): a tap that
@@ -631,7 +635,8 @@ static void pad_open_dev(int d, SDL_JoystickID id) {
     plat_mutex_lock(&rumble_io_lock);
     plat_mutex_lock(&rumble_lock);
     pad_devs[d].pad = g;
-    if (d == 0) rumble_reset();
+    rumble_reset();           // a new gamepad starts silent; the rumble thread sends the current values
+    rumble_push(1);
     plat_mutex_unlock(&rumble_lock);
     plat_mutex_unlock(&rumble_io_lock);
     for (int i = 0; i < 4; i++) {
@@ -670,11 +675,19 @@ static void pad_close(SDL_JoystickID id) {
     pad_log("disconnected", g ? SDL_GetGamepadName(g) : "?", type, vendor, product, kind, input_glyph_style());
     plat_mutex_lock(&rumble_io_lock);
     plat_mutex_lock(&rumble_lock);
-    if (pad_devs[d].pad) SDL_CloseGamepad(pad_devs[d].pad);
+    if (pad_devs[d].pad) {
+        SDL_RumbleGamepad(pad_devs[d].pad, 0, 0, 0);   // clean stop before the handle goes away
+        SDL_CloseGamepad(pad_devs[d].pad);
+    }
     pad_devs[d].pad = NULL;
     __atomic_store_n(&pad_devs[d].id, 0, __ATOMIC_RELEASE);
-    if (d == 0) rumble_reset();
+    rumble_reset();
+    if (rumble_thr) {
+        rumble_force = 1;
+        plat_cond_signal(&rumble_cv);
+    }
     plat_mutex_unlock(&rumble_lock);
+    hd_reconcile_locked();   // stops and detaches the HD rumble of any player that lost this gamepad
     plat_mutex_unlock(&rumble_io_lock);
     __atomic_store_n(&pad_devs[d].sdl_type, SDL_GAMEPAD_TYPE_UNKNOWN, __ATOMIC_RELAXED);
     __atomic_store_n(&pad_devs[d].vendor, 0, __ATOMIC_RELAXED);
@@ -714,6 +727,10 @@ void input_select_controller(void) {
         SDL_JoystickID cur = __atomic_load_n(&pad_devs[d].id, __ATOMIC_RELAXED);
         if (!cur && want[d]) pad_open_dev(d, want[d]);
     }
+    // Player slots may have moved to another device (or lost one): attach, detach and stop HD rumble to match.
+    plat_mutex_lock(&rumble_io_lock);
+    hd_reconcile_locked();
+    plat_mutex_unlock(&rumble_io_lock);
 }
 
 int input_selected_event(const SDL_Event *e) {
@@ -733,30 +750,97 @@ static uint64_t pad_bits(uint64_t held) {
     return b;
 }
 
-// ---- rumble
-// input_rumble comes from ov_hid.c on the SDK's vibration thread, about every 5 ms; SDL_RumbleGamepad may be called
-// from any thread, and rumble_lock keeps the gamepad open meanwhile. Each rumble report is a USB or Bluetooth write,
-// so a value goes out only when a motor's strength moved by more than RUMBLE_STEP since the last one sent, or to renew
-// a running rumble every RUMBLE_RENEW_MS. Each lasts RUMBLE_MS, so the motors stop by themselves when the game stops
-// sending (a load, a hang). While another window has the focus and Gamepad in background is off, the motors stay
-// still, as the game hears no buttons then either.
+// ---- rumble: per player (slots 0..3 = P1..P4)
+// input_player_rumble comes from ov_hid.c on the SDK's vibration thread, about every 5 ms; SDL_RumbleGamepad and the
+// HD rumble HID writes may block and must not run on the game's or the render thread, so the background rumble thread
+// dispatches them. Each rumble report is a USB or Bluetooth write: an SDL value goes out only when a motor's strength
+// moved by more than RUMBLE_STEP since the last one sent, to renew a running rumble every RUMBLE_RENEW_MS, or to stop
+// it at once. Each pulse lasts RUMBLE_MS, so the motors stop by themselves when the game stops sending (a load, a
+// hang). A DualSense whose HD rumble is attached (hd_rumble.c) and active receives the game's left and right values
+// through hd_rumble_send while CRAFTED_HD_RUMBLE is auto; every other gamepad (or a failed HD send, or
+// CRAFTED_HD_RUMBLE=off) gets SDL_RumbleGamepad, scaled by CRAFTED_RUMBLE. While another window has the focus and
+// Gamepad in background is off, the motors stay still, as the game hears no buttons then either.
 #define RUMBLE_MS 250
 #define RUMBLE_RENEW_MS 100
 #define RUMBLE_STEP 512
 #define RUMBLE_PCT_MAX 200
-static float rumble_want[2];       // rumble_lock: the game's low and high band amplitudes, 0..1
-static uint16_t rumble_sent[2];    // rumble_lock: the low and high frequency motors' strengths last sent
-static uint64_t rumble_at;         // rumble_lock: when they were sent (plat_now_ms)
-static int rumble_pct = 100;       // rumble_lock: CRAFTED_RUMBLE
-static int rumble_muted;           // rumble_lock: the window lost the focus without Gamepad in background
-static int rumble_failed;          // rumble_lock: the open gamepad has no rumble (logged once)
+
+// One player's rumble state, guarded by rumble_lock. sent/sent_at/failed/hd_on/hd_at are written by the rumble thread;
+// pad_open_dev/pad_close reset sent/sent_at/failed under rumble_lock as well.
+typedef struct {
+    HdRumbleValue left, right;   // the game's newest left and right values (amplitudes 0..1, frequencies in Hz)
+    float low, high;             // merged band amplitudes 0..1 for SDL rumble: the louder half in each band
+    uint16_t sent[2];            // low and high SDL motor strengths last sent, 0 when silent
+    uint64_t sent_at;            // plat_now_ms of the last SDL send
+    uint64_t hd_at;              // plat_now_ms of the last HD rumble send
+    int failed;                  // the slot's SDL gamepad cannot rumble (logged once per opened pad)
+    int hd_on;                   // HD rumble was last sent nonzero, so it must be stopped when it ends
+} RumbleSlot;
+static RumbleSlot rumble[INPUT_MAX_PLAYERS];
+static uint32_t rumble_gen;           // rumble_lock: bumped on every change, to drop a stale in-flight snapshot
+static int rumble_muted;              // rumble_lock: the window lost the focus without Gamepad in background
+static volatile int32_t hd_ready;     // hd_rumble_init ran, so HD rumble may be attached and sent
+
+// An HD rumble attachment per player slot (window thread and rumble thread, under rumble_io_lock).
+typedef struct { int dev; SDL_JoystickID id; } HdAttach;
+static HdAttach hd_attached[INPUT_MAX_PLAYERS];
+
+static float rumble_amp(float a) { return a > 0.0f ? (a > 1.0f ? 1.0f : a) : 0.0f; }
 
 static uint16_t rumble_strength(float amp, int pct) {
-    float a = amp * (float)pct / 100.0f;
+    float a = rumble_amp(amp) * (float)pct / 100.0f;
     return a >= 1.0f ? 0xffff : a > 0.0f ? (uint16_t)(a * 65535.0f) : 0;
 }
 
+// CRAFTED_RUMBLE clamped to 0..RUMBLE_PCT_MAX, read live.
+static int rumble_pct_now(void) {
+    int pct = cfg_int("CRAFTED_RUMBLE");
+    return pct < 0 ? 0 : pct > RUMBLE_PCT_MAX ? RUMBLE_PCT_MAX : pct;
+}
+// CRAFTED_RUMBLE as the HD rumble intensity 0..1: 0 at 0, 1 at 100 percent and above.
+static float rumble_intensity(int pct) {
+    return pct <= 0 ? 0.0f : pct >= 100 ? 1.0f : (float)pct / 100.0f;
+}
+
+// DualSense (and DualSense Edge) by Sony's USB IDs, or SDL's PS5 gamepad type.
+static int pad_is_dualsense(int sdl_type, int vendor, int product) {
+    if (sdl_type == SDL_GAMEPAD_TYPE_PS5) return 1;
+    return (vendor & 0xffff) == 0x054c && ((product & 0xffff) == 0x0ce6 || (product & 0xffff) == 0x0df2);
+}
+
+// Reconciles the HD rumble attachments with the current player routes: every connected player's gamepad is attached
+// under that player's slot, and a slot whose gamepad went away or changed device is stopped and detached. The caller
+// holds rumble_io_lock, which serializes this with pad_open_dev/pad_close and the rumble thread's dispatch.
+static void hd_reconcile_locked(void) {
+    if (!__atomic_load_n(&hd_ready, __ATOMIC_RELAXED)) return;
+    PlayerRoute r[INPUT_MAX_PLAYERS];
+    current_routes(r);
+    int want_dev[INPUT_MAX_PLAYERS];
+    SDL_JoystickID want_id[INPUT_MAX_PLAYERS];
+    for (int s = 0; s < INPUT_MAX_PLAYERS; s++) {
+        want_dev[s] = r[s].has_pad ? r[s].pad_dev : -1;
+        want_id[s] = want_dev[s] >= 0 ? __atomic_load_n(&pad_devs[want_dev[s]].id, __ATOMIC_ACQUIRE) : 0;
+        if (hd_attached[s].id && (hd_attached[s].dev != want_dev[s] || hd_attached[s].id != want_id[s])) {
+            hd_rumble_stop(s);
+            hd_rumble_detach(s);
+            hd_attached[s] = (HdAttach){-1, 0};
+        }
+    }
+    for (int s = 0; s < INPUT_MAX_PLAYERS; s++) {
+        if (hd_attached[s].id || !want_id[s]) continue;
+        int d = want_dev[s];
+        int type = __atomic_load_n(&pad_devs[d].sdl_type, __ATOMIC_RELAXED);
+        int vendor = __atomic_load_n(&pad_devs[d].vendor, __ATOMIC_RELAXED);
+        int product = __atomic_load_n(&pad_devs[d].product, __ATOMIC_RELAXED);
+        hd_rumble_attach(s, (uint32_t)want_id[s], (uint16_t)vendor, (uint16_t)product,
+                         pad_is_dualsense(type, vendor, product));
+        hd_attached[s] = (HdAttach){d, want_id[s]};
+    }
+}
+
 static void rumble_shutdown(void) {
+    static int shut;   // atexit may call it once; a second registration must not stop the thread twice
+    if (__atomic_exchange_n(&shut, 1, __ATOMIC_RELAXED)) return;
     plat_mutex_lock(&rumble_lock);
     PlatThread *t = rumble_thr;
     rumble_thr = NULL;
@@ -764,21 +848,49 @@ static void rumble_shutdown(void) {
     plat_cond_signal(&rumble_cv);
     plat_mutex_unlock(&rumble_lock);
     if (t) plat_thread_join(t);
+    plat_mutex_lock(&rumble_io_lock);
+    for (int d = 0; d < INPUT_MAX_PLAYERS; d++)
+        if (pad_devs[d].pad) SDL_RumbleGamepad(pad_devs[d].pad, 0, 0, 0);
+    if (__atomic_load_n(&hd_ready, __ATOMIC_RELAXED)) {
+        hd_rumble_stop_all();
+        for (int s = 0; s < INPUT_MAX_PLAYERS; s++)
+            if (hd_attached[s].id) {
+                hd_rumble_detach(s);
+                hd_attached[s] = (HdAttach){-1, 0};
+            }
+        hd_rumble_shutdown();
+        __atomic_store_n(&hd_ready, 0, __ATOMIC_RELAXED);
+    }
+    plat_mutex_unlock(&rumble_io_lock);
 }
 
 static void rumble_worker(void *arg) {
     (void)arg;
     for (;;) {
         plat_mutex_lock(&rumble_lock);
-        while (!rumble_stop && !rumble_dirty && !rumble_force) {
-            int on = rumble_sent[0] || rumble_sent[1];
-            if (on) {
-                uint64_t now = plat_now_ms();
-                if (now - rumble_at >= RUMBLE_RENEW_MS) break;
-                plat_cond_wait_ms(&rumble_cv, &rumble_lock, (uint32_t)(RUMBLE_RENEW_MS - (now - rumble_at)));
-            } else {
-                plat_cond_wait(&rumble_cv, &rumble_lock);
+        for (;;) {
+            if (rumble_stop) break;
+            if (rumble_dirty || rumble_force) break;
+            uint64_t now = plat_now_ms();
+            uint64_t wait = UINT64_MAX;
+            if (!rumble_muted) {
+                for (int s = 0; s < INPUT_MAX_PLAYERS; s++) {
+                    const RumbleSlot *r = &rumble[s];
+                    if (r->sent[0] || r->sent[1]) {
+                        uint64_t due = r->sent_at + RUMBLE_RENEW_MS;
+                        uint64_t d = due > now ? due - now : 0;
+                        if (d < wait) wait = d;
+                    }
+                    if (r->hd_on) {
+                        uint64_t due = r->hd_at + RUMBLE_RENEW_MS;
+                        uint64_t d = due > now ? due - now : 0;
+                        if (d < wait) wait = d;
+                    }
+                }
             }
+            if (wait == UINT64_MAX) plat_cond_wait(&rumble_cv, &rumble_lock);
+            else if (wait == 0) break;
+            else plat_cond_wait_ms(&rumble_cv, &rumble_lock, (uint32_t)(wait > 1000 ? 1000 : wait));
         }
         if (rumble_stop) {
             plat_mutex_unlock(&rumble_lock);
@@ -786,34 +898,119 @@ static void rumble_worker(void *arg) {
         }
         int force = rumble_force;
         rumble_dirty = rumble_force = 0;
-        uint16_t v[2] = {0, 0};
-        if (pad_devs[0].pad && !rumble_muted)
-            for (int i = 0; i < 2; i++) v[i] = rumble_strength(rumble_want[i], rumble_pct);
-        uint64_t now = plat_now_ms();
-        int on = v[0] || v[1], was = rumble_sent[0] || rumble_sent[1];
-        int moved = abs((int)v[0] - rumble_sent[0]) > RUMBLE_STEP || abs((int)v[1] - rumble_sent[1]) > RUMBLE_STEP;
-        if (!force && !moved && (on ? now - rumble_at < RUMBLE_RENEW_MS : !was)) {
-            plat_mutex_unlock(&rumble_lock);
+        int muted = rumble_muted;
+        uint32_t gen = rumble_gen;
+        RumbleSlot snap[INPUT_MAX_PLAYERS];
+        for (int s = 0; s < INPUT_MAX_PLAYERS; s++) snap[s] = rumble[s];
+        plat_mutex_unlock(&rumble_lock);
+
+        int pct = rumble_pct_now();
+        float intensity = rumble_intensity(pct);
+        int hd_cfg = cfg_hd_rumble();
+        int hd_ok = __atomic_load_n(&hd_ready, __ATOMIC_RELAXED);
+
+        RumbleSlot upd[INPUT_MAX_PLAYERS];
+        uint16_t send_lo[INPUT_MAX_PLAYERS] = {0}, send_hi[INPUT_MAX_PLAYERS] = {0};
+        uint32_t send_ms[INPUT_MAX_PLAYERS] = {0};
+        int do_send[INPUT_MAX_PLAYERS] = {0}, do_stop_hd[INPUT_MAX_PLAYERS] = {0};
+
+        plat_mutex_lock(&rumble_io_lock);
+        hd_reconcile_locked();
+        // A stop-all, mute, reset or newer value landed while we waited for rumble_io_lock: drop this snapshot.
+        plat_mutex_lock(&rumble_lock);
+        int stale = rumble_gen != gen;
+        plat_mutex_unlock(&rumble_lock);
+        if (stale) {
+            plat_mutex_unlock(&rumble_io_lock);
             continue;
         }
-        rumble_sent[0] = v[0], rumble_sent[1] = v[1];
-        rumble_at = now;
-        int failed = rumble_failed;
-        plat_mutex_unlock(&rumble_lock);
-        if (failed) continue;
-        plat_mutex_lock(&rumble_io_lock);
-        SDL_Gamepad *p = pad_devs[0].pad;
-        if (p && !SDL_RumbleGamepad(p, v[0], v[1], RUMBLE_MS)) {
-            plat_mutex_lock(&rumble_lock);
-            if (pad_devs[0].pad == p) {
-                rumble_failed = 1;
-                rt_log("input: gamepad \"%s\" cannot rumble (%s)", SDL_GetGamepadName(p), SDL_GetError());
+        PlayerRoute routes[INPUT_MAX_PLAYERS];
+        current_routes(routes);
+        uint64_t now = plat_now_ms();
+        for (int s = 0; s < INPUT_MAX_PLAYERS; s++) {
+            RumbleSlot st = snap[s];
+            int pd = routes[s].has_pad ? routes[s].pad_dev : -1;
+            SDL_Gamepad *g = pd >= 0 ? pad_devs[pd].pad : NULL;
+            int active = rumble_amp(st.left.amp_low) > 0.0f || rumble_amp(st.left.amp_high) > 0.0f ||
+                         rumble_amp(st.right.amp_low) > 0.0f || rumble_amp(st.right.amp_high) > 0.0f;
+            int want_on = g && !muted && intensity > 0.0f && active;
+            int hd_used = 0;
+            if (want_on && hd_cfg && hd_ok && hd_rumble_active(s)) {
+                if (hd_rumble_send(s, &st.left, &st.right, intensity)) {
+                    hd_used = 1;
+                    st.hd_on = 1;
+                    st.hd_at = now;
+                } else {
+                    // The HD path could not take it: fall through to SDL rumble for this player now.
+                    if (st.hd_on) do_stop_hd[s] = 1;
+                    st.hd_on = 0;
+                }
             }
-            plat_mutex_unlock(&rumble_lock);
-        } else if (p && on) {
-            static int logged;
-            if (!logged++) rt_log("input: first rumble, low %u high %u of 65535", v[0], v[1]);
+            uint16_t v0 = 0, v1 = 0;
+            if (!hd_used) {
+                if (st.hd_on) {
+                    do_stop_hd[s] = 1;
+                    st.hd_on = 0;
+                }
+                if (want_on && !st.failed) {
+                    v0 = rumble_strength(st.low, pct);
+                    v1 = rumble_strength(st.high, pct);
+                }
+            }
+            if (!g) {
+                st.sent[0] = st.sent[1] = 0;
+                st.failed = 0;
+            } else {
+                int was = st.sent[0] || st.sent[1];
+                int on = v0 || v1;
+                int moved = abs((int)v0 - (int)st.sent[0]) > RUMBLE_STEP || abs((int)v1 - (int)st.sent[1]) > RUMBLE_STEP;
+                int due = on && now >= st.sent_at + RUMBLE_RENEW_MS;
+                if (force || moved || (on && !was) || (!on && was) || due) {
+                    send_lo[s] = v0;
+                    send_hi[s] = v1;
+                    send_ms[s] = on ? RUMBLE_MS : 0;
+                    do_send[s] = 1;
+                }
+            }
+            upd[s] = st;
         }
+        // SDL and HD calls run under rumble_io_lock so the gamepad handles stay open; the commit follows while the
+        // lock is still held, so pad_open_dev/pad_close (which take the same lock) cannot interleave.
+        for (int s = 0; s < INPUT_MAX_PLAYERS; s++) {
+            if (do_stop_hd[s] && hd_ok && hd_rumble_active(s)) hd_rumble_stop(s);
+            if (!do_send[s]) continue;
+            int pd = routes[s].has_pad ? routes[s].pad_dev : -1;
+            SDL_Gamepad *g = pd >= 0 ? pad_devs[pd].pad : NULL;
+            if (!g) continue;
+            if (SDL_RumbleGamepad(g, (Uint16)send_lo[s], (Uint16)send_hi[s], send_ms[s])) {
+                upd[s].sent_at = now;
+                upd[s].sent[0] = send_lo[s];
+                upd[s].sent[1] = send_hi[s];
+                if (send_ms[s] && (send_lo[s] || send_hi[s])) {
+                    static int logged;
+                    if (!logged) {
+                        logged = 1;
+                        rt_log("input: first rumble, low %u high %u of 65535", send_lo[s], send_hi[s]);
+                    }
+                }
+            } else {
+                int was_failed = upd[s].failed;
+                upd[s].failed = 1;
+                upd[s].sent[0] = upd[s].sent[1] = 0;
+                if (!was_failed)
+                    rt_log("input: gamepad \"%s\" cannot rumble (%s)", SDL_GetGamepadName(g), SDL_GetError());
+            }
+        }
+        plat_mutex_lock(&rumble_lock);
+        for (int s = 0; s < INPUT_MAX_PLAYERS; s++) {
+            rumble[s].sent[0] = upd[s].sent[0];
+            rumble[s].sent[1] = upd[s].sent[1];
+            rumble[s].sent_at = upd[s].sent_at;
+            rumble[s].failed = upd[s].failed;
+            rumble[s].hd_on = upd[s].hd_on;
+            rumble[s].hd_at = upd[s].hd_at;
+        }
+        plat_mutex_unlock(&rumble_lock);
         plat_mutex_unlock(&rumble_io_lock);
     }
 }
@@ -829,30 +1026,85 @@ static void rumble_push(int force) {
     plat_cond_signal(&rumble_cv);
 }
 
-// rumble_lock held: a gamepad was opened or closed, so nothing has been sent to the one now open
+// rumble_lock held: a gamepad was opened or closed, so no SDL strength is known to be in effect on any slot.
 static void rumble_reset(void) {
-    rumble_sent[0] = rumble_sent[1] = 0;
-    rumble_failed = 0;
+    for (int s = 0; s < INPUT_MAX_PLAYERS; s++) {
+        rumble[s].sent[0] = rumble[s].sent[1] = 0;
+        rumble[s].sent_at = 0;
+        rumble[s].failed = 0;
+    }
+    rumble_gen++;
 }
 
-void input_rumble(float low, float high) {
+// rumble_lock held: 1 when any player slot has a gamepad open.
+static int rumble_any_pad(void) {
+    for (int d = 0; d < INPUT_MAX_PLAYERS; d++)
+        if (pad_devs[d].pad) return 1;
+    return 0;
+}
+
+void input_player_rumble(int slot, const HdRumbleValue *left, const HdRumbleValue *right) {
+    if (slot < 0 || slot >= INPUT_MAX_PLAYERS) return;
+    HdRumbleValue l = left ? *left : (HdRumbleValue){0, 0, 0, 0};
+    HdRumbleValue r = right ? *right : (HdRumbleValue){0, 0, 0, 0};
+    l.amp_low = rumble_amp(l.amp_low);
+    l.amp_high = rumble_amp(l.amp_high);
+    r.amp_low = rumble_amp(r.amp_low);
+    r.amp_high = rumble_amp(r.amp_high);
+    float low = fmaxf(l.amp_low, r.amp_low), high = fmaxf(l.amp_high, r.amp_high);
+    int active = low > 0.0f || high > 0.0f;
     plat_mutex_lock(&rumble_lock);
-    rumble_want[0] = low;
-    rumble_want[1] = high;
-    if (pad_devs[0].pad && !rumble_muted && !rumble_failed &&
-        (low > 0.0f || high > 0.0f || rumble_sent[0] != 0 || rumble_sent[1] != 0))
-        rumble_push(0);
+    RumbleSlot *rs = &rumble[slot];
+    int was_active = rs->low > 0.0f || rs->high > 0.0f;
+    rs->left = l;
+    rs->right = r;
+    rs->low = low;
+    rs->high = high;
+    rumble_gen++;
+    if (rumble_any_pad() && (active || was_active || rs->sent[0] || rs->sent[1] || rs->hd_on)) rumble_push(0);
     plat_mutex_unlock(&rumble_lock);
 }
 
-void input_apply_rumble(void) {
-    int pct = cfg_int("CRAFTED_RUMBLE");
-    pct = pct < 0 ? 0 : pct > RUMBLE_PCT_MAX ? RUMBLE_PCT_MAX : pct;
+void input_rumble(float low, float high) {
+    HdRumbleValue v = {low, 0.0f, high, 0.0f};
+    input_player_rumble(0, &v, &v);
+}
+
+void input_rumble_stop_all(void) {
     plat_mutex_lock(&rumble_lock);
-    rumble_pct = pct;
-    if (pad_devs[0].pad &&
-        (rumble_thr || rumble_sent[0] || rumble_sent[1] || rumble_want[0] > 0.0f || rumble_want[1] > 0.0f))
-        rumble_push(1);
+    for (int s = 0; s < INPUT_MAX_PLAYERS; s++) {
+        rumble[s].left = (HdRumbleValue){0, 0, 0, 0};
+        rumble[s].right = (HdRumbleValue){0, 0, 0, 0};
+        rumble[s].low = rumble[s].high = 0.0f;
+    }
+    rumble_gen++;
+    if (rumble_any_pad()) rumble_push(1);
+    plat_mutex_unlock(&rumble_lock);
+    // Stop the hardware too, after any in-flight dispatch, so it is silent the moment this returns.
+    plat_mutex_lock(&rumble_io_lock);
+    for (int d = 0; d < INPUT_MAX_PLAYERS; d++)
+        if (pad_devs[d].pad) SDL_RumbleGamepad(pad_devs[d].pad, 0, 0, 0);
+    if (__atomic_load_n(&hd_ready, __ATOMIC_RELAXED)) hd_rumble_stop_all();
+    plat_mutex_unlock(&rumble_io_lock);
+}
+
+const char *input_rumble_backend_name(int slot) {
+    if (slot < 0 || slot >= INPUT_MAX_PLAYERS) return "none";
+    if (input_player_pad_id(slot) == 0) return "none";
+    if (cfg_hd_rumble() && __atomic_load_n(&hd_ready, __ATOMIC_RELAXED) && hd_rumble_active(slot)) return "hd";
+    return "sdl";
+}
+
+void input_apply_rumble(void) {
+    int pct = rumble_pct_now();
+    plat_mutex_lock(&rumble_lock);
+    int busy = 0;
+    for (int s = 0; s < INPUT_MAX_PLAYERS; s++)
+        if (rumble[s].sent[0] || rumble[s].sent[1] || rumble[s].hd_on || rumble[s].low > 0.0f ||
+            rumble[s].high > 0.0f)
+            busy = 1;
+    rumble_gen++;
+    if (rumble_any_pad() && (busy || rumble_thr)) rumble_push(1);
     plat_mutex_unlock(&rumble_lock);
     rt_log("input: rumble %d%%", pct);
 }
@@ -860,9 +1112,8 @@ void input_apply_rumble(void) {
 static void rumble_mute(int on) {
     plat_mutex_lock(&rumble_lock);
     rumble_muted = on;
-    if (pad_devs[0].pad &&
-        (rumble_thr || rumble_sent[0] || rumble_sent[1] || rumble_want[0] > 0.0f || rumble_want[1] > 0.0f))
-        rumble_push(1);
+    rumble_gen++;
+    if (rumble_any_pad()) rumble_push(1);
     plat_mutex_unlock(&rumble_lock);
 }
 
@@ -948,6 +1199,9 @@ void input_sdl_init(void) {
         rt_log("input: SDL gamepad init failed (%s); keyboard only", SDL_GetError());
         return;
     }
+    hd_rumble_init();
+    __atomic_store_n(&hd_ready, 1, __ATOMIC_RELAXED);
+    atexit(rumble_shutdown);   // stops the rumble thread, every motor and HD rumble at exit (idempotent)
     // SDL_EVENT_GAMEPAD_ADDED follows for the gamepads already connected
     int n = 0;
     SDL_free(SDL_GetGamepads(&n));

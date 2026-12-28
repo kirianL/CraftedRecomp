@@ -18,6 +18,7 @@ static const struct { const char *name, *def; } cfg_defaults[] = {
     {"CRAFTED_ASSUME_FOCUS", "1"},      // gfx_present.c: keep guest threads running out of focus
     {"CRAFTED_BACKGROUND_INPUT", "0"},  // input.c: 1 reads the gamepad while the window has no focus
     {"CRAFTED_RUMBLE", "100"},          // input.c input_apply_rumble: the gamepad's rumble strength in percent
+    {"CRAFTED_HD_RUMBLE", "auto"},      // hd_rumble.c: auto uses DualSense HD rumble when available, off uses standard SDL rumble
     {"CRAFTED_MUSIC_VOLUME", "100"}, {"CRAFTED_VOICE_VOLUME", "100"}, {"CRAFTED_EFFECTS_VOLUME", "100"},
     {"CRAFTED_GAME_VOLUME", "100"}, {"CRAFTED_MOVIE_VOLUME", "100"}, {"CRAFTED_OUTPUT_DEVICE", "0"},
     {"CRAFTED_MOUSE_CAMERA", "0"}, {"CRAFTED_CONTROLLER", "0"},

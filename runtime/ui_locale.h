@@ -133,6 +133,7 @@ static const LocaleEntry locale_table[] = {
     {"row.controller", "Controller", "Mando activo"},
     {"row.p2_input", "Player 2 input", "Entrada del jugador 2"},
     {"row.rumble", "Rumble", "Vibración"},
+    {"row.hd_rumble", "HD rumble", "Vibración HD"},
     {"row.left_deadzone", "Left stick dead zone", "Zona muerta izquierda"},
     {"row.right_deadzone", "Right stick dead zone", "Zona muerta derecha"},
     {"row.invert_right_x", "Invert right stick X", "Invertir eje X derecho"},
@@ -365,6 +366,11 @@ static const LocaleEntry locale_table[] = {
     {"help.RUMBLE",
      "How strongly the gamepad rumbles when the game vibrates the controller. Off: never. Takes effect on Apply.",
      "Con cuánta fuerza vibra el mando cuando el juego lo hace vibrar. No: nunca. Se aplica con Aplicar."},
+    {"help.HD_RUMBLE",
+     "Uses DualSense HD rumble over USB or Bluetooth when available, falling back to standard controller vibration. "
+     "Takes effect on Apply.",
+     "Usa la vibración HD de DualSense por USB o Bluetooth cuando está disponible y, si no, la vibración estándar del "
+     "mando. Se aplica con Aplicar."},
     {"help.LEFT_DEADZONE",
      "Raise this if your character moves when you let go of the stick. Lower values answer smaller movements. Takes "
      "effect on Apply.",
