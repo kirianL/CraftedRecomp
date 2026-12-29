@@ -1123,6 +1123,19 @@ static const LocaleEntry locale_table[] = {
      "grafico, o avvia con Visualizzazione sicura attiva. I dettagli di diagnostica sono stati scritti nel log.",
      "O driver gráfico parou de responder (VK_ERROR_DEVICE_LOST). Tente baixar a resolução ou a predefinição gráfica, "
      "ou inicie com Exibição segura ativada. Os detalhes de diagnóstico foram gravados no log."},
+    {"err.unsupported_build",
+     "Unsupported game build: exefs/main has an unknown Build ID. Only Yoshi's Crafted World version 1.0.1 is "
+     "supported. Use the 1.0.1 update files and try again.",
+     "Compilación del juego no compatible: exefs/main tiene un Build ID desconocido. Solo se admite la versión 1.0.1 "
+     "de Yoshi's Crafted World. Usa los archivos de actualización 1.0.1 e inténtalo de nuevo.",
+     "Version du jeu non prise en charge : exefs/main a un Build ID inconnu. Seule la version 1.0.1 de Yoshi's Crafted "
+     "World est prise en charge. Utilisez les fichiers de mise à jour 1.0.1 et réessayez.",
+     "Nicht unterstützte Spielversion: exefs/main hat eine unbekannte Build ID. Nur Yoshi's Crafted World Version "
+     "1.0.1 wird unterstützt. Verwende die Dateien des Updates 1.0.1 und versuche es erneut.",
+     "Versione del gioco non supportata: exefs/main ha un Build ID sconosciuto. È supportata solo la versione 1.0.1 di "
+     "Yoshi's Crafted World. Usa i file di aggiornamento 1.0.1 e riprova.",
+     "Compilação do jogo não suportada: exefs/main tem um Build ID desconhecido. Apenas a versão 1.0.1 de Yoshi's "
+     "Crafted World é suportada. Use os arquivos de atualização 1.0.1 e tente novamente."},
 };
 
 static inline int locale_entry_count(void) { return (int)(sizeof locale_table / sizeof locale_table[0]); }

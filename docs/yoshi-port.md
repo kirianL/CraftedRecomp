@@ -2214,3 +2214,34 @@ within `<= 1.0%` at `60`, `144`, and `240 FPS` to retire the Experimental label.
   `build_shaders.py --check` RC 0, `build_glyphs.py --check` OK (102 masks), `--selftest` and
   `--probe-loader` 0 failures, Blood `0.0.22` `25/25 passed`, `tools/check_content.py` RC 0,
   `git diff --check` RC 0.
+
+## Phase H results (2026-12-28, Dual 1.0.0 / 1.0.1 Build ID Architecture)
+
+Objective: isolate version-specific offsets and patch tables by `exefs/main` NSO0 Build ID across Python
+tooling, the runtime, and the Windows launcher, with localized 6-language errors for unsupported builds.
+
+### Build ID detection and versioned tables
+
+- Verified local Build IDs:
+  - Update `1.0.1` (`01006000040C2800` v65536): `44ae9fd12897c7028bdc393bb0d833d3` (`populated=1`, active and verified).
+  - Base `1.0.0` (`01006000040C2000` v0): `7253a3bbe715d0922d83a27f62b9e065` (catalogued with `populated=0`; no `1.0.0` offsets were guessed, and `1.0.1` patches/offsets are strictly guarded from running on `1.0.0`).
+- `tools/game_profile.py`, `recomp/patches.py`, `runtime/frame_rate.c`, `runtime/boot.c`: replaced hardcoded
+  single-version offsets with a `GameProfile` table indexed by `exefs/main` Build ID, reading the NSO0
+  header at boot (`game profile: Yoshi's Crafted World 1.0.1 (main Build ID 44ae9fd12897c7028bdc393bb0d833d3)`).
+- `installer/src/tasks.c`, `installer/src/locale.h`, `runtime/ui_locale.h`, `tests/launcher/prefs_test.c`:
+  added `check_build_id()` in the launcher and localized `UI_ERR_UNSUPPORTED_BUILD` / `err.unsupported_build`
+  across all 6 languages (`385` launcher keys, `232` runtime keys, `0/0/0/0` errors).
+- `tests/game_profile_test.py`, `tests/game_profile_c_test.py`: expanded to verify Build ID parsing,
+  `1.0.1` selection, `1.0.0` unpopulated guard, unknown Build ID rejection, and Python/C table parity under
+  `-Wall -Wextra -Werror`.
+
+### Gate H verification
+
+- Build: `yoshi_game.exe` and `CraftedRecomp.exe` 0 warnings.
+- Live `1.0.1` run (`1080p 60 FIFO`, 2,404 f, window `1800-2404`, FSR 1 80, no `--shot`): `RC=0`,
+  `30.0 fps` (30 fps title/map sequence), `1% low 23.8 fps`, `p99 42.00 ms`, `max 79.07 ms`, `0` audio
+  underruns, `0` Vulkan/shader errors.
+- Integrity: 12/12 Python tests (`game_profile_test.py`, `game_profile_c_test.py`, `prefs_test.py`
+  `385/232` keys `0/0/0/0`), `build_shaders.py --check` RC 0, `build_glyphs.py --check` OK (102 masks),
+  `--selftest` and `--probe-loader` 0 failures, Blood `0.0.22` `25/25 passed`, `CRAFTED_DESWIZZLE=check`
+  `0 differ`, `CRAFTED_BIND_INC=check` `0 mismatches`, `tools/check_content.py` RC 0, `git diff --check` RC 0.

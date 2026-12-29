@@ -227,6 +227,7 @@ typedef enum {
     UI_ERR_MEM_INSTALL,
     UI_ERR_WRITE_EXTRACT,
     UI_ERR_UNSUPPORTED_VERSION,
+    UI_ERR_UNSUPPORTED_BUILD,
     UI_ERR_BASE_NO_GAME,
     UI_ERR_NO_UPDATE_FOUND,
     UI_ERR_SYNC,
@@ -621,6 +622,7 @@ static inline const char *ui_key_name(UiKey k) {
         "ui.task.err_mem_install",   // UI_ERR_MEM_INSTALL
         "ui.task.err_write_extract",   // UI_ERR_WRITE_EXTRACT
         "ui.task.err_unsupported_version",   // UI_ERR_UNSUPPORTED_VERSION
+        "ui.err.unsupported_build",   // UI_ERR_UNSUPPORTED_BUILD
         "ui.task.err_base_no_game",   // UI_ERR_BASE_NO_GAME
         "ui.task.err_no_update_found",   // UI_ERR_NO_UPDATE_FOUND
         "ui.task.err_sync",   // UI_ERR_SYNC
@@ -1011,6 +1013,7 @@ static inline const char *ui_en_text(UiKey k) {
         "out of memory: building needs at least 2.5 GB of free memory and %.1f GB are free. Close other programs and try again",
         "cannot write work/extract.toml",
         "unsupported game version: the update files are %s; only %s (v%ld) is supported. Choose the %s update",
+        "Unsupported game build: exefs/main has an unknown Build ID. Only Yoshi's Crafted World version 1.0.1 is supported. Use the 1.0.1 update files and try again.",
         "the base game file holds no Yoshi's Crafted World (title %s)",
         "no Yoshi's Crafted World update among your files; %s (v%ld) is required: choose its file as the update, or a base game file with it merged in",
         "cannot sync work/src: %s",
@@ -1401,6 +1404,7 @@ static inline const char *ui_es_text(UiKey k) {
         "Sin memoria: la compilación necesita al menos 2.5 GB de memoria libre y hay %.1f GB libres. Cierra otros programas e inténtalo de nuevo",
         "no se puede escribir work/extract.toml",
         "versión del juego no compatible: los archivos de actualización son %s; solo se admite %s (v%ld). Elige la actualización %s",
+        "Compilación del juego no compatible: exefs/main tiene un Build ID desconocido. Solo se admite la versión 1.0.1 de Yoshi's Crafted World. Usa los archivos de actualización 1.0.1 e inténtalo de nuevo.",
         "el archivo de juego base no contiene Yoshi's Crafted World (título %s)",
         "no hay ninguna actualización de Yoshi's Crafted World entre tus archivos; se necesita %s (v%ld): elige su archivo como actualización o un juego base que la incluya",
         "no se puede sincronizar work/src: %s",
@@ -1791,6 +1795,7 @@ static inline const char *ui_fr_text(UiKey k) {
         "mémoire insuffisante : la compilation a besoin d'au moins 2,5 Go de mémoire libre et %.1f Go sont libres. Fermez d'autres programmes et réessayez",
         "impossible d'écrire work/extract.toml",
         "version du jeu non prise en charge : les fichiers de mise à jour sont %s ; seul %s (v%ld) est pris en charge. Choisissez la mise à jour %s",
+        "Version du jeu non prise en charge : exefs/main a un Build ID inconnu. Seule la version 1.0.1 de Yoshi's Crafted World est prise en charge. Utilisez les fichiers de mise à jour 1.0.1 et réessayez.",
         "le fichier du jeu de base ne contient pas Yoshi's Crafted World (titre %s)",
         "aucune mise à jour de Yoshi's Crafted World parmi vos fichiers ; %s (v%ld) est requise : choisissez son fichier comme mise à jour, ou un jeu de base qui l'intègre",
         "impossible de synchroniser work/src : %s",
@@ -2181,6 +2186,7 @@ static inline const char *ui_de_text(UiKey k) {
         "Nicht genügend Arbeitsspeicher: Der Build braucht mindestens 2,5 GB freien Speicher und %.1f GB sind frei. Schließe andere Programme und versuche es erneut",
         "kann work/extract.toml nicht schreiben",
         "Nicht unterstützte Spielversion: Die Update-Dateien sind %s; nur %s (v%ld) wird unterstützt. Wähle das Update %s",
+        "Nicht unterstützte Spielversion: exefs/main hat eine unbekannte Build ID. Nur Yoshi's Crafted World Version 1.0.1 wird unterstützt. Verwende die Dateien des Updates 1.0.1 und versuche es erneut.",
         "die Basisspiel-Datei enthält kein Yoshi's Crafted World (Titel %s)",
         "kein Yoshi's Crafted World-Update unter deinen Dateien; %s (v%ld) ist erforderlich: Wähle seine Datei als Update oder ein Basisspiel mit integriertem Update",
         "kann work/src nicht synchronisieren: %s",
@@ -2571,6 +2577,7 @@ static inline const char *ui_it_text(UiKey k) {
         "memoria insufficiente: la compilazione richiede almeno 2,5 GB di memoria libera e %.1f GB sono liberi. Chiudi altri programmi e riprova",
         "impossibile scrivere work/extract.toml",
         "versione del gioco non supportata: i file di aggiornamento sono %s; è supportata solo %s (v%ld). Scegli l'aggiornamento %s",
+        "Versione del gioco non supportata: exefs/main ha un Build ID sconosciuto. È supportata solo la versione 1.0.1 di Yoshi's Crafted World. Usa i file di aggiornamento 1.0.1 e riprova.",
         "il file del gioco base non contiene Yoshi's Crafted World (titolo %s)",
         "nessun aggiornamento di Yoshi's Crafted World tra i tuoi file; serve %s (v%ld): scegli il suo file come aggiornamento, o un gioco base che lo includa",
         "impossibile sincronizzare work/src: %s",
@@ -2961,6 +2968,7 @@ static inline const char *ui_pt_br_text(UiKey k) {
         "memória insuficiente: a compilação precisa de pelo menos 2,5 GB de memória livre e %.1f GB estão livres. Feche outros programas e tente novamente",
         "não é possível gravar work/extract.toml",
         "versão do jogo não suportada: os arquivos de atualização são %s; apenas %s (v%ld) é suportada. Escolha a atualização %s",
+        "Compilação do jogo não suportada: exefs/main tem um Build ID desconhecido. Apenas a versão 1.0.1 de Yoshi's Crafted World é suportada. Use os arquivos de atualização 1.0.1 e tente novamente.",
         "o arquivo do jogo base não contém Yoshi's Crafted World (título %s)",
         "nenhuma atualização de Yoshi's Crafted World entre seus arquivos; %s (v%ld) é necessária: escolha o arquivo dela como atualização, ou um jogo base com ela integrada",
         "não é possível sincronizar work/src: %s",

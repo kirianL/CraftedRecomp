@@ -964,6 +964,17 @@ int main(int argc, char **argv) {
         CHECK(ui_lang_text(l, (UiKey)-1) == NULL && ui_lang_text(l, (UiKey)UI_KEY_COUNT) == NULL);
         CHECK(!strcmp(ui_lookup(l, (UiKey)-1), "") && !strcmp(ui_lookup(l, (UiKey)UI_KEY_COUNT), ""));
     }
+    // Unsupported exefs/main Build ID error: stable key, non-empty and distinct in all six languages, each naming
+    // exefs/main and the supported 1.0.1 version, with no dashes or middle dot.
+    CHECK(!strcmp(ui_key_name(UI_ERR_UNSUPPORTED_BUILD), "ui.err.unsupported_build"));
+    for (int l = 0; l < UI_LANG_COUNT; l++) {
+        const char *s = ui_lookup(l, UI_ERR_UNSUPPORTED_BUILD);
+        CHECK(s && *s && strstr(s, "exefs/main") != NULL && strstr(s, "1.0.1") != NULL);
+        CHECK(s && !strstr(s, "\xE2\x80\x94") && !strstr(s, "\xE2\x80\x93") && !strstr(s, " - ") &&
+              !strstr(s, "\xC2\xB7"));
+        if (l != UI_LANG_EN)
+            CHECK(s && strcmp(s, ui_lookup(UI_LANG_EN, UI_ERR_UNSUPPORTED_BUILD)) != 0);
+    }
     CHECK(!strcmp(ui_pick(UI_LANG_EN, "Hello", "Hola"), "Hello") && !strcmp(ui_pick(UI_LANG_ES, "Hello", "Hola"), "Hola"));
     CHECK(!strcmp(ui_pick(UI_LANG_ES, "Hello", NULL), "Hello") && !strcmp(ui_pick(UI_LANG_ES, "Hello", ""), "Hello") &&
           !strcmp(ui_pick(UI_LANG_ES, "", ""), ""));
@@ -1518,6 +1529,23 @@ int main(int argc, char **argv) {
     for (int l = 0; l < LOCALE_COUNT; l++) {
         CHECK(loc_missing[l] == 0);
         if (l != LOCALE_EN) CHECK(loc_translated[l] >= 180);
+    }
+    // Runtime unsupported exefs/main Build ID error: key err.unsupported_build, six languages, all naming exefs/main
+    // and the supported 1.0.1 version, with no dashes or middle dot and a distinct translation per language.
+    const LocaleEntry *ub = locale_find_key("err.unsupported_build");
+    CHECK(ub != NULL);
+    if (ub) {
+        const char *ub_text[LOCALE_COUNT] = {ub->en, ub->es, ub->fr, ub->de, ub->it, ub->pt_br};
+        CHECK(strstr(ub->en, "exefs/main") != NULL && strstr(ub->en, "1.0.1") != NULL);
+        for (int l = 0; l < LOCALE_COUNT; l++) {
+            const char *s = ub_text[l];
+            CHECK(s && *s && strstr(s, "exefs/main") != NULL && strstr(s, "1.0.1") != NULL);
+            CHECK(s && !strstr(s, "\xE2\x80\x94") && !strstr(s, "\xE2\x80\x93") && !strstr(s, " - ") &&
+                  !strstr(s, "\xC2\xB7"));
+            CHECK(l == LOCALE_EN || (s && strcmp(s, ub->en) != 0));
+            CHECK(s && !strcmp(locale_pick(ub, l, NULL), s) &&
+                  !strcmp(locale_t_in(l, "err.unsupported_build", NULL), s));
+        }
     }
     // Runtime language rule and lookups across all six languages.
     CHECK(locale_resolve("fr", "en-US", "en-US") == LOCALE_FR && locale_resolve("auto", "de", "en-US") == LOCALE_DE &&

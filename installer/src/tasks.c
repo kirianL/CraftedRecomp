@@ -869,6 +869,24 @@ static int has(const Tail *t, const char *needle) {
     return 0;
 }
 
+// A tool line that rejects the game's Build ID: it names the build id (or supported build) together with an
+// unsupported note, whatever the exact wording of tools/game_profile.py or recomp/gen.py.
+static int has_build_id_error(const Tail *t) {
+    for (int i = t->n - 1; i >= 0; i--) {
+        char low[400];
+        size_t k = 0;
+        for (const char *c = t->tail[i]; *c && k + 1 < sizeof low; c++) low[k++] = (char)SDL_tolower((unsigned char)*c);
+        low[k] = 0;
+        int names = strstr(low, "build id") || strstr(low, "build_id") || strstr(low, "supported build") ||
+                    strstr(low, "build number");
+        int bad = strstr(low, "unsupported") || strstr(low, "not supported") || strstr(low, "unknown") ||
+                  strstr(low, "mismatch") || strstr(low, "does not match") || strstr(low, "not a supported") ||
+                  strstr(low, "unrecognized");
+        if (names && bad) return i + 1;
+    }
+    return 0;
+}
+
 // Says why a tool failed in words a player can act on, from its exit code and its last lines.
 static int explain(const char *what, long long code, const Tail *t) {
     int i;
@@ -887,6 +905,8 @@ static int explain(const char *what, long long code, const Tail *t) {
         return fail(ui_text(UI_ERR_TITLE_KEY), t->tail[i - 1]);
     if ((i = has(t, "decompress")))
         return fail("%s", t->tail[i - 1]);
+    if (has_build_id_error(t))
+        return fail(ui_text(UI_ERR_UNSUPPORTED_BUILD));
     if ((i = has(t, "mismatch")))
         return fail(ui_text(UI_ERR_DUMP_MISMATCH), t->tail[i - 1]);
     if ((i = has(t, "error:")))
@@ -1189,11 +1209,38 @@ static int check_version(const Game *g) {
         snprintf(found + k, sizeof found - k, "%s%s", k ? ", " : "", list[i]);
     }
     SDL_free(list);
-    if (found[0])
-        return fail(ui_text(UI_ERR_UNSUPPORTED_VERSION), found, g->display, g->version, g->display);
+    if (found[0]) {
+        // Another update version was extracted: the build is not the one this release supports. The log keeps the
+        // versions found for diagnostics; the player gets the localized unsupported build message.
+        ui_log("unsupported update version(s) extracted: %s (need %s, v%ld)", found, g->display, g->version);
+        return fail(ui_text(UI_ERR_UNSUPPORTED_BUILD));
+    }
     if (!dir_exists(P("work/extract/%s", g->base_id)))
         return fail(ui_text(UI_ERR_BASE_NO_GAME), g->base_id);
     return fail(ui_text(UI_ERR_NO_UPDATE_FOUND), g->display, g->version);
+}
+
+// NSO Build ID (header offset 0x40) of main for Yoshi's Crafted World 1.0.1 (v65536), the only build the generated
+// code, patch offsets and runtime tables match. An exefs/main with another Build ID is refused with the localized
+// unsupported build error before the slow generate and compile steps. The full message is in the locale table
+// (UI_ERR_UNSUPPORTED_BUILD / err.unsupported_build in runtime/ui_locale.h).
+static const unsigned char SUPPORTED_MAIN_BUILD_ID[16] = {
+    0x44, 0xae, 0x9f, 0xd1, 0x28, 0x97, 0xc7, 0x02, 0x8b, 0xdc, 0x39, 0x3b, 0xb0, 0xd8, 0x33, 0xd3};
+
+static int check_build_id(const Game *g) {
+    const char *path = P("work/extract/%s/v%ld/exefs/main", g->update_id, g->version);
+    unsigned char head[0x50];
+    SDL_IOStream *io = SDL_IOFromFile(path, "rb");
+    size_t got = io ? SDL_ReadIO(io, head, sizeof head) : 0;
+    if (io) SDL_CloseIO(io);
+    if (got == sizeof head && !memcmp(head, "NSO0", 4) &&
+        !memcmp(head + 0x40, SUPPORTED_MAIN_BUILD_ID, sizeof SUPPORTED_MAIN_BUILD_ID))
+        return 0;
+    char hex[33] = "";
+    if (got == sizeof head)
+        for (int i = 0; i < 16; i++) snprintf(hex + i * 2, 3, "%02x", head[0x40 + i]);
+    ui_log("exefs/main Build ID %s is not supported", hex[0] ? hex : "(unreadable)");
+    return fail(ui_text(UI_ERR_UNSUPPORTED_BUILD));
 }
 
 // What an install puts into game/ from the build, and what an update takes of the new launcher. On Linux the game
@@ -1274,6 +1321,7 @@ static int build_and_install(const char *ver, int first, int total, const char *
     }
     if (failed) return -1;
     if (check_version(&g)) return -1;
+    if (check_build_id(&g)) return -1;
 
     step(i++, total, ui_text(UI_STEP_EXTRACT));
     kill_point("step:extract");

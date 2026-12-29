@@ -28,6 +28,10 @@
 #include "nvn.h"
 #include "platform/platform.h"
 
+// runtime/frame_rate.c: reads exefs/main's NSO0 Build ID, activates the matching versioned profile, and stops with a
+// clear error for unknown or unpopulated Build IDs.
+void frame_rate_select_profile(const char *exefs);
+
 // nn::init::Start for Yoshi's Crafted World (NintendoSDK 4.4.1, 4 arguments):
 // Start(main thread handle, arguments region, loader_ready, module_inits).
 #define SYM_INIT_START "_ZN2nn4init5StartEmmPFvvES2_"
@@ -290,8 +294,9 @@ static void prewarm_main(void *arg) {
 }
 
 void rt_boot(void) {
-    check_npdm();
     const RtConfig *cfg = rt_config();
+    frame_rate_select_profile(cfg->exefs);
+    check_npdm();
     rt_log("boot: graphics back end %s", gfx_backend()->name);
     PlatThread *warm = NULL;
     if (!cfg->null_gfx) {

@@ -1,5 +1,7 @@
-// Frame limit and clock control (CRAFTED_FPS_LIMIT) for Yoshi's Crafted World (UE4 4.18.3, NintendoSDK 4.4.1,
-// 1.0.1 / v65536).
+// Frame limit and clock control (CRAFTED_FPS_LIMIT) for Yoshi's Crafted World (UE4 4.18.3, NintendoSDK 4.4.1).
+// Versioned main-image offsets are selected by the main NSO Build ID: 1.0.1 (44ae9fd12897c7028bdc393bb0d833d3) is
+// active and verified; 1.0.0 (7253a3bbe715d0922d83a27f62b9e065) is catalogued with its offsets unpopulated and is
+// rejected at boot until verified.
 //
 // Modes, selected from the limit every frame:
 // - Native 60 (default): engine fields restored to the game's own values (Nintendo frame rate control ideal FPS 60 in
@@ -42,9 +44,117 @@
 // nothing is latched or written until those defaults have moved, so "on" and the captured originals are the
 // game's values and not the registration defaults.
 #include <math.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+// ---- Versioned game profiles indexed by main NSO Build ID ----
+// Only values located and verified from a local extraction of the exact Build ID may be populated. The Build ID is
+// read from the NSO0 header of exefs/main (bytes 0x40..0x60, trailing NULs trimmed); unknown Build IDs and known
+// profiles that are not populated yet are rejected at boot instead of applying another version's offsets.
+enum { GAME_PROFILE_OK = 0, GAME_PROFILE_UNKNOWN = -1, GAME_PROFILE_UNPOPULATED = -2 };
+
+typedef struct {
+    const char *build_id;
+    const char *version;
+    int populated;
+    uint32_t engine_ptr;              // global holding a pointer to the GEngine slot
+    uint32_t engine_tick;             // main offset of UEngine::UpdateTimeAndHandleMaxTickRate (UE4 4.18.3)
+    uint32_t engine_mode_fn;          // main offset of the game's 30/60 mode setter
+    uint32_t app_fixed_dt_slot;       // globals holding pointers to FApp fields
+    uint32_t app_dt_slot;
+    uint32_t app_benchmarking_slot;
+    uint32_t app_fixed_step_slot;
+    uint32_t cvar_dof_data_slot;      // CVarDepthOfFieldQuality.Data (TConsoleVariableData<int32>*, UE4 4.18.3)
+    uint32_t cvar_bloom_data_slot;    // r.BloomQuality, registered default 5
+    uint32_t cvar_shadow_data_slot;   // r.ShadowQuality, registered default 5
+    uint32_t cvar_post_aa_data_slot;  // r.PostProcessAAQuality, registered default 4
+    uint32_t cvar_screen_pct_data_slot; // r.ScreenPercentage (float), registered default 100, read for logs only
+    uint32_t cvar_feature_aa_data_slot; // r.DefaultFeature.AntiAliasing, registered default 2 (TAA); game uses 1 (FXAA)
+    uint32_t cvar_dyn_res_data_slot;    // r.DynamicResolution.Quality, registered default 0; game uses 1 in gameplay
+    uint32_t cvar_tonemap_q_data_slot;  // r.Tonemapper.Quality, registered default 5; game scalability sets 2
+    uint32_t cvar_sharpen_data_slot;    // r.Tonemapper.Sharpen (float), registered default 0.0
+    uint32_t cvar_reg_post_fn;        // main offset of the renderer CVar registration block (signature check)
+    uint32_t cvar_reg_drs_fn;         // main offset of the dynamic resolution CVar registration block
+    uint32_t cvar_reg_tonemap_fn;     // main offset of the postprocess CVar block that registers r.Tonemapper.Sharpen
+} GameProfile;
+
+static const GameProfile game_profiles[] = {
+    {
+        .build_id = "44ae9fd12897c7028bdc393bb0d833d3",
+        .version = "1.0.1",
+        .populated = 1,
+        .engine_ptr = 0x6036b38u,
+        .engine_tick = 0x24b9d30u,
+        .engine_mode_fn = 0x61c61cull,
+        .app_fixed_dt_slot = 0x6036bb8u,
+        .app_dt_slot = 0x6036c38u,
+        .app_benchmarking_slot = 0x6036a38u,
+        .app_fixed_step_slot = 0x6036a40u,
+        .cvar_dof_data_slot = 0x6098d50u,
+        .cvar_bloom_data_slot = 0x6098c48u,
+        .cvar_shadow_data_slot = 0x6098ca8u,
+        .cvar_post_aa_data_slot = 0x6098cd8u,
+        .cvar_screen_pct_data_slot = 0x6098d68u,
+        .cvar_feature_aa_data_slot = 0x69073f0u,
+        .cvar_dyn_res_data_slot = 0x6907510u,
+        .cvar_tonemap_q_data_slot = 0x6907468u,
+        .cvar_sharpen_data_slot = 0x68a8bb0u,
+        .cvar_reg_post_fn = 0xab4a58u,
+        .cvar_reg_drs_fn = 0x2320d28u,
+        .cvar_reg_tonemap_fn = 0x1655facull,
+    },
+    {
+        // Local base v0 main Build ID (1.0.0). No offset has been located/verified for this profile yet, so it stays
+        // zeroed and is refused at boot until a local 1.0.0 audit populates every field above.
+        .build_id = "7253a3bbe715d0922d83a27f62b9e065",
+        .version = "1.0.0",
+        .populated = 0,
+    },
+};
+
+// Parses the Build ID from the first 0x60 bytes of an NSO0 header (bytes 0x40..0x60, trailing NULs trimmed) into
+// lowercase hex. Returns 0 on success, non-zero for a malformed or empty header.
+static int game_profile_parse_build_id(const uint8_t *hdr, size_t len, char out[65]) {
+    if (len < 0x60 || memcmp(hdr, "NSO0", 4) != 0) return -1;
+    size_t n = 0x20;
+    while (n > 0 && hdr[0x40 + n - 1] == 0) n--;
+    if (n == 0) return -2;
+    for (size_t i = 0; i < n; i++) snprintf(out + 2 * i, 3, "%02x", hdr[0x40 + i]);
+    out[2 * n] = '\0';
+    return 0;
+}
+
+// Reads only the header of exefs/main (path) and extracts its NSO0 Build ID.
+static int game_profile_read_build_id(const char *path, char out[65]) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    uint8_t hdr[0x60];
+    size_t n = fread(hdr, 1, sizeof hdr, f);
+    fclose(f);
+    return game_profile_parse_build_id(hdr, n, out);
+}
+
+static const GameProfile *game_profile_find(const char *build_id) {
+    if (!build_id) return NULL;
+    for (size_t i = 0; i < sizeof game_profiles / sizeof game_profiles[0]; i++)
+        if (!strcmp(game_profiles[i].build_id, build_id)) return &game_profiles[i];
+    return NULL;
+}
+
+// Selects the profile whose Build ID matches: GAME_PROFILE_OK (with *out set), GAME_PROFILE_UNPOPULATED for a known
+// profile without verified offsets, or GAME_PROFILE_UNKNOWN.
+static int game_profile_select(const char *build_id, const GameProfile **out) {
+    const GameProfile *p = game_profile_find(build_id);
+    if (!p) return GAME_PROFILE_UNKNOWN;
+    if (!p->populated) return GAME_PROFILE_UNPOPULATED;
+    if (out) *out = p;
+    return GAME_PROFILE_OK;
+}
+
+#ifndef CRAFTED_GAME_PROFILE_TEST
 #include "cfg.h"
 #include "dispatch.h"
 #include "game_profile.h"
@@ -52,9 +162,6 @@
 #include "host.h"
 #include "platform/platform.h"
 
-#define ENGINE_PTR 0x6036b38u        // global holding a pointer to the GEngine slot
-#define ENGINE_TICK 0x24b9d30u       // main offset of UEngine::UpdateTimeAndHandleMaxTickRate (UE4 4.18.3)
-#define ENGINE_MODE_FN 0x61c61cull   // main offset of the game's 30/60 mode setter (documented in docs/yoshi-port.md)
 #define ENGINE_FLAGS 0x750u          // bUseFixedFrameRate bit 0x40, bSmoothFrameRate bit 0x20
 #define ENGINE_FIXED_BIT 0x40u
 #define ENGINE_SMOOTH_BIT 0x20u
@@ -69,26 +176,10 @@
 #define ENGINE_NEW_FRC_AVG_TIME 0xbe0u // float smoothed frame time (s) that the new FRC returns as the tick delta
 #define ENGINE_NATIVE_HZ 60.0f
 #define ENGINE_EXPECT_FIXED 0
-#define APP_FIXED_DT_SLOT 0x6036bb8u // globals holding pointers to FApp fields
-#define APP_DT_SLOT 0x6036c38u
-#define APP_BENCHMARKING_SLOT 0x6036a38u
-#define APP_FIXED_STEP_SLOT 0x6036a40u
-#define CVAR_DOF_DATA_SLOT 0x6098d50u // CVarDepthOfFieldQuality.Data (TConsoleVariableData<int32>*, UE4 4.18.3)
 #define CVAR_DOF_EXPECT_NATIVE 2
-// Render CVar data slots (TConsoleVariableData<int32>* slots, UE4 4.18.3 in main 1.0.1). The first group is filled
-// by the renderer CVar registration block at main+0xab4a58, the second by the dynamic resolution block at
-// main+0x2320d28; both blocks store the data pointer at the shown offsets (see docs/yoshi-port.md).
-#define CVAR_BLOOM_DATA_SLOT 0x6098c48u     // r.BloomQuality, registered default 5
-#define CVAR_SHADOW_DATA_SLOT 0x6098ca8u    // r.ShadowQuality, registered default 5
-#define CVAR_POST_AA_DATA_SLOT 0x6098cd8u   // r.PostProcessAAQuality, registered default 4
-#define CVAR_SCREEN_PCT_DATA_SLOT 0x6098d68u // r.ScreenPercentage (float), registered default 100, read for logs only
-#define CVAR_FEATURE_AA_DATA_SLOT 0x69073f0u // r.DefaultFeature.AntiAliasing, registered default 2 (TAA); game uses 1 (FXAA)
-#define CVAR_DYN_RES_DATA_SLOT 0x6907510u   // r.DynamicResolution.Quality, registered default 0; game uses 1 in gameplay
-#define CVAR_TONEMAP_Q_DATA_SLOT 0x6907468u // r.Tonemapper.Quality, registered default 5; game scalability sets 2
-#define CVAR_SHARPEN_DATA_SLOT 0x68a8bb0u   // r.Tonemapper.Sharpen (float), registered default 0.0; postprocess block base main+0x68a8670
-#define CVAR_REG_POST_FN 0xab4a58u           // main offset of the renderer CVar registration block (signature check)
-#define CVAR_REG_DRS_FN 0x2320d28u           // main offset of the dynamic resolution CVar registration block
-#define CVAR_REG_TONEMAP_FN 0x1655facull     // main offset of the postprocess CVar block that registers r.Tonemapper.Sharpen
+// Render CVar data slots (TConsoleVariableData<int32>* slots, UE4 4.18.3) come from the selected version profile:
+// the first group is filled by the renderer CVar registration block, the second by the dynamic resolution block;
+// both blocks store the data pointer at their shown offsets (see docs/yoshi-port.md).
 #define CVAR_BLOOM_DEFAULT 5
 #define CVAR_SHADOW_DEFAULT 5
 #define CVAR_POST_AA_DEFAULT 4
@@ -105,6 +196,7 @@
 
 enum { FR_NONE, FR_NATIVE, FR_VARIABLE, FR_FIXED };
 
+static const GameProfile *fr_profile;   // selected by frame_rate_select_profile (main Build ID)
 static uint64_t engine_slot;
 static int engine_state;       // 0 not checked yet, 1 matched, -1 left alone
 static uint64_t dof_cvar_slot, dof_data_ptr;
@@ -118,14 +210,15 @@ typedef struct {
     uint64_t data;             // cached data pointer
     const char *name;          // CVar name for logs
 } CvarSlot;
-static CvarSlot cv_bloom = {CVAR_BLOOM_DATA_SLOT, 0, 0, "r.BloomQuality"};
-static CvarSlot cv_shadow = {CVAR_SHADOW_DATA_SLOT, 0, 0, "r.ShadowQuality"};
-static CvarSlot cv_post_aa = {CVAR_POST_AA_DATA_SLOT, 0, 0, "r.PostProcessAAQuality"};
-static CvarSlot cv_screen_pct = {CVAR_SCREEN_PCT_DATA_SLOT, 0, 0, "r.ScreenPercentage"};
-static CvarSlot cv_feature_aa = {CVAR_FEATURE_AA_DATA_SLOT, 0, 0, "r.DefaultFeature.AntiAliasing"};
-static CvarSlot cv_dyn_res = {CVAR_DYN_RES_DATA_SLOT, 0, 0, "r.DynamicResolution.Quality"};
-static CvarSlot cv_tonemap_q = {CVAR_TONEMAP_Q_DATA_SLOT, 0, 0, "r.Tonemapper.Quality"};
-static CvarSlot cv_sharpen = {CVAR_SHARPEN_DATA_SLOT, 0, 0, "r.Tonemapper.Sharpen"};
+// Slots are filled from fr_profile in frame_rate_install (each version profile carries its own offsets).
+static CvarSlot cv_bloom = {0, 0, 0, "r.BloomQuality"};
+static CvarSlot cv_shadow = {0, 0, 0, "r.ShadowQuality"};
+static CvarSlot cv_post_aa = {0, 0, 0, "r.PostProcessAAQuality"};
+static CvarSlot cv_screen_pct = {0, 0, 0, "r.ScreenPercentage"};
+static CvarSlot cv_feature_aa = {0, 0, 0, "r.DefaultFeature.AntiAliasing"};
+static CvarSlot cv_dyn_res = {0, 0, 0, "r.DynamicResolution.Quality"};
+static CvarSlot cv_tonemap_q = {0, 0, 0, "r.Tonemapper.Quality"};
+static CvarSlot cv_sharpen = {0, 0, 0, "r.Tonemapper.Sharpen"};
 static int cvars_ok;           // 1 when main carried the expected registration blocks and all slots are inside it
 static int cvars_state;        // 0 waiting for UE4 and the game's scalability values, 1 latched, -1 left alone
 static uint64_t cvars_install_ns;
@@ -180,51 +273,98 @@ static void app_fixed_dt_follow(int fixed) {
     if (dt > 0.0) *fdt = dt > cap ? cap : dt;
 }
 
+// Reads the main NSO0 Build ID from exefs and activates the matching versioned profile. Called by boot.c before
+// ldr_load so an unknown or unpopulated build is rejected with a clear error before any lifted code runs.
+void frame_rate_select_profile(const char *exefs) {
+    if (!exefs || !*exefs) rt_fatal("game profile: no ExeFS directory configured");
+    char path[1024], build_id[65];
+    snprintf(path, sizeof path, "%s/main", exefs);
+    if (game_profile_read_build_id(path, build_id) != 0)
+        rt_fatal("game profile: cannot read a main NSO0 Build ID from %s", path);
+    const GameProfile *prof = NULL;
+    int rc = game_profile_select(build_id, &prof);
+    if (rc == GAME_PROFILE_OK) {
+        fr_profile = prof;
+        rt_log("game profile: Yoshi's Crafted World %s (main Build ID %s)", prof->version, prof->build_id);
+        return;
+    }
+    if (rc == GAME_PROFILE_UNPOPULATED) {
+        const GameProfile *known = game_profile_find(build_id);
+        rt_fatal("game profile: Yoshi's Crafted World %s (main Build ID %s) is recognized but its versioned addresses "
+                 "are not populated yet; refusing to run with another version's offsets",
+                 known ? known->version : "?", build_id);
+    }
+    char known[512] = "";
+    for (size_t i = 0; i < sizeof game_profiles / sizeof game_profiles[0]; i++) {
+        const GameProfile *k = &game_profiles[i];
+        snprintf(known + strlen(known), sizeof known - strlen(known), "%s%s %s (%s)", i ? ", " : "", k->version,
+                 k->build_id, k->populated ? "populated" : "not populated");
+    }
+    rt_fatal("game profile: unsupported main Build ID %s from %s; known profiles: %s", build_id, path, known);
+}
+
 void frame_rate_install(void) {
+    if (!fr_profile) frame_rate_select_profile(rt_config()->exefs);
+    const GameProfile *prof = fr_profile;
+    if (!prof || !prof->populated) {
+        rt_log("frame rate: no populated game profile selected; the frame limit only paces presents");
+        return;
+    }
     const RtLoaded *m = ldr_module(0);
-    if (strcmp(m->name, "main") || ENGINE_PTR + 8 > m->size || !rt_dispatch_lookup(m->base + ENGINE_TICK)) {
+    if (strcmp(m->name, "main") || (uint64_t)prof->engine_ptr + 8 > m->size ||
+        !rt_dispatch_lookup(m->base + prof->engine_tick)) {
         rt_log("frame rate: not the expected main; the frame limit only paces presents");
         return;
     }
-    uint64_t slot = *(const uint64_t *)(uintptr_t)(m->base + ENGINE_PTR);
+    uint64_t slot = *(const uint64_t *)(uintptr_t)(m->base + prof->engine_ptr);
     if (slot < m->base || slot + 8 > m->base + m->size) {
         rt_log("frame rate: GEngine slot %#llx is outside main; the frame limit only paces presents",
                (unsigned long long)slot);
         return;
     }
     engine_slot = slot;
-    uint64_t p[4];
-    const uint32_t slots[4] = {APP_FIXED_DT_SLOT, APP_DT_SLOT, APP_BENCHMARKING_SLOT, APP_FIXED_STEP_SLOT};
+    uint64_t ptrs[4];
+    const uint32_t slots[4] = {prof->app_fixed_dt_slot, prof->app_dt_slot, prof->app_benchmarking_slot,
+                               prof->app_fixed_step_slot};
     for (int i = 0; i < 4; i++) {
-        p[i] = *(const uint64_t *)(uintptr_t)(m->base + slots[i]);
-        if (p[i] < m->base || p[i] >= m->base + m->size) {
+        ptrs[i] = *(const uint64_t *)(uintptr_t)(m->base + slots[i]);
+        if (ptrs[i] < m->base || ptrs[i] >= m->base + m->size) {
             rt_log("frame rate: FApp field %u (%#x) reads %#llx, outside main; the frame limit only paces presents",
-                   i, slots[i], (unsigned long long)p[i]);
+                   i, slots[i], (unsigned long long)ptrs[i]);
             return;
         }
     }
-    app_fixed_dt_addr = p[0], app_dt_addr = p[1], app_bench_addr = p[2], app_step_addr = p[3];
-    if (CVAR_DOF_DATA_SLOT + 8 <= m->size) dof_cvar_slot = m->base + CVAR_DOF_DATA_SLOT;
+    app_fixed_dt_addr = ptrs[0], app_dt_addr = ptrs[1], app_bench_addr = ptrs[2], app_step_addr = ptrs[3];
+    if ((uint64_t)prof->cvar_dof_data_slot + 8 <= m->size) dof_cvar_slot = m->base + prof->cvar_dof_data_slot;
+    cv_bloom.slot = prof->cvar_bloom_data_slot;
+    cv_shadow.slot = prof->cvar_shadow_data_slot;
+    cv_post_aa.slot = prof->cvar_post_aa_data_slot;
+    cv_screen_pct.slot = prof->cvar_screen_pct_data_slot;
+    cv_feature_aa.slot = prof->cvar_feature_aa_data_slot;
+    cv_dyn_res.slot = prof->cvar_dyn_res_data_slot;
+    cv_tonemap_q.slot = prof->cvar_tonemap_q_data_slot;
+    cv_sharpen.slot = prof->cvar_sharpen_data_slot;
     // Signature of this exact main build for the render CVars: the two registration blocks exist and every data slot
     // is inside the image. Otherwise the render quality switches stay off (the frame limit and DOF are unaffected).
-    if (rt_dispatch_lookup(m->base + CVAR_REG_POST_FN) && rt_dispatch_lookup(m->base + CVAR_REG_DRS_FN) &&
-        rt_dispatch_lookup(m->base + CVAR_REG_TONEMAP_FN) &&
-        (uint64_t)CVAR_BLOOM_DATA_SLOT + 8 <= m->size && (uint64_t)CVAR_SHADOW_DATA_SLOT + 8 <= m->size &&
-        (uint64_t)CVAR_POST_AA_DATA_SLOT + 8 <= m->size &&
-        (uint64_t)CVAR_SCREEN_PCT_DATA_SLOT + 8 <= m->size &&
-        (uint64_t)CVAR_FEATURE_AA_DATA_SLOT + 8 <= m->size && (uint64_t)CVAR_DYN_RES_DATA_SLOT + 8 <= m->size &&
-        (uint64_t)CVAR_TONEMAP_Q_DATA_SLOT + 8 <= m->size && (uint64_t)CVAR_SHARPEN_DATA_SLOT + 8 <= m->size) {
-        CvarSlot *slots[] = {&cv_bloom, &cv_shadow, &cv_post_aa, &cv_screen_pct, &cv_feature_aa, &cv_dyn_res,
-                             &cv_tonemap_q, &cv_sharpen};
-        for (unsigned i = 0; i < sizeof slots / sizeof *slots; i++) slots[i]->addr = m->base + slots[i]->slot;
+    if (rt_dispatch_lookup(m->base + prof->cvar_reg_post_fn) &&
+        rt_dispatch_lookup(m->base + prof->cvar_reg_drs_fn) &&
+        rt_dispatch_lookup(m->base + prof->cvar_reg_tonemap_fn) &&
+        (uint64_t)cv_bloom.slot + 8 <= m->size && (uint64_t)cv_shadow.slot + 8 <= m->size &&
+        (uint64_t)cv_post_aa.slot + 8 <= m->size && (uint64_t)cv_screen_pct.slot + 8 <= m->size &&
+        (uint64_t)cv_feature_aa.slot + 8 <= m->size && (uint64_t)cv_dyn_res.slot + 8 <= m->size &&
+        (uint64_t)cv_tonemap_q.slot + 8 <= m->size && (uint64_t)cv_sharpen.slot + 8 <= m->size) {
+        CvarSlot *cslots[] = {&cv_bloom, &cv_shadow, &cv_post_aa, &cv_screen_pct, &cv_feature_aa, &cv_dyn_res,
+                              &cv_tonemap_q, &cv_sharpen};
+        for (unsigned i = 0; i < sizeof cslots / sizeof *cslots; i++) cslots[i]->addr = m->base + cslots[i]->slot;
         cvars_install_ns = plat_now_ns();
         cvars_ok = 1;
     } else {
-        rt_log("cvars: main is not the expected 1.0.1 render CVar layout; CRAFTED_AA, CRAFTED_SHADOWS, CRAFTED_BLOOM, CRAFTED_DYNAMIC_RES, CRAFTED_VIGNETTE and CRAFTED_SHARPEN leave the engine CVars alone");
+        rt_log("cvars: main is not the expected %s render CVar layout; CRAFTED_AA, CRAFTED_SHADOWS, CRAFTED_BLOOM, "
+               "CRAFTED_DYNAMIC_RES, CRAFTED_VIGNETTE and CRAFTED_SHARPEN leave the engine CVars alone", prof->version);
     }
-    if (!rt_dispatch_lookup(m->base + ENGINE_MODE_FN))
+    if (!rt_dispatch_lookup(m->base + prof->engine_mode_fn))
         rt_log("frame rate: the game's 30/60 mode setter main+%#llx was not found; fixed fields still apply",
-               (unsigned long long)ENGINE_MODE_FN);
+               (unsigned long long)prof->engine_mode_fn);
 }
 
 int game_native_hz(void) { return GAME_NATIVE_HZ; }
@@ -734,3 +874,4 @@ void frame_rate_present(void) {
         *(volatile float *)(uintptr_t)(e + ENGINE_NEW_FRC_AVG_TIME) = want_step;
     app_fixed_dt_follow(0);
 }
+#endif // CRAFTED_GAME_PROFILE_TEST
