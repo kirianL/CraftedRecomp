@@ -66,6 +66,7 @@
 #define ENGINE_NEW_FRC_IDEAL 0x76cu  // float FrameCtrlIdealFPS
 #define ENGINE_NEW_FRC_BLEND 0x770u  // float FrameCtrlAverageFrameTimeBlendRate, 0.1 native
 #define ENGINE_NEW_FRC_BIT 0x1u
+#define ENGINE_NEW_FRC_AVG_TIME 0xbe0u // float smoothed frame time (s) that the new FRC returns as the tick delta
 #define ENGINE_NATIVE_HZ 60.0f
 #define ENGINE_EXPECT_FIXED 0
 #define APP_FIXED_DT_SLOT 0x6036bb8u // globals holding pointers to FApp fields
@@ -139,7 +140,7 @@ static int app_state;
 static double app_fixed_dt;
 static int app_unlocked;
 static uint8_t orig_smooth_bit, orig_upper_type, orig_newfrc_bit;
-static float orig_blend = 0.1f;
+static float orig_blend = 0.1f, orig_avg_time;
 static int fr_mode = FR_NONE;
 static double fr_target_hz, fr_step = 1.0 / 60.0, fr_debt;
 static uint64_t fr_last_tick_ns;
@@ -534,6 +535,15 @@ static void cvars_present(void) {
     cvars_apply_sharpen(present);
 }
 
+// New-FRC ideal FPS from a step. The engine's new frame-rate control treats an ideal of exactly 30 or 60 as the
+// native console modes and remaps the frame time against their thresholds instead of using the step it is given;
+// fixed modes nudge those two exact values by one float ulp so the step written to ENGINE_NEW_FRC_AVG_TIME is used.
+static float fr_ideal_of_step(double step) {
+    float fps = (float)(1.0 / step);
+    if (fps == 30.0f || fps == 60.0f) fps = nextafterf(fps, 1000.0f);
+    return fps;
+}
+
 // Applies the engine fields for the mode selected by CRAFTED_FPS_LIMIT. Returns the GEngine pointer (0 if not ready).
 static uint64_t frame_rate_engine(uint64_t *e_out) {
     if (!engine_slot || engine_state < 0) return 0;
@@ -554,6 +564,7 @@ static uint64_t frame_rate_engine(uint64_t *e_out) {
         orig_upper_type = *(volatile uint8_t *)(uintptr_t)(e + ENGINE_SMOOTH_UPPER_TYPE);
         orig_newfrc_bit = (uint8_t)(*(volatile uint8_t *)(uintptr_t)(e + ENGINE_NEW_FRC) & ENGINE_NEW_FRC_BIT);
         orig_blend = *(volatile float *)(uintptr_t)(e + ENGINE_NEW_FRC_BLEND);
+        orig_avg_time = *(volatile float *)(uintptr_t)(e + ENGINE_NEW_FRC_AVG_TIME);
         engine_state = 1;
     }
     double hz = frame_limit_hz();
@@ -575,6 +586,7 @@ static uint64_t frame_rate_engine(uint64_t *e_out) {
             *upper_type = orig_upper_type;
             *fixed_rate = ENGINE_NATIVE_HZ;
             *(volatile float *)(uintptr_t)(e + ENGINE_NEW_FRC_BLEND) = orig_blend;
+            *(volatile float *)(uintptr_t)(e + ENGINE_NEW_FRC_AVG_TIME) = orig_avg_time;
             app_fixed_dt_follow(1);
             if (prev != FR_NONE)
                 rt_log("frame rate: native pacing restored (60 fps gameplay, 30 fps on title/map) at present %llu",
@@ -584,6 +596,7 @@ static uint64_t frame_rate_engine(uint64_t *e_out) {
             *newfrc = (uint8_t)(*newfrc & ~ENGINE_NEW_FRC_BIT);
             *upper_type = 2;
             *(volatile float *)(uintptr_t)(e + ENGINE_NEW_FRC_BLEND) = orig_blend;
+            *(volatile float *)(uintptr_t)(e + ENGINE_NEW_FRC_AVG_TIME) = orig_avg_time;
             app_fixed_dt_follow(0);
             rt_log("frame rate: variable delta time 1.0x enabled (CRAFTED_FPS_LIMIT=unlimited) at present %llu",
                    (unsigned long long)rt_presents());
@@ -595,8 +608,14 @@ static uint64_t frame_rate_engine(uint64_t *e_out) {
             *flags = (uint8_t)(*flags & ~(ENGINE_FIXED_BIT | ENGINE_SMOOTH_BIT));
             *newfrc = (uint8_t)((*newfrc & ~ENGINE_NEW_FRC_BIT) | ENGINE_NEW_FRC_BIT);
             *(volatile float *)(uintptr_t)(e + ENGINE_SMOOTH_UPPER) = (float)(hz > 200.0 ? hz : 200.0);
-            *(volatile float *)(uintptr_t)(e + ENGINE_NEW_FRC_IDEAL) = (float)hz;
-            *(volatile float *)(uintptr_t)(e + ENGINE_NEW_FRC_BLEND) = 1.0f;   // FrameCtrlAverageFrameTimeBlendRate: follow the step at once
+            *(volatile float *)(uintptr_t)(e + ENGINE_NEW_FRC_IDEAL) = fr_ideal_of_step(fr_step);
+            // The new-FRC tick delta is ENGINE_NEW_FRC_AVG_TIME (the smoothed frame time the engine otherwise updates
+            // from the real frame interval with this blend rate). Hold the blend at 0 so that value stays the step
+            // written below, instead of following the jittery real frame interval: 60 native works the same way (the
+            // ideal-60 path pins the tick delta to 1/60), and with a steady delta the game logic sees the same
+            // fixed tick at 144/240 as at 60.
+            *(volatile float *)(uintptr_t)(e + ENGINE_NEW_FRC_BLEND) = 0.0f;
+            *(volatile float *)(uintptr_t)(e + ENGINE_NEW_FRC_AVG_TIME) = (float)fr_step;
             app_fixed_dt_follow(0);
             rt_log("frame rate: fixed step at %.3g fps (1/%.3g s; clock correction max 1/30 s) at present %llu%s",
                    hz, fr_step, (unsigned long long)rt_presents(), hz > 60.0 ? "" : " [custom limit]");
@@ -664,7 +683,7 @@ void frame_rate_tick(void) {
     fr_last_tick_ns = now;
     volatile uint8_t *flags = (volatile uint8_t *)(uintptr_t)(e + ENGINE_FLAGS);
     volatile uint8_t *newfrc = (volatile uint8_t *)(uintptr_t)(e + ENGINE_NEW_FRC);
-    float ours = (float)(1.0 / fr_step);
+    float ours = fr_ideal_of_step(fr_step);
     if (fr_debug) {
         float cur_ideal = *(const volatile float *)(uintptr_t)(e + ENGINE_NEW_FRC_IDEAL);
         if (cur_ideal != ours && (cur_ideal > ours * 1.01f || cur_ideal < ours * 0.99f))
@@ -676,7 +695,8 @@ void frame_rate_tick(void) {
     if (!(*newfrc & ENGINE_NEW_FRC_BIT)) *newfrc = (uint8_t)((*newfrc & ~ENGINE_NEW_FRC_BIT) | ENGINE_NEW_FRC_BIT);
     *(volatile float *)(uintptr_t)(e + ENGINE_SMOOTH_UPPER) = (float)(fr_target_hz > 200.0 ? fr_target_hz : 200.0);
     *(volatile float *)(uintptr_t)(e + ENGINE_NEW_FRC_IDEAL) = ours;
-    *(volatile float *)(uintptr_t)(e + ENGINE_NEW_FRC_BLEND) = 1.0f;
+    *(volatile float *)(uintptr_t)(e + ENGINE_NEW_FRC_BLEND) = 0.0f;
+    *(volatile float *)(uintptr_t)(e + ENGINE_NEW_FRC_AVG_TIME) = (float)fr_step;
     if (!fr_log_ns) fr_log_ns = now;
     if (++fr_log_ticks >= 600) {
         if (fr_real_sum > 0.0)
@@ -704,10 +724,13 @@ void frame_rate_present(void) {
     float upper = (float)(fr_target_hz > 200.0 ? fr_target_hz : 200.0);
     if (*(volatile float *)(uintptr_t)(e + ENGINE_SMOOTH_UPPER) != upper)
         *(volatile float *)(uintptr_t)(e + ENGINE_SMOOTH_UPPER) = upper;
-    float want_rate = (float)(1.0 / fr_step);
+    float want_rate = fr_ideal_of_step(fr_step);
     if (*(volatile float *)(uintptr_t)(e + ENGINE_NEW_FRC_IDEAL) != want_rate)
         *(volatile float *)(uintptr_t)(e + ENGINE_NEW_FRC_IDEAL) = want_rate;
-    if (*(volatile float *)(uintptr_t)(e + ENGINE_NEW_FRC_BLEND) != 1.0f)
-        *(volatile float *)(uintptr_t)(e + ENGINE_NEW_FRC_BLEND) = 1.0f;
+    if (*(volatile float *)(uintptr_t)(e + ENGINE_NEW_FRC_BLEND) != 0.0f)
+        *(volatile float *)(uintptr_t)(e + ENGINE_NEW_FRC_BLEND) = 0.0f;
+    float want_step = (float)fr_step;
+    if (*(volatile float *)(uintptr_t)(e + ENGINE_NEW_FRC_AVG_TIME) != want_step)
+        *(volatile float *)(uintptr_t)(e + ENGINE_NEW_FRC_AVG_TIME) = want_step;
     app_fixed_dt_follow(0);
 }

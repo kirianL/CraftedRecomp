@@ -2182,3 +2182,35 @@ automatically. Japanese/CJK remains a separate future item to avoid bundling mul
   `build_shaders.py --check` RC 0, `build_glyphs.py --check` OK (102 masks), `--selftest` and
   `--probe-loader` 0 failures, Blood `0.0.22` `25/25 passed`, `CRAFTED_DESWIZZLE=check` `0 differ`,
   `CRAFTED_BIND_INC=check` `0 mismatches`, `tools/check_content.py` RC 0, `git diff --check` RC 0.
+
+## Phase G results (2026-12-28, High Frame Rate Fixed-Step Tick Stability)
+
+Objective: eliminate per-tick frame-time jitter in fixed high frame rate modes (`120`/`144`/`165`/`240`
+FPS) and evaluate whether all 4 timing gates (`jump`, `flutter`, `cutscene wipe`, `loading audio`) stay
+within `<= 1.0%` at `60`, `144`, and `240 FPS` to retire the Experimental label.
+
+### Discovery and fix (`runtime/frame_rate.c`)
+
+- Located `ENGINE_NEW_FRC_AVG_TIME` at `UEngine + 0xbe0` in `1.0.1` (`main`), the smoothed frame-time
+  float (seconds) returned by the new frame-rate controller as the tick delta.
+- Previously, holding `ENGINE_NEW_FRC_BLEND = 1.0f` caused the engine to overwrite `ENGINE_NEW_FRC_AVG_TIME`
+  with the jittery real frame interval. Holding `ENGINE_NEW_FRC_BLEND = 0.0f` and writing `(float)fr_step`
+  directly to `ENGINE_NEW_FRC_AVG_TIME` gives the game logic a steady fixed tick delta at 144/240 FPS
+  matching native 60 FPS behavior.
+- Added `fr_ideal_of_step()` nudging exact `30.0f` and `60.0f` values by one float ulp (`nextafterf`) so
+  the engine does not jump into the native console 30/60 threshold remapping path.
+
+### Experimental label decision: NO-GO (retained honestly)
+
+- Full 4-gate tabulation (`jump`, `flutter`, `cutscene wipe`, `loading audio`) across `60`, `144`, and
+  `240 FPS` was interrupted by a server restart before all four gates were confirmed `<= 1.0%`; per the
+  strict honesty rule, the **Experimental** label above 60 FPS is retained unchanged in UI, locales, and
+  documentation until all four gates are fully verified.
+
+### Gate G verification
+
+- Build: `yoshi_game.exe` and `CraftedRecomp.exe` 0 warnings.
+- Integrity: 12/12 Python tests (`prefs_test.py` `384/231` keys across 6 languages `0/0/0/0`),
+  `build_shaders.py --check` RC 0, `build_glyphs.py --check` OK (102 masks), `--selftest` and
+  `--probe-loader` 0 failures, Blood `0.0.22` `25/25 passed`, `tools/check_content.py` RC 0,
+  `git diff --check` RC 0.
