@@ -14,7 +14,7 @@ static const struct { const char *name, *def; } cfg_defaults[] = {
     {"CRAFTED_TIMER_1MS", "1"},         // main.c: 1 ms system timer resolution
     {"CRAFTED_OPERATION_MODE", "docked"},   // ov_system.c: nn::oe::GetOperationMode
     {"CRAFTED_LANG", "auto"},           // ov_system.c ov_language: auto follows CRAFTED_LOCALE or the user locale
-    {"CRAFTED_UI_LANG", "auto"},        // locale.h: interface language, auto follows CRAFTED_LANG es/es-419 or the OS UI language
+    {"CRAFTED_UI_LANG", "auto"},        // ui_locale.h: interface language (auto, en, es, fr, de, it, pt-br); auto follows the OS UI language
     {"CRAFTED_ASSUME_FOCUS", "1"},      // gfx_present.c: keep guest threads running out of focus
     {"CRAFTED_BACKGROUND_INPUT", "0"},  // input.c: 1 reads the gamepad while the window has no focus
     {"CRAFTED_RUMBLE", "100"},          // input.c input_apply_rumble: the gamepad's rumble strength in percent

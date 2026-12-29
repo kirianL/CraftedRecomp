@@ -2140,3 +2140,45 @@ cutscene 16:9 pillarboxing plus 21:9/32:9 side-culling and HUD checks.
   `build_glyphs.py --check` OK (102 masks), `--selftest` and `--probe-loader` 0 failures, Blood `0.0.22`
   `25/25 passed`, `CRAFTED_DESWIZZLE=check` `8,192` regions `0 differ`, `CRAFTED_BIND_INC=check`
   `0 mismatches`, `audout` `0` underruns, `tools/check_content.py` RC 0, `git diff --check` RC 0.
+
+## Phase F results (2026-12-28, 6-Language Localization and Latin-1 F1 Glyphs)
+
+Objective: expand both the F1 overlay (`runtime/ui_locale.h`) and the Windows launcher
+(`installer/src/locale.h`) from 2 to 6 complete Latin languages (`en`, `es`, `fr`, `de`, `it`, `pt-br`),
+render real Latin-1 diacritics in the F1 overlay without ASCII stripping, and verify 6-language parity
+automatically. Japanese/CJK remains a separate future item to avoid bundling multi-megabyte CJK fonts.
+
+### Latin-1 F1 bitmap glyphs and 6-language `CRAFTED_UI_LANG`
+
+- `runtime/ui_font.c`, `runtime/menu.c`: extended the F1 bitmap font to a 12-row grid with accent/cedilla
+  data covering all 47 Latin-1 diacritics (`á é í ó ú ü ñ ç à è ì ò ù â ê î ô û ä ö ß ã õ` plus uppercase
+  and `¿ ¡`), replaced `menu_ascii` stripping with UTF-8 pass-through for supported Latin-1 glyphs, and made
+  `wrap_next()` / `text_prefix()` UTF-8 safe.
+- `runtime/cfg.h`, `runtime/cfg_defaults.h`, `runtime/settings_schema.c`, `runtime/platform/win32.c`,
+  `runtime/platform/linux.c`: extended `CRAFTED_UI_LANG` (`auto`, `en`, `es`, `fr`, `de`, `it`, `pt-br`
+  with common aliases) and OS auto-detection (`GetUserDefaultUILanguage` / `LC_ALL` / `LANG`), keeping all
+  14 NACP `CRAFTED_LANG` game codes intact.
+
+### 6-language string tables and parity tests
+
+- `runtime/ui_locale.h`: **231 keys** across all 6 languages (`LOCALE_EN`..`LOCALE_PT_BR`) with automatic
+  English fallback and 6-language `locale_value_in()` dynamic formatting.
+- `installer/src/locale.h`, `installer/src/prefs.c`, `installer/src/main.c`: **384 keys** across all 6
+  languages, live language switching, `ui_count_suffix()` pluralization, and verified Baloo 2 SemiBold
+  coverage (`114` unique characters, `0` missing glyphs).
+- `tests/launcher/prefs_test.c`: automated 6-language validation of both tables (`384/231` keys, `0/0/0/0`
+  missing/empty/forbidden/format errors), `CRAFTED_UI_LANG` alias/stepping/persistence checks, and Windows
+  `LANGID` mapping tests.
+
+### Gate F verification
+
+- Build: `yoshi_game.exe` and `CraftedRecomp.exe` 0 warnings.
+- Benchmarks (GTX 1650, `1080p`, FSR 1 80, `2,404` f, window `1800-2404`, no `--shot`, `CRAFTED_PERF=1`):
+  - `60 FIFO`: `RC=0`, `30.0 fps` (30 fps title/map sequence), `1% low 25.5 fps`, `p99 39.25 ms`, `max 74.39 ms`,
+    `0` audio underruns, `0` Vulkan/shader errors.
+  - `unlimited`: `RC=0`, `30.0 fps`, `1% low 25.0 fps`, `p99 40.00 ms`, `max 50.10 ms`, `0` audio underruns,
+    `0` Vulkan/shader errors.
+- Integrity: 12/12 Python tests (`prefs_test.py` `384/231` keys across 6 languages `0/0/0/0`),
+  `build_shaders.py --check` RC 0, `build_glyphs.py --check` OK (102 masks), `--selftest` and
+  `--probe-loader` 0 failures, Blood `0.0.22` `25/25 passed`, `CRAFTED_DESWIZZLE=check` `0 differ`,
+  `CRAFTED_BIND_INC=check` `0 mismatches`, `tools/check_content.py` RC 0, `git diff --check` RC 0.

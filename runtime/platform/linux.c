@@ -1260,10 +1260,19 @@ static void locale_tag(const char *const *names, int n, char *tag, size_t cap) {
     tag[k] = 0;
 }
 
+// The UI language from LC_ALL, LC_MESSAGES or LANG as one of the interface languages CRAFTED_UI_LANG canonicalizes
+// (en, es, fr, de, it, pt-br), or en when the locale is none of them or unset (C, POSIX).
 const char *plat_ui_language(void) {
-    static char tag[32];
-    static const char *const names[] = {"LC_ALL", "LC_MESSAGES", "LANG"};
-    if (!tag[0]) locale_tag(names, 3, tag, sizeof tag);
+    static char tag[16];
+    static int done;
+    if (!done) {
+        static const char *const names[] = {"LC_ALL", "LC_MESSAGES", "LANG"};
+        char raw[32];
+        locale_tag(names, 3, raw, sizeof raw);
+        const char *c = cfg_ui_lang_canonical(raw);
+        snprintf(tag, sizeof tag, "%s", strcmp(c, "auto") ? c : "en");
+        done = 1;
+    }
     return tag;
 }
 

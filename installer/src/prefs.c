@@ -158,7 +158,8 @@ void prefs_load(void) {
         str_copy(file_vals[i].value, sizeof file_vals[i].value, v);
     }
     free(text);
-    // The launcher follows CRAFTED_UI_LANG and CRAFTED_LANG (environment first, then settings.ini; auto asks Windows).
+    // The launcher follows CRAFTED_UI_LANG and CRAFTED_LANG (environment first, then settings.ini; auto asks Windows)
+    // across all six interface languages: en, es, fr, de, it and pt-br.
     const char *ui_lang = getenv("CRAFTED_UI_LANG");
     if (!ui_lang || !*ui_lang) ui_lang = file_get("CRAFTED_UI_LANG");
     if (!ui_lang || !*ui_lang) ui_lang = "auto";
@@ -194,9 +195,33 @@ const char *prefs_help(int t, int r, char *buf, size_t cap) {
                                        " Se aplica la próxima vez que inicies el juego.",
                                        " Confirmas el modo nuevo en 15 segundos.",
                                        " Confirmas el tamaño nuevo en 15 segundos.",
-                                       " F11 también cambia de modo.", " F11 también alterna."};
+                                       " F11 también cambia de modo.", " F11 también alterna.",
+                                       " S'applique avec Appliquer.",
+                                       " S'applique au prochain lancement de CraftedRecomp.",
+                                       " S'applique au prochain lancement du jeu.",
+                                       " Vous confirmez le nouveau mode dans les 15 secondes.",
+                                       " Vous confirmez la nouvelle taille dans les 15 secondes.",
+                                       " F11 change aussi de mode.",
+                                       " Wirkt nach Übernehmen.",
+                                       " Gilt beim nächsten Start von CraftedRecomp.",
+                                       " Gilt beim nächsten Start des Spiels.",
+                                       " Du bestätigst den neuen Modus innerhalb von 15 Sekunden.",
+                                       " Du bestätigst die neue Größe innerhalb von 15 Sekunden.",
+                                       " F11 wechselt ebenfalls.",
+                                       " Ha effetto con Applica.",
+                                       " Si applica al prossimo avvio di CraftedRecomp.",
+                                       " Si applica al prossimo avvio del gioco.",
+                                       " Confermi la nuova modalità entro 15 secondi.",
+                                       " Confermi la nuova dimensione entro 15 secondi.",
+                                       " Anche F11 cambia modalità.",
+                                       " Tem efeito ao Aplicar.",
+                                       " Aplica-se na próxima vez que iniciar o CraftedRecomp.",
+                                       " Aplica-se na próxima vez que iniciar o jogo.",
+                                       " Você confirma o novo modo em até 15 segundos.",
+                                       " Você confirma o novo tamanho em até 15 segundos.",
+                                       " F11 também alterna."};
     const char *desc = row(t, r)->desc ? row(t, r)->desc : "";
-    str_copy(buf, cap, ui_is_spanish() ? ui_label(desc) : desc);
+    str_copy(buf, cap, ui_label(desc));
     for (size_t i = 0; i < sizeof drop / sizeof *drop; i++) {
         char *p = strstr(buf, drop[i]);
         if (p) memmove(p, p + strlen(drop[i]), strlen(p + strlen(drop[i])) + 1);

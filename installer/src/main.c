@@ -350,7 +350,7 @@ static void go(int page) {
         g_leave_to = page;
         char msg[240];
         int pending = prefs_pending_count();
-        snprintf(msg, sizeof msg, ui_text(UI_LEAVE_MODAL_TEXT), pending, pending == 1 ? "" : "s");
+        snprintf(msg, sizeof msg, ui_text(UI_LEAVE_MODAL_TEXT), pending, ui_count_suffix(UI_LEAVE_MODAL_TEXT, pending));
         modal(MODAL_LEAVE, ui_text(UI_LEAVE_MODAL_TITLE), msg, ui_text(UI_APPLY), ui_text(UI_DISCARD),
               ui_text(UI_KEEP_EDITING), 0, 2);
         return;
@@ -961,7 +961,7 @@ static void page_settings(const Status *st) {
         }
         int pend = prefs_pending_count();
         char al[48];
-        if (pend) snprintf(al, sizeof al, ui_text(UI_APPLY_CHANGES), pend, pend == 1 ? "" : "s");
+        if (pend) snprintf(al, sizeof al, ui_text(UI_APPLY_CHANGES), pend, ui_count_suffix(UI_APPLY_CHANGES, pend));
         else snprintf(al, sizeof al, "%s", ui_text(UI_ALL_SAVED));
         if (button((SDL_FRect){x + w - 230, by, 230, 44}, al, pend ? ICON_CHECK : -1, BTN_PRIMARY, pend && !locked)) {
             if (prefs_apply()) toast(0, ui_text(UI_SAVED_TOAST));

@@ -71,10 +71,86 @@ static const struct { char c; uint8_t rows[7]; } bitmap_glyphs[] = {
 };
 #define BITMAP_EM 10.0f   // the bitmap font's em in its pixels: capitals 7 high, so cap height 0.7 em like a real face
 
-static const uint8_t *bitmap_glyph(uint32_t c) {
+static const uint8_t *bitmap_ascii(uint32_t c) {
     for (size_t i = 0; i < sizeof bitmap_glyphs / sizeof *bitmap_glyphs; i++)
         if ((uint32_t)(uint8_t)bitmap_glyphs[i].c == c) return bitmap_glyphs[i].rows;
     return NULL;
+}
+
+// ---- Latin-1 diacritics: the 12-row grid has rows 0-1 for an accent above the glyph, row 2 a gap, rows 3-9 for the
+// 7-row ASCII glyph (its baseline under row 9) and rows 10-11 for a cedilla below the baseline. Accents of lowercase
+// letters sit in rows 2-3, just above their x-height (row 5), and replace the dot of i.
+#define BITMAP_GRID 12
+enum { ACC_ACUTE, ACC_GRAVE, ACC_CIRC, ACC_DIAER, ACC_TILDE, ACC_CEDILLA };
+
+// Two rows of accent above (top row, bottom row), the leftmost pixel in bit 4
+static const uint8_t accent_rows[][2] = {
+    [ACC_ACUTE] = {0x04, 0x08},   // /
+    [ACC_GRAVE] = {0x08, 0x04},   // backslash
+    [ACC_CIRC] = {0x04, 0x0A},    // ^
+    [ACC_DIAER] = {0x00, 0x0A},   // two dots
+    [ACC_TILDE] = {0x06, 0x0C},   // ~
+};
+
+// Two rows of cedilla under the baseline
+static const uint8_t cedilla_rows[2] = {0x04, 0x0C};
+
+// Every accented Latin-1 letter of the interface languages: its codepoint, ASCII base glyph and accent
+static const struct { uint32_t cp; char base; uint8_t accent; } bitmap_accents[] = {
+    {0x00e1, 'a', ACC_ACUTE}, {0x00e0, 'a', ACC_GRAVE}, {0x00e2, 'a', ACC_CIRC}, {0x00e4, 'a', ACC_DIAER},
+    {0x00e3, 'a', ACC_TILDE},
+    {0x00e9, 'e', ACC_ACUTE}, {0x00e8, 'e', ACC_GRAVE}, {0x00ea, 'e', ACC_CIRC},
+    {0x00ed, 'i', ACC_ACUTE}, {0x00ec, 'i', ACC_GRAVE}, {0x00ee, 'i', ACC_CIRC},
+    {0x00f3, 'o', ACC_ACUTE}, {0x00f2, 'o', ACC_GRAVE}, {0x00f4, 'o', ACC_CIRC}, {0x00f6, 'o', ACC_DIAER},
+    {0x00f5, 'o', ACC_TILDE},
+    {0x00fa, 'u', ACC_ACUTE}, {0x00f9, 'u', ACC_GRAVE}, {0x00fb, 'u', ACC_CIRC}, {0x00fc, 'u', ACC_DIAER},
+    {0x00f1, 'n', ACC_TILDE}, {0x00e7, 'c', ACC_CEDILLA},
+    {0x00c1, 'A', ACC_ACUTE}, {0x00c0, 'A', ACC_GRAVE}, {0x00c2, 'A', ACC_CIRC}, {0x00c4, 'A', ACC_DIAER},
+    {0x00c3, 'A', ACC_TILDE},
+    {0x00c9, 'E', ACC_ACUTE}, {0x00c8, 'E', ACC_GRAVE}, {0x00ca, 'E', ACC_CIRC},
+    {0x00cd, 'I', ACC_ACUTE}, {0x00cc, 'I', ACC_GRAVE}, {0x00ce, 'I', ACC_CIRC},
+    {0x00d3, 'O', ACC_ACUTE}, {0x00d2, 'O', ACC_GRAVE}, {0x00d4, 'O', ACC_CIRC}, {0x00d6, 'O', ACC_DIAER},
+    {0x00d5, 'O', ACC_TILDE},
+    {0x00da, 'U', ACC_ACUTE}, {0x00d9, 'U', ACC_GRAVE}, {0x00db, 'U', ACC_CIRC}, {0x00dc, 'U', ACC_DIAER},
+    {0x00d1, 'N', ACC_TILDE}, {0x00c7, 'C', ACC_CEDILLA},
+};
+
+// The Latin-1 characters that are glyphs of their own: sharp s, inverted question mark and inverted exclamation mark
+static const struct { uint32_t cp; uint8_t rows[7]; } bitmap_latin[] = {
+    {0x00df, {0x0E, 0x11, 0x12, 0x14, 0x12, 0x11, 0x1E}},   // sharp s
+    {0x00bf, {0x04, 0x00, 0x04, 0x08, 0x10, 0x11, 0x0E}},   // inverted question mark
+    {0x00a1, {0x04, 0x00, 0x04, 0x04, 0x04, 0x04, 0x04}},   // inverted exclamation mark
+};
+
+// c's rows of the 12-row grid; 0 when the bitmap font has no glyph for c
+static int bitmap_grid(uint32_t c, uint8_t rows[BITMAP_GRID]) {
+    memset(rows, 0, BITMAP_GRID);
+    const uint8_t *ascii = bitmap_ascii(c);
+    if (ascii) {
+        memcpy(rows + 3, ascii, 7);
+        return 1;
+    }
+    for (size_t i = 0; i < sizeof bitmap_latin / sizeof *bitmap_latin; i++)
+        if (bitmap_latin[i].cp == c) {
+            memcpy(rows + 3, bitmap_latin[i].rows, 7);
+            return 1;
+        }
+    for (size_t i = 0; i < sizeof bitmap_accents / sizeof *bitmap_accents; i++) {
+        if (bitmap_accents[i].cp != c) continue;
+        const uint8_t *base = bitmap_ascii((uint8_t)bitmap_accents[i].base);
+        if (!base) return 0;
+        memcpy(rows + 3, base, 7);
+        int accent = bitmap_accents[i].accent;
+        if (accent == ACC_CEDILLA) {
+            memcpy(rows + 10, cedilla_rows, 2);
+        } else {
+            int lower = bitmap_accents[i].base >= 'a' && bitmap_accents[i].base <= 'z';
+            if (lower && bitmap_accents[i].base == 'i') rows[3] = 0;   // the accent replaces i's dot
+            memcpy(rows + (lower ? 2 : 0), accent_rows[accent], 2);
+        }
+        return 1;
+    }
+    return 0;
 }
 
 // ---- the TrueType faces
@@ -240,7 +316,9 @@ float ui_font_advance(int face, uint32_t cp) {
 
 int ui_font_has(uint32_t cp) {
     if (cp == ' ') return 1;
-    return ui_font_load() ? glyph_index(&faces[UI_FACE_REGULAR], cp) != 0 : bitmap_glyph(cp) != NULL;
+    if (ui_font_load()) return glyph_index(&faces[UI_FACE_REGULAR], cp) != 0;
+    uint8_t rows[BITMAP_GRID];
+    return bitmap_grid(cp, rows);
 }
 
 // ---- outlines: lines in pixels, y down, the pen at (0, 0) on the baseline
@@ -400,14 +478,15 @@ static void outline_glyph(const Face *f, Outline *o, uint32_t g, int depth) {
     }
 }
 
-// The bitmap font's glyph c: a square per pixel, in units of BITMAP_EM to the em with the baseline under its last row
+// The bitmap font's glyph c: a square per pixel, in units of BITMAP_EM to the em with the baseline under the body's
+// last row (grid row 9)
 static void outline_bitmap(Outline *o, uint32_t c) {
-    const uint8_t *rows = bitmap_glyph(c);
-    if (!rows) return;
-    for (int r = 0; r < 7; r++)
+    uint8_t rows[BITMAP_GRID];
+    if (!bitmap_grid(c, rows)) return;
+    for (int r = 0; r < BITMAP_GRID; r++)
         for (int col = 0; col < 5; col++) {
             if (!(rows[r] & (0x10 >> col))) continue;
-            float x0 = (float)col, x1 = x0 + 1, y0 = (float)(7 - r), y1 = y0 - 1;
+            float x0 = (float)col, x1 = x0 + 1, y0 = (float)(10 - r), y1 = y0 - 1;
             add_font_line(o, x0, y0, x1, y0);
             add_font_line(o, x1, y0, x1, y1);
             add_font_line(o, x1, y1, x0, y1);

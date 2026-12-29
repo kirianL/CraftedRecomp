@@ -58,7 +58,6 @@
 #include "input.h"
 #include "ui_locale.h"
 #include "menu.h"
-#include "menu_locale.h"
 #include "osk.h"
 #include "settings_model.h"
 #include "platform/platform.h"
@@ -686,24 +685,128 @@ _Static_assert(PAGE_H <= REF_H, "the page fits the height a panel is laid out in
 static int panel_w(int screen) { return screen == SCREEN_SETTINGS ? PAGE_W : QUIT_W; }
 static int panel_h(int screen) { return screen == SCREEN_SETTINGS ? PAGE_H : QUIT_H + (settings_any_restart_due() ? 10 : 0); }
 
-// The panels' text is drawn in ASCII form. L reads a key of the locale table; E translates an English label, choice or
-// sentence that settings_schema.c and settings_model.c keep in canonical English.
-static const char *L(const char *key) { return menu_ascii(locale_t(key)); }
-static const char *E(const char *en) { return menu_ascii(locale_en(en)); }
+// ---- UTF-8 text for the panels
+// ui_font.c draws every Latin-1 diacritic the six interface languages use (with the system font or its 5x7 bitmap
+// fallback), so the text keeps its accents. Only a codepoint outside that set is folded to a safe ASCII stand-in here.
+static int panel_cp_ok(uint32_t cp) {
+    if (cp >= 0x20 && cp < 0x7f) return 1;
+    switch (cp) {
+    case 0x00a1: case 0x00bf: case 0x00df:
+    case 0x00c0: case 0x00c1: case 0x00c2: case 0x00c3: case 0x00c4: case 0x00c7: case 0x00c8: case 0x00c9:
+    case 0x00ca: case 0x00cc: case 0x00cd: case 0x00ce: case 0x00d1: case 0x00d2: case 0x00d3: case 0x00d4:
+    case 0x00d5: case 0x00d6: case 0x00d9: case 0x00da: case 0x00db: case 0x00dc:
+    case 0x00e0: case 0x00e1: case 0x00e2: case 0x00e3: case 0x00e4: case 0x00e7: case 0x00e8: case 0x00e9:
+    case 0x00ea: case 0x00ec: case 0x00ed: case 0x00ee: case 0x00f1: case 0x00f2: case 0x00f3: case 0x00f4:
+    case 0x00f5: case 0x00f6: case 0x00f9: case 0x00fa: case 0x00fb: case 0x00fc:
+        return 1;
+    }
+    return 0;
+}
+
+// The next codepoint of UTF-8 text s, advancing s; a broken sequence is one character per byte.
+static uint32_t panel_cp(const char **s) {
+    const unsigned char *p = (const unsigned char *)*s;
+    uint32_t c = *p++;
+    int more = c >= 0xf0 ? 3 : c >= 0xe0 ? 2 : c >= 0xc0 ? 1 : 0;
+    if (more) {
+        uint32_t v = c & (0x3f >> more);
+        int i = 0;
+        for (; i < more && (p[i] & 0xc0) == 0x80; i++) v = v << 6 | (p[i] & 0x3f);
+        if (i == more) c = v, p += more;
+    }
+    *s = (const char *)p;
+    return c;
+}
+
+// The ASCII stand-in of an out-of-range codepoint
+static const char *panel_ascii(uint32_t cp) {
+    switch (cp) {
+    case 0x00a0: return " ";
+    case 0x2018: case 0x2019: case 0x201a: case 0x2032: return "'";
+    case 0x00ab: case 0x00bb: case 0x201c: case 0x201d: case 0x201e: return "\"";
+    case 0x2010: case 0x2011: case 0x2012: case 0x2013: case 0x2014: case 0x2212: return "-";
+    case 0x2026: return "...";
+    default: return "?";
+    }
+}
+
+// s as the panels draw it: UTF-8 text whose codepoints the font covers is returned unchanged; anything else has its
+// out-of-range characters folded into safe ASCII (a few buffers in turn, for the window thread).
+static const char *T(const char *s) {
+    int ok = 1;
+    for (const char *p = s; *p;) {
+        uint32_t cp = panel_cp(&p);
+        if (cp && !panel_cp_ok(cp)) {
+            ok = 0;
+            break;
+        }
+    }
+    if (ok) return s;
+    static char buf[4][1024];
+    static int next;
+    char *o = buf[next++ & 3];
+    size_t k = 0;
+    for (const char *p = s; *p && k + 5 < sizeof buf[0];) {
+        const char *q = p;
+        uint32_t cp = panel_cp(&p);
+        if (cp && panel_cp_ok(cp)) {   // keep the original UTF-8 bytes
+            size_t n = (size_t)(p - q);
+            if (k + n + 1 > sizeof buf[0]) break;
+            memcpy(o + k, q, n);
+            k += n;
+        } else {
+            const char *r = panel_ascii(cp);
+            size_t n = strlen(r);
+            if (k + n + 1 > sizeof buf[0]) break;
+            memcpy(o + k, r, n);
+            k += n;
+        }
+    }
+    o[k] = 0;
+    return o;
+}
+
+// Up to max bytes of s into dst (capacity cap), never cutting a UTF-8 character in half; dst is NUL-terminated.
+static void text_prefix(char *dst, size_t cap, const char *s, size_t max) {
+    if (!cap) return;
+    if (max > cap - 1) max = cap - 1;
+    size_t n = 0;
+    while (s[n] && n < max) {
+        unsigned char c = (unsigned char)s[n];
+        size_t len = c >= 0xf0 ? 4 : c >= 0xe0 ? 3 : c >= 0xc0 ? 2 : 1;
+        size_t k = 1;
+        while (k < len && s[n + k]) k++;
+        if (n + k > max) break;
+        n += k;
+    }
+    if (n) memcpy(dst, s, n);
+    dst[n] = 0;
+}
+
+// L reads a key of the locale table; E translates an English label, choice or sentence that settings_schema.c and
+// settings_model.c keep in canonical English.
+static const char *L(const char *key) { return T(locale_t(key)); }
+static const char *E(const char *en) { return T(locale_en(en)); }
 static void text_c(const Canvas *cv, float x, float w, float y, const char *s, Rgb c) {
     ui_text_c(cv, x, w, y, s, c, UI_FONT_BODY);
 }
 
-// The length of s's first line when lines are broken at spaces to fit w units
+// The length of s's first line when lines are broken at spaces to fit w units, at a UTF-8 character boundary
 static int wrap_next(const char *s, float w) {
     int n = (int)strlen(s);
     if (ui_text_wn(s, n, UI_FONT_BODY) <= w) return n;
-    int fit = 0, space = 0;   // the longest prefix that fits, and the last space within it
-    while (fit < n && ui_text_wn(s, fit + 1, UI_FONT_BODY) <= w) {
-        fit++;
+    int fit = 0, space = 0;   // the longest prefix of whole characters that fits, and the last space within it
+    while (fit < n) {
+        int next = fit + 1;
+        while (next < n && ((unsigned char)s[next] & 0xc0) == 0x80) next++;
+        if (ui_text_wn(s, next, UI_FONT_BODY) > w) break;
+        fit = next;
         if (s[fit] == ' ') space = fit;
     }
-    return space ? space : fit ? fit : 1;
+    if (space || fit) return space ? space : fit;
+    int first = 1;   // not even the first character fits: keep it whole
+    while (first < n && ((unsigned char)s[first] & 0xc0) == 0x80) first++;
+    return first;
 }
 
 // The lines s takes in w units, broken as text_wrap breaks them
@@ -721,7 +824,7 @@ static void text_wrap(const Canvas *cv, int x, int y, int w, int lines, const ch
     for (int l = 0; l < lines && *s; l++, y += DESC_LH) {
         int n = wrap_next(s, (float)w);
         char line[256];
-        snprintf(line, sizeof line, "%.*s", n < (int)sizeof line ? n : (int)sizeof line - 1, s);
+        text_prefix(line, sizeof line, s, (size_t)(n < (int)sizeof line ? n : (int)sizeof line - 1));
         ui_text_at(cv, x, y, line, c);
         s += n;
         while (*s == ' ') s++;
@@ -1134,14 +1237,13 @@ static void row_help(const Canvas *cv, int tab, int sel, const Row *r) {
     if (!r->act && cfg_from_env(r->key)) {
         char note[192];
         snprintf(note, sizeof note, locale_t("ui.help.env_override"), r->key);
-        text_wrap(cv, x, DESC_Y, w, DESC_LINES, menu_ascii(note), UI_WARN);
+        text_wrap(cv, x, DESC_Y, w, DESC_LINES, T(note), UI_WARN);
     } else if (!r->act && !ld(&settings_pending[tab][sel]) && settings_restart_due(tab, sel)) {
         text_wrap(cv, x, DESC_Y, w, DESC_LINES, L("ui.help.saved_restart"), UI_WARN);
     } else if (unused) {
         text_wrap(cv, x, DESC_Y, w, DESC_LINES, E(unused), UI_WARN);
     } else {
-        text_wrap(cv, x, DESC_Y, w, DESC_LINES,
-                  r->act ? E(r->desc) : menu_ascii(locale_help(r->key, r->desc)), UI_TEXT2);
+        text_wrap(cv, x, DESC_Y, w, DESC_LINES, r->act ? E(r->desc) : T(locale_help(r->key, r->desc)), UI_TEXT2);
     }
 }
 
@@ -1221,7 +1323,7 @@ static void paint_notice(const Canvas *cv) {
     int x = MARGIN + 2, w = PAGE_W - 2 * MARGIN - 4;
     ui_round(cv, x, DESC_Y - 2, w, 30, UI_RADIUS_S, ok ? UI_ACCENT : UI_WARN, 0.14f);
     ui_round_line(cv, x, DESC_Y - 2, w, 30, UI_RADIUS_S, 0.35f, ok ? UI_ACCENT : UI_WARN, 0.75f);
-    text_wrap(cv, x + 5, DESC_Y + 1, w - 10, 3, msg, ok ? UI_ACCENT : UI_WARN);
+    text_wrap(cv, x + 5, DESC_Y + 1, w - 10, 3, T(msg), ok ? UI_ACCENT : UI_WARN);
 }
 
 // A prompt's card over the page, the page behind it dimmed
@@ -1250,7 +1352,7 @@ static void paint_prompt(const Canvas *cv) {
         unsigned left = until > now ? (unsigned)((until - now + 999999999) / 1000000000) : 0;
         box(cv, "ui.prompt.keep_display");
         snprintf(line, sizeof line, locale_t("ui.prompt.reverting"), left);
-        text_c(cv, BOX_X, BOX_W, BOX_Y + 27, menu_ascii(line), UI_CHANGED);
+        text_c(cv, BOX_X, BOX_W, BOX_Y + 27, T(line), UI_CHANGED);
         int sel = ld(&g_preview_sel) == 1 ? 1 : 0;   // Keep unless the pointer is on Revert
         box_button(cv, 0, 2, "ui.bar.keep", sel == 0);
         box_button(cv, 1, 2, "ui.bar.revert", sel == 1);
@@ -1258,7 +1360,7 @@ static void paint_prompt(const Canvas *cv) {
         int n = settings_pending_count();
         box(cv, "ui.prompt.apply_changes");
         snprintf(line, sizeof line, locale_t(n == 1 ? "ui.prompt.not_applied_one" : "ui.prompt.not_applied_many"), n);
-        text_c(cv, BOX_X, BOX_W, BOX_Y + 27, menu_ascii(line), UI_TEXT2);
+        text_c(cv, BOX_X, BOX_W, BOX_Y + 27, T(line), UI_TEXT2);
         static const char *const leave_key[LEAVE_COUNT] = {"ui.apply", "ui.prompt.discard", "ui.bar.keep_editing"};
         for (int i = 0; i < LEAVE_COUNT; i++)
             box_button(cv, i, LEAVE_COUNT, leave_key[i], i == ld(&g_prompt_sel));
@@ -1344,9 +1446,14 @@ static void paint_row(const Canvas *cv, int tab, int i, int y, int on) {
     }
     int idx = settings_shown_index(tab, i), due = !ld(&settings_pending[tab][i]) && settings_restart_due(tab, i);
     char lbuf[128];   // the value in the active interface language, with its live state
-    const char *v = menu_ascii(locale_value(settings_row_text(r, idx, buf, sizeof buf), lbuf, sizeof lbuf));
-    char vbuf[64];
-    if (due) snprintf(vbuf, sizeof vbuf, "%.21s (%s)", v, locale_t("ui.restart_marker")), v = vbuf;
+    const char *v = T(locale_value(settings_row_text(r, idx, buf, sizeof buf), lbuf, sizeof lbuf));
+    char vbuf[96];
+    if (due) {
+        char shortv[48];
+        text_prefix(shortv, sizeof shortv, v, 21);
+        snprintf(vbuf, sizeof vbuf, "%s (%s)", shortv, T(locale_t("ui.restart_marker")));
+        v = vbuf;
+    }
     Rgb vc = ld(&settings_pending[tab][i]) ? UI_CHANGED : cfg_from_env(r->key) || due ? UI_WARN : unused ? UI_TEXT3 :
              on ? UI_TEXT : UI_TEXT2;
     text_c(cv, VALUE_X, VALUE_W, y + 2, v, vc);
@@ -1381,7 +1488,7 @@ static void paint_settings(const Canvas *cv) {
     else snprintf(apply_text, sizeof apply_text, locale_t(pending == 1 ? "ui.apply_one" : "ui.apply_many"), pending);
     if (on) button_on(cv, ax, APPLY_Y, APPLY_W, ITEM_H - 3);
     else button(cv, ax, APPLY_Y, APPLY_W, ITEM_H - 3, pending ? &UI_CHANGED : NULL);
-    ui_text_c(cv, ax, APPLY_W, APPLY_Y + 2.5f, menu_ascii(apply_text), on ? UI_ON_ACCENT : pending ? UI_CHANGED : UI_TEXT3,
+    ui_text_c(cv, ax, APPLY_W, APPLY_Y + 2.5f, T(apply_text), on ? UI_ON_ACCENT : pending ? UI_CHANGED : UI_TEXT3,
               on || pending ? UI_FONT_BOLD : UI_FONT_BODY);
     // the help line, or the Report a problem notice
     divider(cv, MARGIN, DESC_Y - 4, PAGE_W - 2 * MARGIN);
@@ -1390,7 +1497,7 @@ static void paint_settings(const Canvas *cv) {
     } else if (sel < t->n && t->rows[sel].bind) {
         char d[360];
         int a = t->rows[sel].bind - 1;
-        text_wrap(cv, MARGIN + 4, DESC_Y, PAGE_W - 2 * MARGIN - 8, DESC_LINES, menu_ascii(bind_desc(a, d, sizeof d)),
+        text_wrap(cv, MARGIN + 4, DESC_Y, PAGE_W - 2 * MARGIN - 8, DESC_LINES, T(bind_desc(a, d, sizeof d)),
                   ld(&g_capture) ? UI_ACCENT : cfg_from_env(input_bind_cfg(a, bind_col(a))) ? UI_WARN : UI_TEXT2);
     } else if (sel < t->n) {
         row_help(cv, tab, sel, &t->rows[sel]);

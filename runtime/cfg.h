@@ -241,8 +241,9 @@ static inline int cfg_hd_rumble_mode(const char *v) {
 }
 int cfg_hd_rumble(void);
 
-// CRAFTED_UI_LANG (locale.h): interface language. Canonical values: auto, en, es. An English or Spanish tag matches
-// its language (en-US -> en, es-419 -> es); an empty or unknown value falls back to auto.
+// CRAFTED_UI_LANG (ui_locale.h): interface language. Canonical values: auto, en, es, fr, de, it, pt-br. A language tag
+// matches its language (en-US -> en, es-419 -> es, fr-CA -> fr, de-AT -> de, it-CH -> it, pt-BR and pt-PT -> pt-br);
+// the language names and a few native spellings match too. An empty or unknown value falls back to auto.
 static inline const char *cfg_ui_lang_canonical(const char *v) {
     if (!v || !*v || cfg_ci_eq(v, "auto") || cfg_ci_eq(v, "system") || cfg_ci_eq(v, "default")) return "auto";
     if ((v[0] == 'e' || v[0] == 'E') && (v[1] == 'n' || v[1] == 'N') &&
@@ -255,5 +256,25 @@ static inline const char *cfg_ui_lang_canonical(const char *v) {
     if (cfg_ci_eq(v, "spanish") || cfg_ci_eq(v, "espanol") || cfg_ci_eq(v, "español") || cfg_ci_eq(v, "castellano") ||
         cfg_ci_eq(v, "esp"))
         return "es";
+    if ((v[0] == 'f' || v[0] == 'F') && (v[1] == 'r' || v[1] == 'R') &&
+        (v[2] == 0 || v[2] == '-' || v[2] == '_'))
+        return "fr";
+    if (cfg_ci_eq(v, "french") || cfg_ci_eq(v, "francais") || cfg_ci_eq(v, "français") || cfg_ci_eq(v, "fra") ||
+        cfg_ci_eq(v, "fre"))
+        return "fr";
+    if ((v[0] == 'd' || v[0] == 'D') && (v[1] == 'e' || v[1] == 'E') &&
+        (v[2] == 0 || v[2] == '-' || v[2] == '_'))
+        return "de";
+    if (cfg_ci_eq(v, "german") || cfg_ci_eq(v, "deutsch") || cfg_ci_eq(v, "deu") || cfg_ci_eq(v, "ger")) return "de";
+    if ((v[0] == 'i' || v[0] == 'I') && (v[1] == 't' || v[1] == 'T') &&
+        (v[2] == 0 || v[2] == '-' || v[2] == '_'))
+        return "it";
+    if (cfg_ci_eq(v, "italian") || cfg_ci_eq(v, "italiano") || cfg_ci_eq(v, "ita")) return "it";
+    if ((v[0] == 'p' || v[0] == 'P') && (v[1] == 't' || v[1] == 'T') &&
+        (v[2] == 0 || v[2] == '-' || v[2] == '_'))
+        return "pt-br";
+    if (cfg_ci_eq(v, "portuguese") || cfg_ci_eq(v, "portugues") || cfg_ci_eq(v, "português") || cfg_ci_eq(v, "por") ||
+        cfg_ci_eq(v, "brazilian"))
+        return "pt-br";
     return "auto";
 }

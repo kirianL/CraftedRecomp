@@ -17,6 +17,7 @@
 #include <wchar.h>
 #include <wctype.h>
 
+#include "cfg.h"
 #include "platform.h"
 
 // Hybrid laptops: the drivers read these exports of the executable when it starts and run it on the dedicated GPU.
@@ -1467,14 +1468,19 @@ size_t plat_getenv(const char *name, char *out, size_t cap) {
 
 uint32_t plat_thread_id(void) { return GetCurrentThreadId(); }
 
+// The Windows UI language as one of the interface languages CRAFTED_UI_LANG canonicalizes (en, es, fr, de, it, pt-br),
+// or en when it is none of them.
 const char *plat_ui_language(void) {
-    static char tag[LOCALE_NAME_MAX_LENGTH];
+    static char tag[16];
     static int done;
     if (!done) {
         wchar_t w[LOCALE_NAME_MAX_LENGTH];
+        char raw[LOCALE_NAME_MAX_LENGTH] = "";
         LCID lcid = GetUserDefaultUILanguage();
         int n = LCIDToLocaleName(lcid, w, LOCALE_NAME_MAX_LENGTH, 0);
-        if (n <= 0 || !WideCharToMultiByte(CP_UTF8, 0, w, -1, tag, sizeof tag, NULL, NULL)) tag[0] = 0;
+        if (n <= 0 || !WideCharToMultiByte(CP_UTF8, 0, w, -1, raw, sizeof raw, NULL, NULL)) raw[0] = 0;
+        const char *c = cfg_ui_lang_canonical(raw);
+        snprintf(tag, sizeof tag, "%s", strcmp(c, "auto") ? c : "en");
         done = 1;
     }
     return tag;
