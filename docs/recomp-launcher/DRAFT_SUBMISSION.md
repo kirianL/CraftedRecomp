@@ -108,8 +108,7 @@ These items are not done at this commit. Do not submit until the maintainer deci
    bundle. RecompLauncher expects the game not to self update when it manages the install, and expects game data under
    `{install}` and `{data}` (`RECOMPLAUNCHER_DATA`). CraftedRecomp keeps its own layout under its folder and does not
    read `RECOMPLAUNCHER` or `RECOMPLAUNCHER_DATA` yet.
-5. **Manifest in every release zip.** `recomplauncher.json` is staged here but `installer/make_release.py` does not copy
-   it into release zips yet. That script was outside the files owned by this lane.
+5. **Manifest in every release zip.** Done locally on `main` (for the next release after `v0.4.0`): `installer/make_release.py` now validates and bundles `recomplauncher.json` at the root of Windows release zips.
 6. **RecompLauncher Developer tab check.** The draft manifest has only been validated against the JSON Schema. It has
    not been loaded in RecompLauncher itself.
 7. **Linux manifest fields.** `system.linux`, `start.program` Linux entries, and Linux inputs must be added when a

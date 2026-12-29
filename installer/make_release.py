@@ -115,6 +115,35 @@ def linux_toolchain_zip(made: Path, out: Path) -> tuple[str, Path]:
     return tc_id, path
 
 
+RECOMPLAUNCHER_SRC = ROOT / "docs" / "recomp-launcher" / "recomplauncher.json"
+RECOMPLAUNCHER_KEYS = {
+    "$schema", "format", "name", "repo", "game", "inputs", "start", "prepare", "config", "folders",
+    "exit_codes", "handles_discord_presence", "settings", "groups", "saves", "android_saves",
+    "android_saves_shared", "games", "looks", "mods", "actions", "system", "retroachievements",
+}
+
+
+def validate_recomplauncher(data: bytes, zip_names: set[str], plat: str) -> None:
+    doc = json.loads(data.decode("utf-8"))
+    if not isinstance(doc, dict):
+        sys.exit("recomplauncher.json must be a JSON object")
+    if doc.get("format") != 1:
+        sys.exit(f"recomplauncher.json: expected format 1, got {doc.get('format')!r}")
+    extra = sorted(set(doc) - RECOMPLAUNCHER_KEYS)
+    if extra:
+        sys.exit(f"recomplauncher.json: unknown top-level keys: {extra}")
+    start = doc.get("start")
+    if not isinstance(start, dict) or not isinstance(start.get("program"), list) or not start["program"]:
+        sys.exit("recomplauncher.json: start.program must be a non-empty list")
+    if plat == "windows":
+        if start["program"][0] not in zip_names:
+            sys.exit(f"recomplauncher.json: start.program[0] ({start['program'][0]!r}) not found at zip root")
+    raw = data.decode("utf-8")
+    for bad in ("C:\\", "C:/", "/Users/", "/home/", "\u2014", "\u2013", "\u00b7"):
+        if bad in raw:
+            sys.exit(f"recomplauncher.json: forbidden substring {bad!r}")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--platform", choices=["windows", "linux"], default="linux" if sys.platform == "linux" else "windows")
@@ -188,6 +217,10 @@ def main() -> None:
     meta = ROOT / "installer" / "game.json"
     entries.append((base + "game.json", meta.read_bytes(), meta))
     entries.append((base + "toolchain.json", (json.dumps(tc_info, indent=2) + "\n").encode(), None))
+    if plat == "windows" and RECOMPLAUNCHER_SRC.is_file():
+        rl_bytes = RECOMPLAUNCHER_SRC.read_bytes()
+        validate_recomplauncher(rl_bytes, {arc for arc, _, _ in entries}, plat)
+        entries.append(("recomplauncher.json", rl_bytes, RECOMPLAUNCHER_SRC))
 
     bad = []
     for arc, _, path in entries:

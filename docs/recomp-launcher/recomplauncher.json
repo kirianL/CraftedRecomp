@@ -7,20 +7,33 @@
     "program": ["CraftedRecomp.exe"],
     "opens": "launcher"
   },
+  "folders": {
+    "logs": [{"path": "{install}/logs"}],
+    "mods": [{"path": "{install}/profile/mods"}]
+  },
+  "saves": [
+    "{install}/profile/save",
+    "{install}/profile/settings.ini"
+  ],
   "system": {
     "windows": {
+      "version": "10",
+      "graphics": {
+        "vulkan": "1.3"
+      },
       "minimum": {
         "os": "Windows 10 x64",
-        "cpu": "x86-64 CPU (the launcher builds for x86-64-v3, x86-64-v2, or baseline x86-64 to match your CPU)",
-        "gpu": "Vulkan 1.3 GPU with at least 4 GiB VRAM recommended",
-        "ram": "4 GB minimum while building, 8 GB recommended",
-        "storage": "About 20 GB free on first install"
+        "cpu": "x86-64 CPU (builds for x86-64-v3, x86-64-v2, or baseline x86-64)",
+        "gpu": "Vulkan 1.3 GPU (4 GiB VRAM recommended; sub-4 GiB uses the Low VRAM profile)",
+        "ram": "8 GB",
+        "storage": "20 GB free"
       },
       "recommended": {
         "os": "Windows 11 x64",
-        "cpu": "x86-64 CPU with AVX2, FMA, and BMI2",
-        "gpu": "Vulkan 1.3 GPU with 4 GiB or more VRAM",
-        "ram": "8 GB or more",
+        "cpu": "6+ core x86-64 CPU with AVX2, FMA, and BMI2",
+        "cpu_features": ["avx2"],
+        "gpu": "Vulkan 1.3+ GPU with 6 to 8 GiB VRAM",
+        "ram": "16 GB",
         "storage": "20 GB or more free"
       }
     }
