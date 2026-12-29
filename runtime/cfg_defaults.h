@@ -15,6 +15,7 @@ static const struct { const char *name, *def; } cfg_defaults[] = {
     {"CRAFTED_OPERATION_MODE", "docked"},   // ov_system.c: nn::oe::GetOperationMode
     {"CRAFTED_LANG", "auto"},           // ov_system.c ov_language: auto follows CRAFTED_LOCALE or the user locale
     {"CRAFTED_UI_LANG", "auto"},        // ui_locale.h: interface language (auto, en, es, fr, de, it, pt-br); auto follows the OS UI language
+    {"CRAFTED_MODS", "off"},            // mod_loader.c: optional romfs file overrides from profile/mods/, read once at start
     {"CRAFTED_ASSUME_FOCUS", "1"},      // gfx_present.c: keep guest threads running out of focus
     {"CRAFTED_BACKGROUND_INPUT", "0"},  // input.c: 1 reads the gamepad while the window has no focus
     {"CRAFTED_RUMBLE", "100"},          // input.c input_apply_rumble: the gamepad's rumble strength in percent

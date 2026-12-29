@@ -162,6 +162,7 @@ const char *settings_row_value(const Row *r) {
     if (r->choices == scene_choices) return scene_scale_canonical(cfg_value(r->key));
     if (r->choices == sharpen_choices) return sharpen_canonical(cfg_value(r->key));
     if (!strcmp(r->key, "CRAFTED_ANISO")) return cfg_aniso_canonical(cfg_value(r->key));
+    if (!strcmp(r->key, "CRAFTED_MODS")) return cfg_mods_normalize(cfg_value(r->key));
     if (r->choices == window_mode_choices) return gfx_window_mode_name(gfx_cfg_window_mode());
     if (r->choices == dof_choices) return cfg_dof_normalize(cfg_value(r->key));
     if (r->choices == aa_choices) return cfg_aa_canonical(cfg_value(r->key));

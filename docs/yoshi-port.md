@@ -2245,3 +2245,45 @@ tooling, the runtime, and the Windows launcher, with localized 6-language errors
   `385/232` keys `0/0/0/0`), `build_shaders.py --check` RC 0, `build_glyphs.py --check` OK (102 masks),
   `--selftest` and `--probe-loader` 0 failures, Blood `0.0.22` `25/25 passed`, `CRAFTED_DESWIZZLE=check`
   `0 differ`, `CRAFTED_BIND_INC=check` `0 mismatches`, `tools/check_content.py` RC 0, `git diff --check` RC 0.
+
+## Phase I results (2026-12-28, Opt-in Mod Loader Overlay)
+
+Objective: add a clean-room, opt-in RomFS mod overlay (`CRAFTED_MODS=0` / `off` by default) scanning
+`<profile>/mods/<name>/romfs/` with deterministic priority order, strict path traversal protection,
+diagnostic bundle reporting (names only), and 6-language UI/config support.
+
+### Mod loader overlay and security (`runtime/mod_loader.h/.c`, `fs_host.c`, `diag_bundle.c`)
+
+- `runtime/mod_loader.h`, `runtime/mod_loader.c`: scans `<profile>/mods/<name>/romfs/` only when
+  `CRAFTED_MODS=1` (`on`) at boot, sorting up to 64 active mods lexicographically (later-sorted names
+  override earlier ones). Rejects leading `/` or `\`, backslashes, `:` drives/streams, NUL/control
+  characters, `.`/`..` path segments, symlink/junction components, and any resolved path escaping
+  `<profile>/mods/<name>/romfs/`. When disabled (default), performs zero filesystem scans and returns
+  `0` immediately. Never modifies base `romfs/` or `TKSPB001`.
+- `runtime/fs_host.c`: initializes `mod_loader_init(profile, cfg_mods())` and checks `mod_loader_resolve()`
+  before opening base `romfs/` files (read-only).
+- `runtime/diag_bundle.c`: records `mods: off` or `mods: on (<count>: <names>)` in `system_info.txt`
+  without copying mod files into the diagnostic zip.
+- `tests/mod_loader_test.py`: C harness compiled with `-O2 -Wall -Wextra -Werror`; **80 checks, 0 failures**
+  covering disabled default, deterministic priority, path traversal rejection, and base `romfs/` fallback.
+
+### Config, F1/launcher UI, and 6-language parity
+
+- `runtime/cfg_defaults.h`, `runtime/cfg.h/.c`, `runtime/settings_schema.h/.c`, `runtime/settings_model.c`,
+  `runtime/ui_locale.h`, `installer/src/prefs.c`, `installer/src/locale.h`, `tests/launcher/prefs_test.c`:
+  added `CRAFTED_MODS` (`off` default, restart required) in `F1 -> General` and the launcher across all
+  6 languages (`387` launcher keys, `234` runtime keys, `0/0/0/0` errors).
+
+### Gate I verification
+
+- Build: `yoshi_game.exe` and `CraftedRecomp.exe` 0 warnings.
+- Live `1080p 60 FIFO` with `CRAFTED_MODS=0` (`2,404` f, window `1800-2404`, FSR 1 80, no `--shot`):
+  `RC=0`, `30.0 fps` (30 fps title/map sequence), `1% low 23.5 fps`, `p99 42.50 ms`, `max 73.05 ms`,
+  VRAM `4149 / 3541 MiB`, `0` audio underruns, `0` Vulkan/shader errors.
+- Integrity: 13/13 Python tests (`mod_loader_test.py` 80 checks / 0 failures, `prefs_test.py` `387/234`
+  keys `0/0/0/0`, `diag_bundle_test.py`, `game_profile*`, `hd_rumble_test.py`, `precompile_shaders_test.py`,
+  `nvn_tex_test.py`, `xlate_smoke.py`, `extract_test.py`, `audit_exefs_test.py`, `hostenv_test.py`,
+  `check_content_test.py`), `build_shaders.py --check` RC 0, `build_glyphs.py --check` OK (102 masks),
+  `--selftest` and `--probe-loader` 0 failures, Blood `0.0.22` `25/25 passed`, `CRAFTED_DESWIZZLE=check`
+  `4,096` regions `0 differ`, `CRAFTED_BIND_INC=check` `0 mismatches`, `tools/check_content.py` RC 0,
+  `git diff --check` RC 0.

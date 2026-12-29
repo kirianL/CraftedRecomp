@@ -416,6 +416,8 @@ typedef enum {
     UI_HELP_P2_INPUT,
     UI_LABEL_HD_RUMBLE,
     UI_HELP_HD_RUMBLE,
+    UI_LABEL_MOD_LOADER,
+    UI_HELP_MOD_LOADER,
     UI_ESPANOL,
     UI_FRANCAIS,
     UI_DEUTSCH,
@@ -811,6 +813,8 @@ static inline const char *ui_key_name(UiKey k) {
         "schema.help.p2_input",   // UI_HELP_P2_INPUT
         "schema.label.hd_rumble",   // UI_LABEL_HD_RUMBLE
         "schema.help.hd_rumble",   // UI_HELP_HD_RUMBLE
+        "schema.label.mod_loader",   // UI_LABEL_MOD_LOADER
+        "schema.help.mod_loader",   // UI_HELP_MOD_LOADER
         "common.espanol",   // UI_ESPANOL
         "common.francais",   // UI_FRANCAIS
         "common.deutsch",   // UI_DEUTSCH
@@ -1202,6 +1206,8 @@ static inline const char *ui_en_text(UiKey k) {
         "Chooses how Player 2 is controlled. Auto uses a second gamepad when one is connected, or the keyboard otherwise. Gamepad uses only a second gamepad. Keyboard uses the keyboard. Off turns Player 2 input off. Takes effect on Apply.",
         "HD rumble",
         "Uses DualSense HD rumble over USB or Bluetooth when available, falling back to standard controller vibration. Takes effect on Apply.",
+        "Mod loader",
+        "Loads optional romfs file overrides from profile/mods/ in alphabetical order. Disabled by default. Takes effect on restart.",
         "Español",
         "Français",
         "Deutsch",
@@ -1593,6 +1599,8 @@ static inline const char *ui_es_text(UiKey k) {
         "Elige cómo se controla el jugador 2. Automático usa un segundo mando si hay uno conectado o el teclado en caso contrario. Mando usa solo un segundo mando. Teclado usa el teclado. No desactiva la entrada del jugador 2. Se aplica con Aplicar.",
         "Vibración HD",
         "Usa la vibración HD de DualSense por USB o Bluetooth cuando está disponible y, si no, la vibración estándar del mando. Se aplica con Aplicar.",
+        "Cargador de mods",
+        "Carga sobrescrituras opcionales de archivos romfs desde profile/mods/ en orden alfabético. Desactivado de forma predeterminada. Se aplica al reiniciar.",
         "Español",
         "Francés",
         "Alemán",
@@ -1984,6 +1992,8 @@ static inline const char *ui_fr_text(UiKey k) {
         "Choisit comment le joueur 2 est contrôlé. Auto utilise une deuxième manette si elle est connectée, sinon le clavier. Manette utilise uniquement une deuxième manette. Clavier utilise le clavier. Non désactive l'entrée du joueur 2. S'applique avec Appliquer.",
         "Vibrations HD",
         "Utilise les vibrations HD du DualSense par USB ou Bluetooth quand elles sont disponibles, sinon les vibrations standard de la manette. S'applique avec Appliquer.",
+        "Chargeur de mods",
+        "Charge des remplacements facultatifs de fichiers romfs depuis profile/mods/ par ordre alphabétique. Désactivé par défaut. Prend effet au redémarrage.",
         "Espagnol",
         "Français",
         "Allemand",
@@ -2375,6 +2385,8 @@ static inline const char *ui_de_text(UiKey k) {
         "Wählt, wie Spieler 2 gesteuert wird. Auto nutzt einen zweiten Controller, wenn einer verbunden ist, sonst die Tastatur. Gamepad nutzt nur einen zweiten Controller. Tastatur nutzt die Tastatur. Aus schaltet die Spieler-2-Eingabe ab. Wirkt nach Übernehmen.",
         "HD-Vibration",
         "Nutzt HD-Vibration des DualSense über USB oder Bluetooth, wenn verfügbar, sonst die Standard-Controllervibration. Wirkt nach Übernehmen.",
+        "Mod-Lader",
+        "Lädt optionale Überschreibungen von romfs-Dateien aus profile/mods/ in alphabetischer Reihenfolge. Standardmäßig deaktiviert. Wirkt nach einem Neustart.",
         "Spanisch",
         "Französisch",
         "Deutsch",
@@ -2766,6 +2778,8 @@ static inline const char *ui_it_text(UiKey k) {
         "Sceglie come viene controllato il giocatore 2. Auto usa un secondo controller se collegato, altrimenti la tastiera. Gamepad usa solo un secondo controller. Tastiera usa la tastiera. No disattiva l'ingresso del giocatore 2. Ha effetto con Applica.",
         "Vibrazione HD",
         "Usa la vibrazione HD del DualSense via USB o Bluetooth quando disponibile, altrimenti la vibrazione standard del controller. Ha effetto con Applica.",
+        "Caricatore di mod",
+        "Carica sovrascritture opzionali dei file romfs da profile/mods/ in ordine alfabetico. Disattivato per impostazione predefinita. Ha effetto dopo il riavvio.",
         "Spagnolo",
         "Francese",
         "Tedesco",
@@ -3157,6 +3171,8 @@ static inline const char *ui_pt_br_text(UiKey k) {
         "Escolhe como o jogador 2 é controlado. Automático usa um segundo controle quando conectado, ou o teclado caso contrário. Controle usa apenas um segundo controle. Teclado usa o teclado. Não desliga a entrada do jogador 2. Tem efeito ao Aplicar.",
         "Vibração HD",
         "Usa a vibração HD do DualSense via USB ou Bluetooth quando disponível, com fallback para a vibração padrão do controle. Tem efeito ao Aplicar.",
+        "Carregador de mods",
+        "Carrega substituições opcionais de arquivos romfs de profile/mods/ em ordem alfabética. Desativado por padrão. Tem efeito após reiniciar.",
         "Espanhol",
         "Francês",
         "Alemão",

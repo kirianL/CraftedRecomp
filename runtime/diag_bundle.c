@@ -31,6 +31,7 @@
 #include "gfx.h"
 #include "gfx_wsys.h"
 #include "host.h"
+#include "mod_loader.h"
 #include "ov.h"
 #include "platform/platform.h"
 #include "vk.h"
@@ -52,6 +53,12 @@
 #define DIAG_LOG_MAX_BYTES (512u * 1024u)
 #define DIAG_LOG_NAME_MAX 192
 #define DIAG_LOG_CAND_MAX 48
+
+// tests/diag_bundle_test.py links diag_bundle.c without mod_loader.c: weak references let that build report
+// mods: off when the loader is absent, while the game links the real loader (mod_loader.c) and reports its state.
+extern int mod_loader_enabled(void) __attribute__((weak));
+extern int mod_loader_count(void) __attribute__((weak));
+extern const char *mod_loader_name(int index) __attribute__((weak));
 
 // ---------------------------------------------------------------- growable byte buffer
 
@@ -590,6 +597,22 @@ static const char diag_readme[] =
 
 static const char *pick(const char *s, const char *fallback) { return s && *s ? s : fallback; }
 
+// Names only: mod files themselves are never read or copied into the report archive.
+static int build_mods_line(Buf *b) {
+    if (!mod_loader_enabled || !mod_loader_enabled()) return buf_str(b, "mods: off\n");
+    int n = mod_loader_count ? mod_loader_count() : 0;
+    if (n <= 0) return buf_str(b, "mods: on (0)\n");
+    if (!buf_fmt(b, "mods: on (%d:", n)) return 0;
+    int shown = 0;
+    for (int i = 0; i < n; i++) {
+        const char *name = mod_loader_name ? mod_loader_name(i) : NULL;
+        if (!name || !*name) continue;
+        if (!buf_fmt(b, "%s%s", shown ? ", " : " ", name)) return 0;
+        shown++;
+    }
+    return buf_str(b, ")\n");
+}
+
 static int build_system_info(Buf *b, const struct tm *tm, const LogItem *logs, int nlogs) {
     char ts[32];
     snprintf(ts, sizeof ts, "%04d-%02d-%02d %02d:%02d:%02d", tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday, tm->tm_hour,
@@ -621,6 +644,7 @@ static int build_system_info(Buf *b, const struct tm *tm, const LogItem *logs, i
     if (!buf_fmt(b, "Compiler = %s\n", compiler)) return 0;
     if (!buf_fmt(b, "Runtime build = %s %s\n", __DATE__, __TIME__)) return 0;
     if (!buf_fmt(b, "Run mode = %s\n", mode)) return 0;
+    if (!build_mods_line(b)) return 0;
 
     char os[160] = "unknown";
     plat_os_version(os, sizeof os);

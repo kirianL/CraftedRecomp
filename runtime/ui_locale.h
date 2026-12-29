@@ -313,6 +313,8 @@ static const LocaleEntry locale_table[] = {
      "Superposition FPS", "FPS-Overlay", "Overlay FPS", "Sobreposição de FPS"},
     {"row.report_problem", "Report a problem", "Informar de un problema",
      "Signaler un problème", "Problem melden", "Segnala un problema", "Relatar um problema"},
+    {"row.mod_loader", "Mod loader", "Cargador de mods",
+     "Chargeur de mods", "Mod-Lader", "Caricatore di mod", "Carregador de mods"},
 
     // ---- choice labels and values
     {"choice.open", "Open", "Abrir",
@@ -1034,6 +1036,19 @@ static const LocaleEntry locale_table[] = {
      "chiavi e salvataggi non sono inclusi.",
      "Cria um zip de diagnóstico em profile/reports/ com detalhes do sistema, ajustes e logs. Arquivos do jogo, chaves "
      "e saves não são incluídos."},
+    {"help.MODS",
+     "Loads optional romfs file overrides from profile/mods/ in alphabetical order. Disabled by default. Takes effect on "
+     "restart.",
+     "Carga sobrescrituras opcionales de archivos romfs desde profile/mods/ en orden alfabético. Desactivado de forma "
+     "predeterminada. Se aplica al reiniciar.",
+     "Charge des remplacements facultatifs de fichiers romfs depuis profile/mods/ par ordre alphabétique. Désactivé "
+     "par défaut. Prend effet au redémarrage.",
+     "Lädt optionale Überschreibungen von romfs-Dateien aus profile/mods/ in alphabetischer Reihenfolge. "
+     "Standardmäßig deaktiviert. Wirkt nach einem Neustart.",
+     "Carica sovrascritture opzionali dei file romfs da profile/mods/ in ordine alfabetico. Disattivato per "
+     "impostazione predefinita. Ha effetto dopo il riavvio.",
+     "Carrega substituições opcionais de arquivos romfs de profile/mods/ em ordem alfabética. Desativado por padrão. "
+     "Tem efeito após reiniciar."},
 
     // ---- Report a problem notice banner (menu.c)
     {"ui.notice.report_ok", "Diagnostic report saved: %s", "Informe de diagnóstico guardado: %s",

@@ -31,6 +31,7 @@ static volatile uint32_t cfg_gen;               // bumped on every completed cfg
 static struct { const char *name, *value; } startup[] = {
     {"CRAFTED_OPERATION_MODE"}, {"CRAFTED_LANG"},
     {"CRAFTED_OUTPUT_DEVICE"}, {"CRAFTED_GAME_ASPECT"},
+    {"CRAFTED_MODS"},
 };
 static int load_failed;
 static char file_path[PLAT_PATH_MAX], profile_dir[PLAT_PATH_MAX];
@@ -313,6 +314,7 @@ const char *cfg_p2_input_normalize(const char *v) { return cfg_p2_input_canonica
 int cfg_p2_input(void) { return cfg_p2_input_mode(cfg_value("CRAFTED_P2_INPUT")); }
 int cfg_hd_rumble(void) { return cfg_hd_rumble_mode(cfg_value("CRAFTED_HD_RUMBLE")); }
 int cfg_vignette(void) { return cfg_onoff_mode(cfg_value("CRAFTED_VIGNETTE")); }
+int cfg_mods(void) { return cfg_onoff_mode(cfg_mods_normalize(cfg_start_value("CRAFTED_MODS"))); }
 int cfg_sharpen(void) { return cfg_sharpen_parse(cfg_value("CRAFTED_SHARPEN")); }
 
 int rt_knob(const char *name, const char *def) {

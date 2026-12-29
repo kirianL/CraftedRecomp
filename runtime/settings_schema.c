@@ -144,6 +144,7 @@ const Action settings_report_act = {reset_text, NULL, report_pick};
     "are not included.", 0, NULL, &settings_report_act}
 
 #define ON_APPLY " Takes effect on Apply."
+#define ON_RESTART " Takes effect on restart."
 #define NEXT_START " Applies the next time you start the game."
 
 static const Row display_rows[] = {
@@ -315,6 +316,9 @@ static const Row general_rows[] = {
      "keyboard works only in the game's window." ON_APPLY, 0, input_apply_background},
     {"CRAFTED_FPS_OVERLAY", "FPS overlay", overlay_choices, N(overlay_choices),
      "Shows the game's frame rate and frame time in the top left corner, averaged over half a second." ON_APPLY, 0},
+    {"CRAFTED_MODS", "Mod loader", onoff_choices, N(onoff_choices),
+     "Loads optional romfs file overrides from profile/mods/ in alphabetical order. Disabled by default." ON_RESTART,
+     1},
     REPORT_PROBLEM,
     RESTORE_DEFAULTS,
 };

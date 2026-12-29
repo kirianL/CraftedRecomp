@@ -12,6 +12,7 @@
 //   <profile>/save-backup/<time>/      the three committed saves before the current one
 //   <profile>/temp/                    emptied at start
 //   <profile>/cache/<index>/           cache storage
+//   <profile>/mods/<name>/romfs/       opt-in read-only RomFS overlay when CRAFTED_MODS is on (mod_loader.c)
 //
 // The save mount is journaled as on Horizon: changes go to a working copy and become the committed save atomically at
 // Commit; a crash or an Unmount before Commit leaves the previous committed save. Commit returns at once and the copy
@@ -25,6 +26,7 @@
 #include "fs.h"
 #include "game_profile.h"
 #include "host.h"
+#include "mod_loader.h"
 #include "platform/platform.h"
 #include "romfs_path.h"
 
@@ -674,6 +676,7 @@ static void storage_init(void *param) {
     uint64_t uid[2];
     char p[PATH_CAP];
     make_dirs(profile);
+    mod_loader_init(profile, cfg_mods());
     account_uid(uid);
     snprintf(p, sizeof p, "%s/save", profile);
     make_dirs(p);
@@ -979,8 +982,46 @@ static void redirect_slot_read(const char *path, char *p, size_t cap) {
     plat_inc32(&read_from_hits);
 }
 
+// "<mount>:/<rel>" -> "<rel>" (after the mount name and repeated slashes), or NULL.
+static const char *romfs_relative(const char *path) {
+    const char *colon = strchr(path, ':');
+    if (!colon || colon[1] != '/') return NULL;
+    const char *rel = colon + 2;
+    while (*rel == '/') rel++;
+    return *rel ? rel : NULL;
+}
+
+// RomFS opens go through the opt-in mod overlay first; without an override they use the base RomFS.
+static uint32_t open_romfs(uint64_t *out, const char *path, int mode) {
+    ready();
+    if (mod_loader_enabled()) {
+        const char *rel = romfs_relative(path);
+        char mod_path[PATH_CAP];
+        if (rel && mod_loader_resolve(rel, mod_path, sizeof mod_path)) {
+            if (!out) return FS_R_INVALID_ARGUMENT;
+            if (mode != FS_OPEN_READ) return FS_R_UNSUPPORTED_OPEN;
+            int err = 0;
+            PlatFile *f = plat_fs_open(mod_path, 0, &err);
+            if (!f) return fs_result(err);
+            fs_trace("mod", path);
+            plat_mutex_lock(&lock);
+            for (int i = 0; i < NFILES; i++)
+                if (!files[i].h) {
+                    files[i] = (File){f, mode, 0};
+                    *out = FILE_BASE + (uint64_t)i;
+                    plat_mutex_unlock(&lock);
+                    return 0;
+                }
+            plat_mutex_unlock(&lock);
+            plat_file_close(f);
+            rt_fatal("fs: host file handle table full (%d)", NFILES);
+        }
+    }
+    return romfs_open(out, path, mode);
+}
+
 static uint32_t open_file(uint64_t *out, const char *path, int mode) {
-    if (romfs_owns(path)) return romfs_open(out, path, mode);
+    if (romfs_owns(path)) return open_romfs(out, path, mode);
     fs_trace(mode & FS_OPEN_WRITE ? "write" : "read", path);
     if (!out || !(mode & (FS_OPEN_READ | FS_OPEN_WRITE)) || (mode & ~7)) return FS_R_INVALID_ARGUMENT;
     char p[PATH_CAP];
@@ -1133,7 +1174,19 @@ static uint32_t rename_file(const char *from, const char *to) {
 }
 
 static uint32_t entry_type(int *out, const char *path) {
-    if (romfs_owns(path)) return romfs_entry_type(out, path);
+    if (romfs_owns(path)) {
+        ready();
+        if (mod_loader_enabled()) {
+            const char *rel = romfs_relative(path);
+            char mod_path[PATH_CAP];
+            if (rel && mod_loader_resolve(rel, mod_path, sizeof mod_path)) {
+                if (!out) return FS_R_INVALID_ARGUMENT;
+                *out = FS_ENTRY_FILE;
+                return 0;
+            }
+        }
+        return romfs_entry_type(out, path);
+    }
     char p[PATH_CAP];
     uint32_t r = host_path(path, p, sizeof p);
     if (r) return r;

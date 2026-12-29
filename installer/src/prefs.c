@@ -97,6 +97,7 @@ static const char *current(const Row *r) {
     if (r->choices == scene_choices) return scene_scale_canonical(value_of(r->key));
     if (r->choices == sharpen_choices) return sharpen_canonical(value_of(r->key));
     if (!strcmp(r->key, "CRAFTED_ANISO")) return cfg_aniso_canonical(value_of(r->key));
+    if (!strcmp(r->key, "CRAFTED_MODS")) return cfg_mods_normalize(value_of(r->key));
     if (r->choices == window_mode_choices) return window_mode();
     if (r->choices == dof_choices) return cfg_dof_canonical(value_of(r->key));
     if (r->choices == aa_choices) return cfg_aa_canonical(value_of(r->key));
@@ -219,7 +220,13 @@ const char *prefs_help(int t, int r, char *buf, size_t cap) {
                                        " Aplica-se na próxima vez que iniciar o jogo.",
                                        " Você confirma o novo modo em até 15 segundos.",
                                        " Você confirma o novo tamanho em até 15 segundos.",
-                                       " F11 também alterna."};
+                                       " F11 também alterna.",
+                                       " Takes effect on restart.",
+                                       " Se aplica al reiniciar.",
+                                       " Prend effet au redémarrage.",
+                                       " Wirkt nach einem Neustart.",
+                                       " Ha effetto dopo il riavvio.",
+                                       " Tem efeito após reiniciar."};
     const char *desc = row(t, r)->desc ? row(t, r)->desc : "";
     str_copy(buf, cap, ui_label(desc));
     for (size_t i = 0; i < sizeof drop / sizeof *drop; i++) {

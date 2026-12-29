@@ -1177,6 +1177,8 @@ int main(int argc, char **argv) {
         "Wirkt nach Übernehmen.", "Gilt beim nächsten Start", "Du bestätigst", "F11 wechselt ebenfalls.",
         "Ha effetto con Applica.", "Si applica al prossimo", "Confermi la nuova", "Anche F11",
         "Tem efeito ao Aplicar.", "Aplica-se na próxima", "Você confirma o novo", "F11 também alterna.",
+        "Takes effect on restart.", "Se aplica al reiniciar.", "Prend effet au redémarrage.",
+        "Wirkt nach einem Neustart.", "Ha effetto dopo il riavvio.", "Tem efeito após reiniciar.",
     };
     for (int l = 0; l < UI_LANG_COUNT; l++) {
         g_ui_lang = l;
@@ -2425,6 +2427,171 @@ int main(int argc, char **argv) {
                       !strstr(es_help, "Se aplica con Aplicar.") && !strstr(es_help, "Takes effect on Apply."));
             }
         }
+    }
+    // ---- CRAFTED_MODS: config helpers (cfg_defaults.h / cfg.h), F1 row on General, six-language locale parity and launcher
+    g_ui_test_langid = 0x0409;
+    g_ui_lang = UI_LANG_EN;
+    test_language = "en-US";
+    prefs_discard();
+    txt = NULL;
+    CHECK(!strcmp(cfg_default_of("CRAFTED_MODS"), "off"));
+    static const struct { const char *in, *canon; } mods_cfg_cases[] = {
+        {NULL, "off"}, {"", "off"}, {"off", "off"}, {"OFF", "off"}, {"Off", "off"}, {"0", "off"},
+        {"false", "off"}, {"FALSE", "off"}, {"on", "on"}, {"ON", "on"}, {"On", "on"}, {"1", "on"},
+        {"true", "on"}, {"TRUE", "on"}, {"banana", "on"},
+    };
+    for (unsigned i = 0; i < sizeof mods_cfg_cases / sizeof *mods_cfg_cases; i++)
+        CHECK(!strcmp(cfg_mods_normalize(mods_cfg_cases[i].in), mods_cfg_cases[i].canon));
+    const Row *mods_row = NULL;
+    int mods_schema_row = -1;
+    for (int k = 0; k < settings_tabs[TAB_GENERAL].n; k++)
+        if (!strcmp(settings_tabs[TAB_GENERAL].rows[k].key, "CRAFTED_MODS")) {
+            mods_row = &settings_tabs[TAB_GENERAL].rows[k];
+            mods_schema_row = k;
+        }
+    static const char *const mods_desc =
+        "Loads optional romfs file overrides from profile/mods/ in alphabetical order. Disabled by default. "
+        "Takes effect on restart.";
+    int mods = find(4, "Mod loader");
+    CHECK(mods_row != NULL && mods_schema_row >= 0 && mods >= 0 &&
+          mods_row == &settings_tabs[TAB_GENERAL].rows[mods_schema_row] &&
+          !strcmp(mods_row->label, prefs_label(4, mods)));
+    CHECK(settings_tabs[TAB_GENERAL].n == 9 && settings_tabs[TAB_GENERAL].n <= ROWS_MAX && ROWS_MAX == 16 &&
+          !strcmp(settings_tabs[TAB_GENERAL].rows[settings_tabs[TAB_GENERAL].n - 1].label, "Restore defaults"));
+    if (mods_row) {
+        CHECK(!strcmp(mods_row->label, "Mod loader") && mods_row->choices == onoff_choices && mods_row->n == 2);
+        CHECK(mods_row->restart == 1 && !mods_row->apply && !mods_row->act && mods_row->bind == 0);
+        CHECK(!strcmp(mods_row->desc, mods_desc));
+        CHECK(!strstr(mods_row->desc, " - ") && !strstr(mods_row->desc, "\xE2\x80\x94") &&
+              !strstr(mods_row->desc, "\xE2\x80\x93") && !strstr(mods_row->desc, "\xC2\xB7"));
+        CHECK(!strcmp(onoff_choices[0].value, "on") && !strcmp(onoff_choices[0].name, "On") &&
+              !strcmp(onoff_choices[1].value, "off") && !strcmp(onoff_choices[1].name, "Off"));
+    }
+    // Runtime and launcher locale tables: "Mod loader" and its help in all six languages, identical across both
+    const LocaleEntry *r_mods = locale_find_key("row.mod_loader");
+    const LocaleEntry *h_mods = locale_find_key("help.MODS");
+    CHECK(r_mods && h_mods && r_mods->en && h_mods->en);
+    if (r_mods && h_mods) {
+        CHECK(!strcmp(r_mods->en, "Mod loader") && !strcmp(r_mods->es, "Cargador de mods"));
+        CHECK(mods_row && !strcmp(h_mods->en, mods_row->desc));
+        CHECK(!strcmp(ui_key_name(UI_LABEL_MOD_LOADER), "schema.label.mod_loader") &&
+              !strcmp(ui_key_name(UI_HELP_MOD_LOADER), "schema.help.mod_loader"));
+        CHECK(!strcmp(ui_en_text(UI_LABEL_MOD_LOADER), r_mods->en) &&
+              !strcmp(ui_en_text(UI_HELP_MOD_LOADER), h_mods->en));
+        int mods_empty = 0, mods_forbidden = 0, mods_same = 0, mods_table_diff = 0;
+        for (int l = 0; l < LOCALE_COUNT; l++) {
+            const char *lr = locale_pick(r_mods, l, NULL);
+            const char *lh = locale_pick(h_mods, l, NULL);
+            const char *ur = ui_lang_text(l, UI_LABEL_MOD_LOADER);
+            const char *uh = ui_lang_text(l, UI_HELP_MOD_LOADER);
+            if (!lr || !*lr || !lh || !*lh || !ur || !*ur || !uh || !*uh) mods_empty++;
+            const char *all[4] = {lr ? lr : "", lh ? lh : "", ur ? ur : "", uh ? uh : ""};
+            for (int a = 0; a < 4; a++)
+                if (strstr(all[a], "\xE2\x80\x94") || strstr(all[a], "\xE2\x80\x93") ||
+                    strstr(all[a], " - ") || strstr(all[a], "\xC2\xB7"))
+                    mods_forbidden++;
+            if (strcmp(lr ? lr : "", ur ? ur : "") || strcmp(lh ? lh : "", uh ? uh : "")) mods_table_diff++;
+            if (l != LOCALE_EN && (!strcmp(lr ? lr : "", r_mods->en) || !strcmp(lh ? lh : "", h_mods->en))) mods_same++;
+            if (!strstr(lh ? lh : "", "profile/mods/")) mods_forbidden++;
+        }
+        CHECK(mods_empty == 0 && mods_forbidden == 0 && mods_same == 0 && mods_table_diff == 0);
+    }
+    test_language = "en-US";
+    CHECK(!menu_spanish() && !strcmp(menu_label("Mod loader"), "Mod loader") &&
+          !strcmp(menu_help("CRAFTED_MODS", "fallback"), "fallback"));
+    test_language = "es";
+    CHECK(menu_spanish() && !strcmp(menu_label("Mod loader"), "Cargador de mods"));
+    const char *mods_es_help = menu_help("CRAFTED_MODS", NULL);
+    CHECK(mods_es_help && strstr(mods_es_help, "profile/mods/") && strstr(mods_es_help, "al reiniciar"));
+    test_language = "en-US";
+    if (mods >= 0) {
+        // Launcher: default off, help without the restart tail, toggle to on, Apply persistence, aliases and reset defaults
+        const char *ini = "# mods check\nshadows = off\n";
+        CHECK(!write_file_atomic(p, ini, strlen(ini)));
+        prefs_load();
+        pos = -1, cnt = 0;
+        prefs_position(4, mods, &pos, &cnt);
+        CHECK(pos == 1 && cnt == 2 && !strcmp(prefs_value(4, mods, b, sizeof b), "Off") &&
+              !prefs_pending(4, mods));
+        char mh[600];
+        const char *mhelp = prefs_help(4, mods, mh, sizeof mh);
+        CHECK(strstr(mhelp, "Loads optional romfs file overrides from profile/mods/ in alphabetical order.") &&
+              strstr(mhelp, "Disabled by default.") && !strstr(mhelp, "Takes effect on restart."));
+        prefs_step(4, mods, -1, 0);   // Off -> On
+        CHECK(!strcmp(prefs_value(4, mods, b, sizeof b), "On") && prefs_pending(4, mods) &&
+              prefs_pending_count() == 1);
+        prefs_step(4, mods, 1, 0);    // On -> Off: back to the value in use
+        CHECK(!strcmp(prefs_value(4, mods, b, sizeof b), "Off") && !prefs_pending(4, mods));
+        prefs_step(4, mods, 1, 1);    // wrap Off -> On
+        CHECK(!strcmp(prefs_value(4, mods, b, sizeof b), "On") && prefs_pending(4, mods));
+        CHECK(prefs_apply() == 1 && prefs_pending_count() == 0);
+        free(txt);
+        txt = read_file(p, NULL);
+        CHECK(txt && strstr(txt, "mods = on") && strstr(txt, "# mods check") && strstr(txt, "shadows = off"));
+        free(txt);
+        txt = NULL;
+        prefs_load();   // persists across a fresh load
+        prefs_position(4, mods, &pos, &cnt);
+        CHECK(pos == 0 && cnt == 2 && !strcmp(prefs_value(4, mods, b, sizeof b), "On") &&
+              !prefs_pending(4, mods));
+        static const struct { const char *lines, *label; int idx; } mods_ini_cases[] = {
+            {"shadows = off\n", "Off", 1},
+            {"mods =\n", "Off", 1},
+            {"mods = off\n", "Off", 1},
+            {"mods = OFF\n", "Off", 1},
+            {"mods = 0\n", "Off", 1},
+            {"mods = false\n", "Off", 1},
+            {"mods = on\n", "On", 0},
+            {"mods = ON\n", "On", 0},
+            {"mods = 1\n", "On", 0},
+            {"mods = true\n", "On", 0},
+        };
+        for (unsigned i = 0; i < sizeof mods_ini_cases / sizeof *mods_ini_cases; i++) {
+            char mini[160];
+            int io = snprintf(mini, sizeof mini, "# mods alias check\n%s", mods_ini_cases[i].lines);
+            CHECK(!write_file_atomic(p, mini, (size_t)io));
+            prefs_load();
+            prefs_position(4, mods, &pos, &cnt);
+            CHECK(pos == mods_ini_cases[i].idx && cnt == 2 && !prefs_pending(4, mods) &&
+                  !strcmp(prefs_value(4, mods, b, sizeof b), mods_ini_cases[i].label));
+        }
+        {
+            const char *rini = "# mods reset\nmods = on\n";
+            CHECK(!write_file_atomic(p, rini, strlen(rini)));
+            prefs_load();
+            prefs_position(4, mods, &pos, &cnt);
+            CHECK(pos == 0 && !strcmp(prefs_value(4, mods, b, sizeof b), "On"));
+            prefs_reset_tab(4);
+            CHECK(!strcmp(prefs_value(4, mods, b, sizeof b), "Off") && prefs_pending(4, mods) &&
+                  prefs_pending_count() == 1);
+            CHECK(prefs_apply() == 1 && !prefs_pending(4, mods) && prefs_pending_count() == 0);
+            free(txt);
+            txt = read_file(p, NULL);
+            CHECK(txt && strstr(txt, "mods = off") && strstr(txt, "# mods reset"));
+            free(txt);
+            txt = NULL;
+            prefs_reset_tab(4);
+            CHECK(!prefs_pending(4, mods) && prefs_pending_count() == 0);
+        }
+    }
+    // Launcher rendering of the row, its Off default and help in all six languages
+    static const unsigned short mods_langids[UI_LANG_COUNT] = {0x0409, 0x0C0A, 0x040C, 0x0407, 0x0410, 0x0816};
+    for (int l = 0; l < UI_LANG_COUNT; l++) {
+        g_ui_test_langid = mods_langids[l];
+        g_ui_lang = l;
+        const char *lini = "# mods locale\nshadows = off\n";
+        CHECK(!write_file_atomic(p, lini, strlen(lini)));
+        prefs_load();
+        const char *label = r_mods ? locale_pick(r_mods, l, NULL) : "";
+        int r = find(4, label);
+        char lh[600];
+        const char *lhelp = r >= 0 ? prefs_help(4, r, lh, sizeof lh) : "";
+        const char *off = ui_lang_text(l, UI_OFF);
+        CHECK(r >= 0 && !strcmp(prefs_label(4, r), label) &&
+              !strcmp(prefs_value(4, r, b, sizeof b), off) && !prefs_pending(4, r));
+        CHECK(*lhelp && strstr(lhelp, "profile/mods/") != NULL &&
+              !strstr(lhelp, "\xE2\x80\x94") && !strstr(lhelp, "\xE2\x80\x93") &&
+              !strstr(lhelp, " - ") && !strstr(lhelp, "\xC2\xB7"));
     }
     g_ui_test_langid = 0x0409;
     g_ui_lang = UI_LANG_EN;

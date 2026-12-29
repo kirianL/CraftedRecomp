@@ -118,6 +118,15 @@ static inline int cfg_onoff_mode(const char *v) { return !cfg_ci_eq(cfg_onoff_ca
 static inline const char *cfg_vignette_normalize(const char *v) { return cfg_onoff_canonical(v); }
 int cfg_vignette(void);
 
+// CRAFTED_MODS (mod_loader.c): optional romfs file overrides from profile/mods/ in alphabetical order, off by default.
+// on/1/true -> "on", off/0/false or empty -> "off"; an unrecognized non-empty value falls back to "on" like the other
+// on/off switches. Read once at start (cfg_mods uses cfg_start_value), so a change applies after a restart.
+static inline const char *cfg_mods_normalize(const char *v) {
+    if (!v || !*v) return "off";
+    return cfg_onoff_canonical(v);
+}
+int cfg_mods(void);
+
 // CRAFTED_SHARPEN: final picture sharpening in percent, 0 (off) to 100, default 0. Values outside the range are
 // clamped; empty or non-numeric values fall back to 0.
 #define CFG_SHARPEN_MIN 0
