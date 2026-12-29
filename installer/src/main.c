@@ -60,6 +60,9 @@ static int g_focus;          // the focused control, by its order this frame
 static int g_fcount, g_fcount_last;
 static int g_activate, g_step;   // this frame: OK on the focused control; Left / Right on it
 static int g_digit = -2;         // a digit typed this frame (-1 Backspace), for the frame limit
+static int g_pointer = 0;         // 1 when the mouse hovers a clickable control this frame
+static SDL_Cursor *g_cur_default = NULL, *g_cur_pointer = NULL;
+static int g_cur_is_pointer = 0;
 
 static int hit(SDL_FRect r) { return g_mx >= r.x && g_mx < r.x + r.w && g_my >= r.y && g_my < r.y + r.h; }
 
@@ -150,6 +153,7 @@ static int button(SDL_FRect r, const char *label, int icon, int style, int enabl
     if (icon >= 0) draw_icon(icon, x + size / 2, r.y + r.h / 2, size, ink);
     text_draw(x + iw, text_base(r.y + r.h / 2, size), size, ink, label);
     int pressed = enabled && ((g_click && hover) || (focused && g_activate));
+    if (hover) g_pointer = 1;
     if (pressed && focused) g_activate = 0;
     return pressed;
 }
@@ -311,6 +315,7 @@ static int toggle(SDL_FRect r, int on, int enabled) {
     if (focused && g_kb && enabled) focus_ring(r, r.h / 2);
     int flip = enabled && ((g_click && hover) || (focused && g_activate) ||
                            (focused && ((g_step > 0 && !on) || (g_step < 0 && on))));
+    if (hover) g_pointer = 1;
     if (focused && flip) g_activate = 0, g_step = 0;
     return flip;
 }
@@ -384,6 +389,7 @@ static int rail_icon(float cx, float cy, int icon, int selected, int enabled, in
     draw_icon(icon, cx, cy, 20, ink);
     if (dot) draw_circle(cx + 12, cy - 12, 4.5f, C_GOLD);
     int chosen = enabled && ((g_click && hover) || (focused && g_activate));
+    if (hover) g_pointer = 1;
     if (chosen && focused) g_activate = 0;
     return chosen;
 }
@@ -416,6 +422,23 @@ static void sidebar(const Status *st, const Settings *se) {
     ry += 56;
     if (rail_icon(cx, ry, ICON_FOLDER, 0, 1, 0)) plat_open_folder(g_dir);
 
+    // Subtle flat GitHub star link beside the top-right status pill (high contrast on bright sky, no glass box)
+    const char *star_lbl = ui_text(UI_STAR_GITHUB);
+    float stw = text_width(13, star_lbl);
+    float sw = stw + 26;
+    SDL_FRect star_pill = {994 - sw - 18, 20, sw, 42};
+    int sh = hit(star_pill);
+    if (sh) g_pointer = 1;
+    SDL_Color star_ink = sh ? (SDL_Color){12, 14, 22, 255} : (SDL_Color){30, 34, 44, 235};
+    SDL_Color star_icon = sh ? (SDL_Color){210, 118, 0, 255} : (SDL_Color){176, 104, 0, 235};
+    draw_icon(ICON_STAR, star_pill.x + 8, star_pill.y + 22, 15, (SDL_Color){255, 255, 255, 115});
+    draw_icon(ICON_STAR, star_pill.x + 8, star_pill.y + 21, 15, star_icon);
+    float sbase = text_base(star_pill.y + 21, 13);
+    text_draw(star_pill.x + 22, sbase + 1, 13, (SDL_Color){255, 255, 255, 120}, star_lbl);
+    text_draw(star_pill.x + 22, sbase, 13, star_ink, star_lbl);
+    if (sh) draw_rect((SDL_FRect){star_pill.x + 22, sbase + 3, stw, 1.5f}, star_ink);
+    if (g_click && sh) SDL_OpenURL("https://github.com/" CRAFTED_REPO);
+
     // Top-right floating status & profile pill (matching the reference)
     const char *st_label = st->running == TASK_PLAY ? ui_text(UI_STATUS_PLAYING)
                          : busy ? ui_text(UI_STATUS_WORKING)
@@ -433,7 +456,10 @@ static void sidebar(const Status *st, const Settings *se) {
     // Tiny quick-settings icon inside top-right pill
     SDL_FRect qs = {1208, 25, 32, 32};
     int qh = hit(qs);
-    if (qh) draw_circle(1224, 41, 15, (SDL_Color){255, 255, 255, 32});
+    if (qh) {
+        g_pointer = 1;
+        draw_circle(1224, 41, 15, (SDL_Color){255, 255, 255, 32});
+    }
     draw_icon(ICON_GEAR, 1224, 41, 16, C_DIM);
     if (g_click && qh) go(PAGE_SETTINGS);
 }
@@ -535,6 +561,7 @@ static int quick_card(SDL_FRect r, const char *badge, const char *title, int ico
     text_center(r.x + 66 + tw / 2, r.y + 21, 11, C_DIM, badge);
     text_draw(r.x + 66, text_base(r.y + 44, 16), 16, C_TEXT, title);
     int chosen = enabled && ((g_click && hover) || (focused && g_activate));
+    if (hover) g_pointer = 1;
     if (chosen && focused) g_activate = 0;
     return chosen;
 }
@@ -923,6 +950,7 @@ static void page_settings(const Status *st) {
         float tw = text_width(16, name) + 32;
         SDL_FRect r = {tx, ty, tw, 38};
         int on = t == g_tab, hv = hit(r);
+        if (hv) g_pointer = 1;
         if (on) draw_rrect_grad(r, 19, (SDL_Color){176, 236, 104, 255}, (SDL_Color){120, 200, 64, 255});
         else if (hv) draw_rrect(r, 19, (SDL_Color){255, 255, 255, 26});
         text_center(r.x + tw / 2, r.y + 19, 16, on ? C_LEAF_DARK : C_DIM, name);
@@ -1027,6 +1055,7 @@ static void draw_modal(void) {
         int style = i == g_modal.primary ? (g_modal.what == MODAL_RESET || g_modal.what == MODAL_QUIT ? BTN_DANGER : BTN_PRIMARY)
                                          : BTN_GHOST;
         int hv = hit(b);
+        if (hv) g_pointer = 1;
         if (g_moved && hv) g_modal.focus = i, g_kb = 0;
         // Drawn as a button, answered here: the dialog keeps its own focus.
         int save_focus = g_focus, save_act = g_activate, save_click = g_click;
@@ -1176,6 +1205,7 @@ static void frame(void) {
     float mx = g_mx, my = g_my;
     if (g_modal.what) g_click = 0, g_moved = 0, g_activate = 0, g_mx = g_my = -1;
     g_fcount = 0;
+    g_pointer = 0;
     sidebar(&st, &se);
     if (g_page == PAGE_HOME) page_home(&st, &se);
     else if (g_page == PAGE_FILES) page_files(&st, &se);
@@ -1186,6 +1216,12 @@ static void frame(void) {
     if (g_modal.what) {
         g_click = click, g_moved = moved, g_activate = act, g_mx = mx, g_my = my;
         draw_modal();
+    }
+    if (!g_cur_default) g_cur_default = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_DEFAULT);
+    if (!g_cur_pointer) g_cur_pointer = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_POINTER);
+    if (g_pointer != g_cur_is_pointer) {
+        g_cur_is_pointer = g_pointer;
+        SDL_SetCursor(g_pointer ? g_cur_pointer : g_cur_default);
     }
     if (g_shot && SDL_GetTicks() >= g_shot_at) {
         SDL_Surface *shot = SDL_RenderReadPixels(g_ren, NULL);

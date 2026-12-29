@@ -423,6 +423,7 @@ typedef enum {
     UI_DEUTSCH,
     UI_ITALIANO,
     UI_PORTUGUES_BR,
+    UI_STAR_GITHUB,
     UI_KEY_COUNT
 } UiKey;
 
@@ -820,6 +821,7 @@ static inline const char *ui_key_name(UiKey k) {
         "common.deutsch",   // UI_DEUTSCH
         "common.italiano",   // UI_ITALIANO
         "common.portugues_br",   // UI_PORTUGUES_BR
+        "github.star",   // UI_STAR_GITHUB
     };
     return (unsigned)k < UI_KEY_COUNT ? keys[k] : "";
 }
@@ -1213,6 +1215,7 @@ static inline const char *ui_en_text(UiKey k) {
         "Deutsch",
         "Italiano",
         "Português (BR)",
+        "Star on GitHub",
     };
     return (unsigned)k < UI_KEY_COUNT ? en[k] : NULL;
 }
@@ -1606,6 +1609,7 @@ static inline const char *ui_es_text(UiKey k) {
         "Alemán",
         "Italiano",
         "Portugués (BR)",
+        "Estrella en GitHub",
     };
     return (unsigned)k < UI_KEY_COUNT ? es[k] : NULL;
 }
@@ -1999,6 +2003,7 @@ static inline const char *ui_fr_text(UiKey k) {
         "Allemand",
         "Italien",
         "Portugais (BR)",
+        "Étoile sur GitHub",
     };
     return (unsigned)k < UI_KEY_COUNT ? fr[k] : NULL;
 }
@@ -2392,6 +2397,7 @@ static inline const char *ui_de_text(UiKey k) {
         "Deutsch",
         "Italienisch",
         "Portugiesisch (BR)",
+        "Stern auf GitHub",
     };
     return (unsigned)k < UI_KEY_COUNT ? de[k] : NULL;
 }
@@ -2785,6 +2791,7 @@ static inline const char *ui_it_text(UiKey k) {
         "Tedesco",
         "Italiano",
         "Portoghese (BR)",
+        "Stella su GitHub",
     };
     return (unsigned)k < UI_KEY_COUNT ? it[k] : NULL;
 }
@@ -3178,6 +3185,7 @@ static inline const char *ui_pt_br_text(UiKey k) {
         "Alemão",
         "Italiano",
         "Português (BR)",
+        "Estrela no GitHub",
     };
     return (unsigned)k < UI_KEY_COUNT ? pt_br[k] : NULL;
 }

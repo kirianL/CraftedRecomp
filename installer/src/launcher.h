@@ -194,7 +194,7 @@ int relaunch(void);                 // start LAUNCHER_EXE from g_dir
 
 enum {
     ICON_PLAY, ICON_SPROUT, ICON_FOLDER, ICON_GEAR, ICON_REFRESH, ICON_DOWNLOAD, ICON_CHECK, ICON_LEFT, ICON_RIGHT,
-    ICON_CLOSE, ICON_ALERT, ICON_INFO, ICON_KEY, ICON_CART, ICON_LAYERS, ICON_BACK,
+    ICON_CLOSE, ICON_ALERT, ICON_INFO, ICON_KEY, ICON_CART, ICON_LAYERS, ICON_BACK, ICON_STAR,
 };
 // The garden scene, w x h pixels at s pixels per logical unit (the window is 1280 x 720 units).
 SDL_Texture *art_background(SDL_Renderer *ren, int w, int h, float s);

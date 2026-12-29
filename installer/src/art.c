@@ -547,6 +547,22 @@ static float sd_icon(int icon, float x, float y) {
     case ICON_BACK:
         return fminf(cap(x, y, 0.2f, 0.5f, 0.8f, 0.5f, 0.065f),
                      fminf(cap(x, y, 0.2f, 0.5f, 0.44f, 0.26f, 0.065f), cap(x, y, 0.2f, 0.5f, 0.44f, 0.74f, 0.065f)));
+    case ICON_STAR: {
+        // 5-point star centered at (0.5, 0.52) with outer radius 0.39 and inner radius 0.17.
+        float px = x - 0.5f, py = y - 0.52f;
+        const float outer = 0.39f, inner = 0.17f;
+        float d = 1.0f;
+        for (int i = 0; i < 5; i++) {
+            float a0 = -1.5707963f + (float)i * 1.2566371f;
+            float a1 = a0 + 0.6283185f;
+            float a2 = a0 + 1.2566371f;
+            float ax = cosf(a0) * outer, ay = sinf(a0) * outer;
+            float bx = cosf(a1) * inner, by = sinf(a1) * inner;
+            float cx = cosf(a2) * outer, cy = sinf(a2) * outer;
+            d = fminf(d, fminf(cap(px, py, ax, ay, bx, by, 0.03f), cap(px, py, bx, by, cx, cy, 0.03f)));
+        }
+        return d;
+    }
     default:
         return 1;
     }
