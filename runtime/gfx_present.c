@@ -183,6 +183,28 @@ static int g_flip_n;
 static uint32_t g_flip_idx;
 static volatile int64_t g_shown;   // presents queued since the start (gfx_presents_shown)
 
+// A rebuild never calls vkDeviceWaitIdle: it waits (bounded) for the blits that wrote the old swapchain's images
+// (g_fence), then retires the old swapchain and its present wait semaphores. The retired handles are destroyed once
+// a frame of the new swapchain has completed the full present cycle (seq > g_sc_n, so its acquire waited for a
+// previous present of this swapchain and presentation is past the retired one). At release they go after the idle.
+#define MAX_RETIRED 32
+#define REBUILD_WAIT_NS 2000000000ull
+typedef struct { VkSwapchainKHR sc; VkSemaphore sem[MAX_IMAGES]; uint32_t nsem; } RetiredSwapchain;
+static RetiredSwapchain g_retired[MAX_RETIRED];
+static int g_retired_n;
+static uint32_t g_sc_gen, g_gen_seq;       // swapchain generation and successful present blits in it
+static uint32_t g_flip_gen[FRAMES], g_flip_seq[FRAMES];
+
+static void retired_flush(VkCtx *c) {
+    for (int i = 0; i < g_retired_n; i++) {
+        for (uint32_t j = 0; j < g_retired[i].nsem; j++)
+            if (g_retired[i].sem[j]) vkDestroySemaphore(c->device, g_retired[i].sem[j], NULL);
+        if (g_retired[i].sc) vkDestroySwapchainKHR(c->device, g_retired[i].sc, NULL);
+        memset(&g_retired[i], 0, sizeof g_retired[i]);
+    }
+    g_retired_n = 0;
+}
+
 // ---- vsync
 static PlatMutex g_vs_lock = PLAT_MUTEX_INIT;
 static uint64_t g_vs_ev[16];
@@ -484,7 +506,12 @@ static void flip_one(void) {
     if (!g_flip_n) return;
     uint32_t idx = g_flip_idx;
     g_flip_n = 0;
-    if (!g_sc) return;
+    // A minimized, occluded or zero-sized window has no surface to present to: drop the pending present and let the
+    // rebuild path make a fresh swapchain when the window is visible again.
+    if (!g_sc || wsys_minimized()) {
+        plat_xchg32(&g_dirty, 1);
+        return;
+    }
     VkCtx *c = vk_ctx();
     VkPresentInfoKHR pi = {.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .waitSemaphoreCount = 1,
                            .pWaitSemaphores = &g_render_done[idx], .swapchainCount = 1, .pSwapchains = &g_sc,
@@ -497,7 +524,8 @@ static void flip_one(void) {
     vk_queue_unlock();
     if (pid && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR)) shown_queued(pid);
     vk_device_fault_report(r);
-    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) plat_xchg32(&g_dirty, 1);
+    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR || r == VK_ERROR_SURFACE_LOST_KHR)
+        plat_xchg32(&g_dirty, 1);
     __atomic_add_fetch(&g_shown, 1, __ATOMIC_RELAXED);
 }
 
@@ -518,11 +546,16 @@ static void free_capture(void) {
 
 static int build_swapchain(void) {
     flip_locked();   // the acquired image goes out before its swapchain is replaced
+    if (wsys_minimized()) {
+        plat_xchg32(&g_dirty, 1);
+        return 0;
+    }
     VkCtx *c = vk_ctx();
     VkSurfaceCapabilitiesKHR caps;
     if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(c->phys, g_surface, &caps) != VK_SUCCESS) return 0;
     int cw = 0, ch = 0;
     wsys_client_size(&cw, &ch);
+    if (cw <= 0 || ch <= 0) return 0;
     VkExtent2D ext = caps.currentExtent.width != UINT32_MAX ? caps.currentExtent
                                                             : (VkExtent2D){(uint32_t)cw, (uint32_t)ch};
     if (!ext.width || !ext.height) return 0;
@@ -548,19 +581,43 @@ static int build_swapchain(void) {
 #ifdef _WIN32
     seed = !g_present_seeded;   // the first swapchain of a surface: see g_present_seeded
 #endif
-    shown_attach(VK_NULL_HANDLE);   // the old swapchain is retired by the create below
-    vk_queue_lock();
-    vkDeviceWaitIdle(c->device);
-    VkPresentModeKHR pm = pick_present_mode(c->phys, seed, &rebuild);
     VkSwapchainKHR old = g_sc;
+    uint32_t old_n = g_sc_n;
+    int destroy_seed = 0;
 #ifdef _WIN32
-    if (old && g_seed_replace) {
-        // The seed was never presented: destroy it before the configured swapchain replaces it.
+    destroy_seed = old && g_seed_replace;
+#endif
+    if (old) {
+        // Bounded wait for the present blits that wrote the old swapchain's images. No vkDeviceWaitIdle under the
+        // queue lock: the old swapchain is retired through oldSwapchain and its semaphores are destroyed later.
+        VkResult wr = vkWaitForFences(c->device, FRAMES, g_fence, VK_TRUE, REBUILD_WAIT_NS);
+        if (wr != VK_SUCCESS) {
+            static int32_t logged;
+            if (!plat_xchg32(&logged, 1))
+                rt_log("gfx: swapchain rebuild deferred: present blits not idle (%d)", (int)wr);
+            plat_xchg32(&g_dirty, 1);
+            return 0;
+        }
+        if (!destroy_seed && g_retired_n >= MAX_RETIRED) {
+            plat_xchg32(&g_dirty, 1);
+            return 0;
+        }
+    }
+    VkPresentModeKHR pm = pick_present_mode(c->phys, seed, &rebuild);
+    shown_attach(VK_NULL_HANDLE);   // the old swapchain is retired by the create below
+    if (destroy_seed) {
+        // The seed's presentation must be done before it and its semaphores are destroyed: the configured swapchain
+        // is then created without oldSwapchain (NVIDIA's Windows driver needs the seed gone; see above).
+        vk_queue_lock();
+        vkQueueWaitIdle(c->gfx_queue);
+        vk_queue_unlock();
+        for (uint32_t i = 0; i < old_n && i < MAX_IMAGES; i++)
+            vkDestroySemaphore(c->device, g_render_done[i], NULL);
         vkDestroySwapchainKHR(c->device, old, NULL);
         g_sc = old = VK_NULL_HANDLE;
+        g_sc_n = old_n = 0;
         g_seed_replace = 0;
     }
-#endif
     VkSwapchainCreateInfoKHR ci = {
         .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
         .surface = g_surface, .minImageCount = count,
@@ -569,24 +626,59 @@ static int build_swapchain(void) {
         .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE, .preTransform = caps.currentTransform,
         .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, .presentMode = pm, .clipped = VK_TRUE,
         .oldSwapchain = old};
-    VkResult r = vkCreateSwapchainKHR(c->device, &ci, NULL, &g_sc);
+    VkSwapchainKHR new_sc = VK_NULL_HANDLE;
+    VkResult r = vkCreateSwapchainKHR(c->device, &ci, NULL, &new_sc);
     if (r != VK_SUCCESS) {
         rt_log("gfx: vkCreateSwapchainKHR failed (%d)", (int)r);
-        g_sc = old;
-        vk_queue_unlock();
+        if (old && !destroy_seed) shown_attach(old);
+        plat_xchg32(&g_dirty, 1);
         return 0;
     }
-    for (uint32_t i = 0; i < g_sc_n; i++) vkDestroySemaphore(c->device, g_render_done[i], NULL);
-    if (old) vkDestroySwapchainKHR(c->device, old, NULL);
-    shown_attach(g_sc);
+    uint32_t new_n = MAX_IMAGES;
+    VkImage new_img[MAX_IMAGES];
+    VkResult ir = vkGetSwapchainImagesKHR(c->device, new_sc, &new_n, new_img);
+    if (ir != VK_SUCCESS || new_n == 0 || new_n > MAX_IMAGES) {
+        rt_log("gfx: vkGetSwapchainImagesKHR failed (%d, %u images)", (int)ir, new_n);
+        vkDestroySwapchainKHR(c->device, new_sc, NULL);
+        if (old && !destroy_seed) shown_attach(old);
+        plat_xchg32(&g_dirty, 1);
+        return 0;
+    }
+    VkSemaphore new_sem[MAX_IMAGES];
+    VkSemaphoreCreateInfo semi = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    uint32_t made = 0;
+    for (; made < new_n; made++) {
+        new_sem[made] = VK_NULL_HANDLE;
+        if (vkCreateSemaphore(c->device, &semi, NULL, &new_sem[made]) != VK_SUCCESS) break;
+    }
+    if (made != new_n) {
+        rt_log("gfx: vkCreateSemaphore failed (%u of %u)", made, new_n);
+        for (uint32_t i = 0; i < made; i++) vkDestroySemaphore(c->device, new_sem[i], NULL);
+        vkDestroySwapchainKHR(c->device, new_sc, NULL);
+        if (old && !destroy_seed) shown_attach(old);
+        plat_xchg32(&g_dirty, 1);
+        return 0;
+    }
+    if (old && !destroy_seed) {
+        RetiredSwapchain *rt = &g_retired[g_retired_n++];
+        memset(rt, 0, sizeof *rt);
+        rt->sc = old;
+        rt->nsem = old_n < MAX_IMAGES ? old_n : MAX_IMAGES;
+        for (uint32_t i = 0; i < rt->nsem; i++) rt->sem[i] = g_render_done[i];
+    }
+    g_sc = new_sc;
     g_sc_fmt = sf.format;
     g_sc_ext = ext;
-    g_sc_n = MAX_IMAGES;
-    vkGetSwapchainImagesKHR(c->device, g_sc, &g_sc_n, g_sc_img);
-    VkSemaphoreCreateInfo semi = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-    for (uint32_t i = 0; i < g_sc_n; i++) vkCreateSemaphore(c->device, &semi, NULL, &g_render_done[i]);
+    g_sc_n = new_n;
+    for (uint32_t i = 0; i < new_n; i++) {
+        g_sc_img[i] = new_img[i];
+        g_render_done[i] = new_sem[i];
+    }
+    g_sc_gen++;
+    g_gen_seq = 0;
+    for (int i = 0; i < FRAMES; i++) g_flip_gen[i] = g_flip_seq[i] = 0;
+    shown_attach(g_sc);
     free_capture();
-    vk_queue_unlock();
 #ifdef _WIN32
     g_present_seeded = 1;
     // The seeded FIFO swapchain is only there to pick the surface's present path: the next present replaces it
@@ -996,22 +1088,50 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
     VkCtx *c = vk_ctx();
     plat_rmutex_lock(&g_pl);
     flip_locked();
-    if (!g_sc || plat_cas32(&g_dirty, 0, 0)) {
-        if (!wsys_minimized() && !create_swapchain() && !g_sc) goto out;
+    // No acquire or present while the window has nothing to present into; the dirty mark makes the next visible
+    // frame rebuild. Keep the mark so a rebuild failure is retried with the frame pacing, not in a busy loop.
+    if (wsys_minimized()) {
+        plat_xchg32(&g_dirty, 1);
+        goto out;
     }
-    if (wsys_minimized() || !g_sc) goto out;
+    if (!g_sc || plat_cas32(&g_dirty, 0, 0)) {
+        // Never fall through to the stale swapchain when the rebuild fails: skip this frame, keep the dirty mark.
+        if (!create_swapchain() || !g_sc) goto out;
+        if (wsys_minimized()) {
+            plat_xchg32(&g_dirty, 1);
+            goto out;
+        }
+    }
 
     unsigned slot = g_frame % FRAMES;
     if (vkWaitForFences(c->device, 1, &g_fence[slot], VK_TRUE, 5000000000ull) != VK_SUCCESS) {
         rt_log("gfx: present fence wait timed out");
         goto out;
     }
+    if (g_retired_n && g_flip_gen[slot] == g_sc_gen && g_flip_seq[slot] > g_sc_n) retired_flush(c);
     uint32_t idx = 0;
     VkResult r = vkAcquireNextImageKHR(c->device, g_sc, 1000000000ull, g_acquire[slot], VK_NULL_HANDLE, &idx);
     if (r == VK_ERROR_OUT_OF_DATE_KHR) {
         plat_xchg32(&g_dirty, 1);
-        if (!create_swapchain()) goto out;
+        if (wsys_minimized() || !create_swapchain() || !g_sc) goto out;
+        if (wsys_minimized()) {
+            plat_xchg32(&g_dirty, 1);
+            goto out;
+        }
         r = vkAcquireNextImageKHR(c->device, g_sc, 1000000000ull, g_acquire[slot], VK_NULL_HANDLE, &idx);
+    }
+    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_SURFACE_LOST_KHR) {
+        if (r == VK_ERROR_SURFACE_LOST_KHR) {
+            static int32_t logged;
+            if (!plat_xchg32(&logged, 1)) rt_log("gfx: swapchain surface lost; skipping frames until it recovers");
+        }
+        plat_xchg32(&g_dirty, 1);
+        goto out;
+    }
+    if (r == VK_TIMEOUT || r == VK_NOT_READY) {
+        // The image was not acquired: no semaphore was signalled, the fence was not reset; retry next frame.
+        vk_device_fault_report(r);
+        goto out;
     }
     vk_device_fault_report(r);
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) goto out;     // lost, not ready: skip the frame
@@ -1103,11 +1223,20 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
     }
     if (r == VK_SUCCESS) {
         g_flip_idx = idx, g_flip_n = 1;
+        g_flip_gen[slot] = g_sc_gen;
+        g_flip_seq[slot] = ++g_gen_seq;
         done = 1;
         if (!defer) flip_locked();
     } else {
         vk_device_fault_report(r);
         rt_log("gfx: present submit failed (%d)", (int)r);
+        // The fence was reset before the failed submit: replace it so the slot does not stay unsignalled.
+        VkFenceCreateInfo fi = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, .flags = VK_FENCE_CREATE_SIGNALED_BIT};
+        VkFence nf = VK_NULL_HANDLE;
+        if (vkCreateFence(c->device, &fi, NULL, &nf) == VK_SUCCESS) {
+            vkDestroyFence(c->device, g_fence[slot], NULL);
+            g_fence[slot] = nf;
+        }
     }
     g_frame++;
     if (cap) {
@@ -1186,9 +1315,13 @@ void gfx_window_release_vk(void) {
         for (uint32_t i = 0; i < g_sc_n; i++) vkDestroySemaphore(c->device, g_render_done[i], NULL);
         if (g_pool) vkDestroyCommandPool(c->device, g_pool, NULL);
         shown_attach(VK_NULL_HANDLE);
+        retired_flush(c);
         if (g_sc) vkDestroySwapchainKHR(c->device, g_sc, NULL);
         if (g_surface) vkDestroySurfaceKHR(c->instance, g_surface, NULL);
         g_sc = VK_NULL_HANDLE; g_surface = VK_NULL_HANDLE; g_pool = VK_NULL_HANDLE; g_sc_n = 0;
+        g_retired_n = 0;
+        g_sc_gen = g_gen_seq = 0;
+        for (int i = 0; i < FRAMES; i++) g_flip_gen[i] = g_flip_seq[i] = 0;
         g_started = 0;     // the window and its thread stay; the next gfx_window_start makes a new surface
     }
     plat_rmutex_unlock(&g_pl);

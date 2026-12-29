@@ -37,6 +37,7 @@ static PlatOnce g_thread_once = PLAT_ONCE_INIT;
 static uint32_t g_window_tid;            // the window thread, which runs the video calls
 static volatile int32_t g_density_milli = 1000;   // pixels per window unit, x1000
 static volatile int32_t g_client_w, g_client_h;
+static volatile int32_t g_minimized, g_occluded;   // window state the present thread may see before its event
 
 static void client_size_update(void) {
     if (!g_win) return;
@@ -84,6 +85,7 @@ static void post(int ev) {
 
 // ---- size and fullscreen
 static int is_fullscreen(void) { return (SDL_GetWindowFlags(g_win) & SDL_WINDOW_FULLSCREEN) != 0; }
+static int has_focus(void) { return g_win && (SDL_GetWindowFlags(g_win) & SDL_WINDOW_INPUT_FOCUS) != 0; }
 
 // The display scale as a DPI, 96 at 100%; 96 before the window exists.
 unsigned gfx_window_dpi(void) {
@@ -215,9 +217,34 @@ static void handle(const SDL_Event *e) {
                 cfg_set("CRAFTED_WINDOW_MODE", gfx_window_mode_name(mode));
         }
         break;
+    case SDL_EVENT_WINDOW_MINIMIZED:
+    case SDL_EVENT_WINDOW_HIDDEN:
+        __atomic_store_n(&g_minimized, 1, __ATOMIC_RELEASE);
+        gfx_window_mark_dirty();
+        break;
+    case SDL_EVENT_WINDOW_OCCLUDED:
+        __atomic_store_n(&g_occluded, 1, __ATOMIC_RELEASE);
+        gfx_window_mark_dirty();
+        break;
     case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
     case SDL_EVENT_WINDOW_RESIZED:
+        density_update();
+        client_size_update();
+        // A fullscreen window can briefly report the desktop's size while focus is elsewhere (leaving exclusive
+        // fullscreen for another app); wait until focus returns so the swapchain is not rebuilt twice.
+        if (has_focus()) gfx_window_mark_dirty();
+        break;
     case SDL_EVENT_WINDOW_RESTORED:
+        __atomic_store_n(&g_minimized, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_occluded, 0, __ATOMIC_RELEASE);
+        density_update();
+        client_size_update();
+        gfx_window_mark_dirty();
+        break;
+    case SDL_EVENT_WINDOW_SHOWN:
+    case SDL_EVENT_WINDOW_EXPOSED:
+        __atomic_store_n(&g_minimized, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_occluded, 0, __ATOMIC_RELEASE);
         density_update();
         client_size_update();
         gfx_window_mark_dirty();
@@ -228,11 +255,18 @@ static void handle(const SDL_Event *e) {
         density_update();
         client_size_update();
         refresh_rate_update();
-        gfx_window_mark_dirty();
+        if (has_focus()) gfx_window_mark_dirty();
         break;
     case SDL_EVENT_WINDOW_FOCUS_GAINED:
+        __atomic_store_n(&g_minimized, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_occluded, 0, __ATOMIC_RELEASE);
+        density_update();
+        client_size_update();
+        gfx_window_mark_dirty();
+        gfx_window_focus_changed(1);
+        break;
     case SDL_EVENT_WINDOW_FOCUS_LOST:
-        gfx_window_focus_changed(e->type == SDL_EVENT_WINDOW_FOCUS_GAINED);
+        gfx_window_focus_changed(0);
         break;
     case SDL_EVENT_QUIT:
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
@@ -350,7 +384,13 @@ void wsys_client_size(int *w, int *h) {
     *h = __atomic_load_n(&g_client_h, __ATOMIC_ACQUIRE);
 }
 
-int wsys_minimized(void) { return g_win && (SDL_GetWindowFlags(g_win) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN)); }
+int wsys_minimized(void) {
+    if (!g_win) return 0;
+    if (__atomic_load_n(&g_minimized, __ATOMIC_ACQUIRE) || __atomic_load_n(&g_occluded, __ATOMIC_ACQUIRE)) return 1;
+    if (SDL_GetWindowFlags(g_win) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN)) return 1;
+    int w = __atomic_load_n(&g_client_w, __ATOMIC_ACQUIRE), h = __atomic_load_n(&g_client_h, __ATOMIC_ACQUIRE);
+    return w <= 0 || h <= 0;   // zero-sized surface: nothing to acquire or present
+}
 
 static void resize_window(void *arg) {
     const int *wh = arg;

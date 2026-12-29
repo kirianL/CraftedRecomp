@@ -2287,3 +2287,91 @@ diagnostic bundle reporting (names only), and 6-language UI/config support.
   `--selftest` and `--probe-loader` 0 failures, Blood `0.0.22` `25/25 passed`, `CRAFTED_DESWIZZLE=check`
   `4,096` regions `0 differ`, `CRAFTED_BIND_INC=check` `0 mismatches`, `tools/check_content.py` RC 0,
   `git diff --check` RC 0.
+
+## Issue #4 Bug A fix: focus loss and minimized swapchain recovery
+
+### Root cause observed in the 1.0.1 focus probe
+
+The local focus probe (`C:\research\issue4\focus_probe\p2.log`) stopped at present 2163 under
+`CRAFTED_WINDOW_MODE=fullscreen`, `CRAFTED_VK_PRESENT=mailbox`, `CRAFTED_FPS_LIMIT=60` with 0 Vulkan/device errors
+while the window thread kept answering. The instrumented capture (`C:\research\issue4\bugA_fix\s1.log`, local
+scratch build, not committed) showed the failing sequence: after a minimize/restore or a full-screen focus change,
+`vkAcquireNextImageKHR` returned `VK_ERROR_OUT_OF_DATE_KHR` (`-1000001004`). The old `present_image` path skipped or
+failed `create_swapchain()` while the window was minimized and then fell through to
+`vkAcquireNextImageKHR`/`vkQueuePresentKHR` on the stale `g_sc`; the present worker stayed busy while
+`vk_present_drain` waited (`pending=0 busy=1`), and `build_swapchain()` called `vkDeviceWaitIdle()` while holding
+`g_pl` and `vk_queue_lock`.
+
+### Changes in `runtime/gfx_present.c` and `runtime/gfx_window_sdl.c`
+
+- `runtime/gfx_present.c`: removed `vkDeviceWaitIdle()` from `build_swapchain()`; rebuilds wait with a bounded
+  2 second fence wait for the blits that wrote the old swapchain. Old swapchains and their present wait semaphores
+  are retired in a bounded list (`MAX_RETIRED = 32`) and destroyed only after a frame of the new swapchain has gone
+  through a full acquire/present cycle (`g_flip_seq[slot] > g_sc_n`), or at release after device idle. The new
+  swapchain is created with `.oldSwapchain = old`, with new images and semaphores collected before swapping state.
+  The Windows seed swapchain replacement waits for fences and calls `vkQueueWaitIdle()` under `vk_queue_lock`
+  before destroying the seed (GPU and presentation idle, lock order `g_pl` then `vk_queue_lock`, same as the
+  present path). `present_image()` never falls through to a stale swapchain when a rebuild fails or the window is
+  minimized/occluded/zero-sized; it keeps `g_dirty`, uses a 1 second `vkAcquireNextImageKHR` timeout, handles
+  `OUT_OF_DATE`, `SURFACE_LOST`, `TIMEOUT` and `NOT_READY`, and replaces the slot fence after a failed submit.
+  `gfx_window_release_vk()` flushes retired handles after the existing device-idle shutdown wait; no
+  imageViews are created or retired by this path.
+- `runtime/gfx_window_sdl.c`: added atomic `g_minimized` and `g_occluded` state and explicit handling of
+  `WINDOW_MINIMIZED`, `HIDDEN`, `OCCLUDED`, `RESTORED`, `SHOWN`, `EXPOSED`, `PIXEL_SIZE_CHANGED`, `RESIZED`,
+  display changes, and `FOCUS_GAINED`/`FOCUS_LOST`. `wsys_minimized()` returns true for either atomic, SDL
+  minimized/hidden flags, or a zero client size, so acquire/present stay skipped even if `FOCUS_GAINED` arrives
+  before `RESTORED`. Resize/display events mark the swapchain dirty only when the window has input focus; regaining
+  focus updates the size and marks it dirty once.
+- Audit note on the transient 2560x1440 rebuild seen in `fix2_full_fifo2.log`: the `vk: render scale: game
+  resolution x1.33333` line occurs after `FOCUS_GAINED` while the window is focused (log lines 5024 to 5033),
+  because SDL/Windows reports the restored window at desktop size after minimize/Alt-Tab in exclusive fullscreen.
+  It is not an unfocused-filter bug; the game still renders at the reported window size and no extra logic was
+  added for it.
+
+### Stress tests (GTX 1650, 1920x1080 at 180 Hz, 60 FPS limit, FSR 3.1, scene scale 150%, DoF full, `C:\research\issue4\bugA_fix\`)
+
+Each cycle minimized/restored the game with `ShowWindow`/`SW_MINIMIZE` and switched to and from a second
+full-screen Notepad window with Alt-Tab. All final runs used a Python hard watchdog (90 s limit, process-tree kill
+and log tail on expiry).
+
+| Test | Result | Evidence |
+|---|---|---|
+| Fullscreen, mailbox, 10 cycles (`fix2_full_mailbox`) | PASS: rc 0, 10 cycles, 0 stalls, 0 Vulkan/swapchain errors, recovery PNG saved | `stress_fix2_mailbox.out` |
+| Borderless, mailbox, 3 cycles (`fix2_border_mailbox`) | PASS: rc 0, 3 cycles, 0 stalls, 0 errors, recovery PNG saved | `stress_fix2_border.out` |
+| Fullscreen, FIFO, 3 cycles (`fix5_full_fifo`) | PASS: rc 0, 3 cycles, 0 stalls, 0 errors, recovery PNG saved, 71.1 s wall | `stress_fix5_fifo.out` |
+
+An earlier FIFO run failed only because the test harness left the game unfocused at capture time; the final
+harness explicitly kills Notepad and calls `AllowSetForegroundWindow`/`SetForegroundWindow` before the recovery
+screenshot. The validation above is on the local GTX 1650 at 180 Hz; confirmation on the user's RTX 4070 Ti at
+3440x1440 and 240 Hz remains pending after review.
+
+### Gate for the Issue #4 Bug A fix
+
+- `yoshi_game.exe` and `CraftedRecomp.exe`: 0 warnings.
+- `--selftest` and `--probe-loader`: 0 failures.
+- `tools/build_shaders.py --check`: RC 0. `tools/build_glyphs.py --check`: OK, 102 masks (system Python with Pillow).
+- Python suite: 13/13 passed (`prefs_test.py` 387/234 keys in 6 languages with 0/0/0/0 errors;
+  `mod_loader_test.py` 80 checks / 0 failures; `extract_test.py` run with the toolchain Python 3.14 including
+  `cryptography`; `xlate_smoke.py` with `spirv-val` on `PATH`).
+- Blood 0.0.22: 25/25 passed (0 failed/refused).
+- `CRAFTED_DESWIZZLE=check`: 21,504 regions compared, 0 differ; `CRAFTED_BIND_INC=check`: 0 mismatches.
+- `tools/check_content.py` and `tools/check_content.py --staged`: RC 0; `git diff --staged --check`: RC 0.
+- Benchmark (1080p 16:9, 2404 frames, window 1800-2404, FSR 1 sharpness 80, no shots, `CRAFTED_MODS=0`,
+  `CRAFTED_TRACE=perf,audio`): 60 FIFO run 1 `60.0` fps mean, 1% low `47.6`, p99 `21.00` ms, max `45.50` ms
+  (one frame at 1908, replay 34.6 ms), VRAM peak `1491` MiB, GPU mean `4.96` ms, 0 audio underruns, 0 Vulkan/shader
+  errors; repeat `60.0` fps mean, 1% low `47.1`, p99 `21.25` ms, max `23.76` ms, 0 frames over 25 ms, VRAM peak
+  `1439` MiB, GPU mean `4.96` ms, 0 audio underruns, 0 Vulkan/shader errors. This matches the previous 60 FIFO
+  baseline within run variance (60.0 fps mean, 1% low 47.6/48.8, p99 21.00/20.50 ms, GPU mean 4.73/4.72 ms in the
+  earlier sessions).
+
+### Known edges
+
+- The fix was validated on the GTX 1650 at 1920x1080 and 180 Hz (mailbox, borderless and FIFO); testing on the
+  NVIDIA RTX 4070 Ti at 3440x1440 and 240 Hz is still pending user confirmation.
+- In exclusive fullscreen, minimizing or Alt-Tabbing to another full-screen window can leave SDL reporting
+  2560x1440 desktop size on return; the swapchain follows that size and rescales, which is a large transient cost
+  under the 4 GiB GTX 1650. It is an existing window-size behavior, not a freeze or validation error.
+- The shutdown path `gfx_window_release_vk()` still calls `vkDeviceWaitIdle()` while holding `g_pl` and
+  `vk_queue_lock`, as it did before this fix; it runs only at device destruction after the present worker is idle.
+- `CRAFTED_PERF=1` is accepted as an environment line but the runtime's performance trace switch is
+  `CRAFTED_TRACE=perf` (combined with `audio` for the underrun lines).
