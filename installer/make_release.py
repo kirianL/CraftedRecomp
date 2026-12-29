@@ -177,6 +177,14 @@ def main() -> None:
         entries.append((base + "licenses/SDL3/LICENSE.txt", f.read_bytes(), f))
     ofl = ROOT / "installer" / "fonts" / "OFL.txt"
     entries.append((base + "licenses/Baloo2/OFL.txt", ofl.read_bytes(), ofl))
+    for dst_rel, src_rel in (
+        ("licenses/SMAA/LICENSE.txt", "THIRD_PARTY/smaa/LICENSE.txt"),
+        ("licenses/RenHDrum/LICENSE-MIT", "THIRD_PARTY/renhdrum/LICENSE-MIT"),
+        ("licenses/RenHDrum/LICENSE-APACHE", "THIRD_PARTY/renhdrum/LICENSE-APACHE"),
+    ):
+        p = ROOT / src_rel
+        if p.is_file():
+            entries.append((base + dst_rel, p.read_bytes(), p))
     meta = ROOT / "installer" / "game.json"
     entries.append((base + "game.json", meta.read_bytes(), meta))
     entries.append((base + "toolchain.json", (json.dumps(tc_info, indent=2) + "\n").encode(), None))

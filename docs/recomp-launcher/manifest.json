@@ -11,10 +11,9 @@
     "license_file": "LICENSE",
     "third_party_notices": "THIRD_PARTY_NOTICES.md",
     "version_file": "VERSION",
-    "version_at_staging": "0.3.2",
-    "next_version_in_development": "0.4.0",
+    "version_at_staging": "0.4.0",
     "summary": "Static recompilation of Yoshi's Crafted World (Nintendo Switch 1.0.1, v65536) into a native x86-64 executable with a Vulkan 1.3 renderer.",
-    "languages": ["en", "es"],
+    "languages": ["en", "es", "fr", "de", "it", "pt-br"],
     "features": [
       "Native Vulkan 1.3 renderer with FSR 1, FSR 3.1, FXAA, and SMAA 1x",
       "Ultrawide aspects 16:9, 16:10, 21:9, 32:9, and Auto with Hor+ camera",
@@ -23,7 +22,8 @@
       "Local 2 player co-op",
       "DualSense HD Rumble through RenHDrum with SDL fallback",
       "Controller glyph sets for Xbox, DualSense, Switch, Steam Deck, Legion Go, and Generic",
-      "English and Spanish interface",
+      "English, Spanish, French, German, Italian, and Brazilian Portuguese interface",
+      "Opt-in RomFS mod loader disabled by default",
       "Diagnostic report bundle with a strict file whitelist"
     ]
   },
