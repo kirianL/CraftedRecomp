@@ -24,6 +24,13 @@ class RecompLauncherManifestTest(unittest.TestCase):
         self.assertEqual(doc["start"]["program"], ["CraftedRecomp.exe"])
         self.assertEqual(doc["start"]["opens"], "launcher")
         self.assertIn("logs", doc["folders"])
+        self.assertEqual(
+            doc["folders"]["logs"],
+            [
+                {"path": "{install}/game/logs", "if": "{install}/game/logs"},
+                {"path": "{install}/logs"},
+            ],
+        )
         self.assertIn("mods", doc["folders"])
         self.assertIn("{install}/profile/save", doc["saves"])
         self.assertEqual(doc["system"]["windows"]["version"], "10")

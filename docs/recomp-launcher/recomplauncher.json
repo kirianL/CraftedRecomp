@@ -8,7 +8,10 @@
     "opens": "launcher"
   },
   "folders": {
-    "logs": [{"path": "{install}/logs"}],
+    "logs": [
+      {"path": "{install}/game/logs", "if": "{install}/game/logs"},
+      {"path": "{install}/logs"}
+    ],
     "mods": [{"path": "{install}/profile/mods"}]
   },
   "saves": [
