@@ -46,8 +46,8 @@ enum { CFG_DOF_OFF = 0, CFG_DOF_NATIVE = 1, CFG_DOF_FULL = 2 };
 const char *cfg_dof_normalize(const char *v);
 int cfg_dof(void);
 
-// CRAFTED_SCENE_SCALE (gfx_res.c scene_scale): 3D render scale in percent, 50 to 200, default 100. Values outside
-// the range are clamped; empty or non-numeric values fall back to 100.
+// CRAFTED_SCENE_SCALE (gfx_res.c scene_scale): 3D render scale in percent, 50 to 200, default 100 (80 on a Steam Deck).
+// Values outside the range are clamped; empty or non-numeric values fall back to 100.
 #define CFG_SCENE_SCALE_MIN 50
 #define CFG_SCENE_SCALE_MAX 200
 static inline int cfg_scene_scale_clamp(int pct) {

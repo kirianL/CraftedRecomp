@@ -68,6 +68,16 @@ static const struct { const char *name, *def; } cfg_defaults[] = {
     {"CRAFTED_PIPE_SKIP", "fullscreen"}, {"CRAFTED_PIPE_WAIT", "default"}, {"CRAFTED_SHADER_REDUCED", "1"},
 };
 
+// The Steam Deck handheld profile: a solid 60 FPS at the Deck's 800p 16:10 screen. The Steam Deck preset and the
+// Linux Steam Deck defaults below share these values, so auto-detection selects the same profile as the preset.
+#define CFG_STEAMDECK_SCENE_SCALE "80"
+#define CFG_STEAMDECK_UPSCALER "fsr"
+#define CFG_STEAMDECK_AA "fxaa"
+#define CFG_STEAMDECK_DOF "off"
+#define CFG_STEAMDECK_SHADOWS "on"
+#define CFG_STEAMDECK_BLOOM "on"
+#define CFG_STEAMDECK_DYNAMIC_RES "0"
+
 // ---- Steam Deck
 #ifdef __linux__
 // On a Steam Deck these replace the defaults above; the environment and settings.ini still win (cfg_value). The
@@ -75,10 +85,19 @@ static const struct { const char *name, *def; } cfg_defaults[] = {
 // Desktop Mode the window covers the monitor), and the present letterboxes the 16:9 picture into it
 // (gfx_present.c gfx_fit_rect). Handheld console mode has the game render at the console's handheld 1280x720, the size
 // the 16:9 picture is shown at on that screen (gfx_res.c out_scale_of), where docked renders for 1080 and is scaled down.
+// The graphics defaults match the Steam Deck preset. They are defaults only: reading them never writes settings.ini,
+// so an existing profile keeps its own values.
 static const struct { const char *name, *def; } cfg_deck_defaults[] = {
     {"CRAFTED_WINDOW_SIZE", "1280x800"},
     {"CRAFTED_FULLSCREEN", "1"},   // borderless while CRAFTED_WINDOW_MODE is unset (gfx_present.c gfx_cfg_window_mode)
     {"CRAFTED_OPERATION_MODE", "handheld"},
+    {"CRAFTED_SCENE_SCALE", CFG_STEAMDECK_SCENE_SCALE},
+    {"CRAFTED_UPSCALER", CFG_STEAMDECK_UPSCALER},
+    {"CRAFTED_AA", CFG_STEAMDECK_AA},
+    {"CRAFTED_DOF", CFG_STEAMDECK_DOF},
+    {"CRAFTED_SHADOWS", CFG_STEAMDECK_SHADOWS},
+    {"CRAFTED_BLOOM", CFG_STEAMDECK_BLOOM},
+    {"CRAFTED_DYNAMIC_RES", CFG_STEAMDECK_DYNAMIC_RES},
 };
 
 // 1 on a Steam Deck: SteamDeck=1 in the environment (Steam sets it on the Deck; set it by hand to test the defaults
@@ -156,10 +175,11 @@ static inline int cfg_dof_mode(const char *v) {
     return CFG_DOF_OFF;
 }
 
-// GPU tier presets: a named combination of the seven graphics settings below (CRAFTED_SCENE_SCALE, CRAFTED_UPSCALER,
-// CRAFTED_AA, CRAFTED_DOF, CRAFTED_SHADOWS, CRAFTED_BLOOM, CRAFTED_DYNAMIC_RES). The selector is derived, not stored:
-// it shows the preset whose seven values all match the settings shown, else Custom. Applying a preset stages those
-// seven settings, so settings.ini always holds the individual values. Balanced matches the defaults.
+// GPU and handheld presets: a named combination of the seven graphics settings below (CRAFTED_SCENE_SCALE,
+// CRAFTED_UPSCALER, CRAFTED_AA, CRAFTED_DOF, CRAFTED_SHADOWS, CRAFTED_BLOOM, CRAFTED_DYNAMIC_RES). The selector is
+// derived, not stored: it shows the preset whose seven values all match the settings shown, else Custom. Applying a
+// preset stages those seven settings, so settings.ini always holds the individual values. Balanced matches the regular
+// defaults; steamdeck matches the Steam Deck's Linux defaults (cfg_deck_defaults). Every entry is distinct.
 typedef struct {
     const char *name, *scene_scale, *upscaler, *aa, *dof, *shadows, *bloom, *dynamic_res;
 } CfgPreset;
@@ -168,8 +188,11 @@ static const CfgPreset cfg_presets[] = {
     {"balanced", "100", "fsr", "fxaa", "off", "on", "on", "0"},
     {"high", "125", "fsr3", "smaa", "full", "on", "on", "0"},
     {"ultra", "150", "fsr3", "smaa", "full", "on", "on", "0"},
+    {"steamdeck", CFG_STEAMDECK_SCENE_SCALE, CFG_STEAMDECK_UPSCALER, CFG_STEAMDECK_AA, CFG_STEAMDECK_DOF,
+     CFG_STEAMDECK_SHADOWS, CFG_STEAMDECK_BLOOM, CFG_STEAMDECK_DYNAMIC_RES},
 };
 #define CFG_PRESET_COUNT ((int)(sizeof cfg_presets / sizeof *cfg_presets))
+#define CFG_PRESET_STEAMDECK 4   // index of the Steam Deck preset in cfg_presets and preset_choices
 
 // An on/off-like value as "1" or "0", matching cfg_bool.
 static inline const char *cfg_flag_canonical(const char *v) {
@@ -196,7 +219,7 @@ static inline int cfg_preset_match(const char *scene_scale, const char *upscaler
     return -1;
 }
 
-// The preset index for a canonical name (low, balanced, high, ultra), or -1 (custom or unknown).
+// The preset index for a canonical name (low, balanced, high, ultra, steamdeck), or -1 (custom or unknown).
 static inline int cfg_preset_find(const char *name) {
     if (!name) return -1;
     for (int i = 0; i < CFG_PRESET_COUNT; i++)

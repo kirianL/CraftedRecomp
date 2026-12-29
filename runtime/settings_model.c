@@ -341,7 +341,8 @@ void settings_step(int tab, int row, int d, int wrap) {
     st(&settings_pending[tab][row], j == settings_row_index(r) ? 0 : j + 1);
 }
 
-// Stage only ordinary rows. Defaults follow the host, including the Deck's legacy borderless default.
+// Stage only ordinary rows. Defaults follow the host, including the Deck's legacy borderless default and its preset
+// graphics defaults.
 void settings_reset_tab(int tab) {
     for (int k = 0; k < settings_tabs[tab].n; k++) {
         const Row *r = &settings_tabs[tab].rows[k];

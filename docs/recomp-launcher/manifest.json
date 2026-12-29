@@ -1,0 +1,204 @@
+{
+  "manifest_version": 1,
+  "kind": "recomp-launcher-staging",
+  "status": "draft_not_submitted",
+  "updated": "2026-12-28",
+  "project": {
+    "id": "craftedrecomp",
+    "name": "CraftedRecomp",
+    "repo": "kirianL/CraftedRecomp",
+    "url": "https://github.com/kirianL/CraftedRecomp",
+    "license_file": "LICENSE",
+    "third_party_notices": "THIRD_PARTY_NOTICES.md",
+    "version_file": "VERSION",
+    "version_at_staging": "0.3.2",
+    "next_version_in_development": "0.4.0",
+    "summary": "Static recompilation of Yoshi's Crafted World (Nintendo Switch 1.0.1, v65536) into a native x86-64 executable with a Vulkan 1.3 renderer.",
+    "languages": ["en", "es"],
+    "features": [
+      "Native Vulkan 1.3 renderer with FSR 1, FSR 3.1, FXAA, and SMAA 1x",
+      "Ultrawide aspects 16:9, 16:10, 21:9, 32:9, and Auto with Hor+ camera",
+      "Frame limits 60, 120, 144, 165, 240, and display refresh",
+      "Install-time shader precompilation into a TKSPB001 pack",
+      "Local 2 player co-op",
+      "DualSense HD Rumble through RenHDrum with SDL fallback",
+      "Controller glyph sets for Xbox, DualSense, Switch, Steam Deck, Legion Go, and Generic",
+      "English and Spanish interface",
+      "Diagnostic report bundle with a strict file whitelist"
+    ]
+  },
+  "supported_platforms": [
+    {
+      "id": "windows-x64",
+      "status": "published",
+      "operating_system": "Windows 10 or 11 x64",
+      "architecture": "x86-64",
+      "release_asset": "CraftedRecomp-{version}-windows-x64.zip",
+      "toolchain_asset": "CraftedRecomp-toolchain-{toolchain_id_16}-windows-x64.zip",
+      "launcher_entry": "CraftedRecomp.exe",
+      "runtime_entry": "yoshi_game.exe",
+      "validated_on_real_hardware": true,
+      "notes": "The only published platform at this base commit."
+    },
+    {
+      "id": "linux-x64",
+      "status": "packaging_scripts_only_not_validated",
+      "operating_system": "Linux x64 with glibc 2.38 or newer (SteamOS 3, Steam Linux Runtime 4, Bazzite) and Vulkan 1.3",
+      "architecture": "x86-64",
+      "release_asset": "CraftedRecomp-{version}-linux-x64.zip",
+      "toolchain_asset": "CraftedRecomp-toolchain-{toolchain_id_16}-linux-x64.zip",
+      "launcher_entry": "CraftedRecomp",
+      "runtime_entry": "yoshi_game",
+      "portable_launcher": "yoshi_game.sh",
+      "validated_on_real_hardware": false,
+      "notes": "No Linux release asset is published. Packaging scripts were checked statically on Windows only. See docs/linux-handheld.md."
+    }
+  ],
+  "legal_requirements": {
+    "game_files_in_release": false,
+    "game_keys_in_release": false,
+    "saves_in_release": false,
+    "firmware_in_release": false,
+    "commercial_assets_in_release": false,
+    "user_must_supply": [
+      {
+        "id": "base_game",
+        "label": "Your own base game dump of Yoshi's Crafted World",
+        "title_id": "01006000040C2000",
+        "formats": ["NSP", "XCI"],
+        "notes": "NSZ and XCZ must be decompressed first."
+      },
+      {
+        "id": "update",
+        "label": "Your own Update 1.0.1 dump",
+        "title_id": "01006000040C2800",
+        "version": 65536,
+        "formats": ["NSP"],
+        "notes": "A base game file with Update 1.0.1 merged in is accepted with the update field left empty. Other versions are refused."
+      },
+      {
+        "id": "keys",
+        "label": "prod.keys dumped from your own console",
+        "formats": ["keys"],
+        "notes": "The launcher passes the file path to the extraction tools and never copies or ships it."
+      },
+      {
+        "id": "extracted_folders",
+        "label": "Your own extracted exefs and romfs folders for a portable Linux package",
+        "formats": ["folder"],
+        "notes": "Not included in any package. Placed in game/ or named in game-dir.txt."
+      }
+    ],
+    "disclaimer": "CraftedRecomp is an independent, fan made static recompilation project. It is not affiliated with, authorized, sponsored, or endorsed by Nintendo Co., Ltd. or Good-Feel Co., Ltd. No copyrighted game files, assets, code, firmware, or cryptographic keys are distributed. You must legally supply your own dumped copy of Yoshi's Crafted World (base game plus Update 1.0.1) and prod.keys from your own console."
+  },
+  "release_structure": {
+    "repository": "kirianL/CraftedRecomp",
+    "tag_pattern": "v{version}",
+    "release_notes_path": "docs/releases/{version}.md",
+    "assets": [
+      {
+        "name_pattern": "CraftedRecomp-{version}-windows-x64.zip",
+        "platform": "windows-x64",
+        "status": "published",
+        "contents": [
+          "CraftedRecomp.exe",
+          "SDL3.dll",
+          "libiconv-2.dll",
+          "background.png",
+          "logo.png",
+          "icon_*.png",
+          "README.txt",
+          "versions/{version}/",
+          "versions/{version}/xlate/CraftedRecomp_xlate.exe",
+          "versions/{version}/xlate/CraftedRecomp_xlate.id",
+          "versions/{version}/game.json",
+          "versions/{version}/toolchain.json",
+          "versions/{version}/licenses/"
+        ]
+      },
+      {
+        "name_pattern": "CraftedRecomp-toolchain-{toolchain_id_16}-windows-x64.zip",
+        "platform": "windows-x64",
+        "status": "published",
+        "contents": "Pinned MSYS2 CLANG64 build toolchain, identified by toolchain.id."
+      },
+      {
+        "name_pattern": "CraftedRecomp-{version}-linux-x64.zip",
+        "platform": "linux-x64",
+        "status": "planned_not_published",
+        "contents": [
+          "CraftedRecomp",
+          "libSDL3.so.0",
+          "background.png",
+          "logo.png",
+          "icon_*.png",
+          "README.txt",
+          "versions/{version}/",
+          "versions/{version}/xlate/CraftedRecomp_xlate",
+          "versions/{version}/xlate/CraftedRecomp_xlate.id",
+          "versions/{version}/game.json",
+          "versions/{version}/toolchain.json",
+          "versions/{version}/licenses/"
+        ]
+      },
+      {
+        "name_pattern": "CraftedRecomp-toolchain-{toolchain_id_16}-linux-x64.zip",
+        "platform": "linux-x64",
+        "status": "planned_not_published",
+        "contents": "Pinned Ubuntu 24.04 package sysroot with SDL3, Vulkan headers, VMA, and toolchain.id."
+      },
+      {
+        "name_pattern": "release.json",
+        "status": "published",
+        "schema": {
+          "version": "Release version string.",
+          "toolchain": "Optional toolchain id string; omitted when the release has no toolchain asset.",
+          "assets": "Map of asset file name to object with sha256 and size."
+        }
+      },
+      {
+        "name_pattern": "SHA256SUMS",
+        "status": "published",
+        "format": "One line per asset: sha256, two spaces, asset file name."
+      }
+    ],
+    "asset_download_url": "https://github.com/kirianL/CraftedRecomp/releases/download/v{version}/{asset}",
+    "launcher_update_defaults": {
+      "api_api": "https://api.github.com",
+      "repo": "kirianL/CraftedRecomp",
+      "toolchain_resolution": "Direct asset URL under releases/download/v{version}/; no anonymous API call for toolchain download."
+    },
+    "linux_portable_folder": {
+      "made_by": "tools/package_linux.py",
+      "not_a_release_asset": true,
+      "entry": "yoshi_game.sh",
+      "contents": [
+        "yoshi_game",
+        "libSDL3.so.0",
+        "libvpx.so.9",
+        "libopus.so.0",
+        "CraftedRecomp_xlate",
+        "CraftedRecomp_xlate.id",
+        "yoshi_game.sh",
+        "README.txt",
+        "licenses/",
+        "shader-cache/ (optional)",
+        "pipeline-keys.bin (optional)",
+        "profile/shader-cache/shader-prebuilt.pack (only with --prebuilt)"
+      ]
+    }
+  },
+  "recomp_launcher": {
+    "schema": "https://recomplauncher.com/schema/recomplauncher.json",
+    "format": 1,
+    "draft_manifest": "recomplauncher.json",
+    "submission_status": "not_submitted",
+    "easy_setup_supported": false,
+    "notes": "The draft manifest is schema valid and minimal. Easy Setup needs command line inputs and a prepare step, which this base commit does not implement. See DRAFT_SUBMISSION.md."
+  },
+  "validation": {
+    "json_tool_checked": true,
+    "schema_checked_locally": true,
+    "linux_hardware_validated": false
+  }
+}

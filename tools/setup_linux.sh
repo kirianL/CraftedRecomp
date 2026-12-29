@@ -1,14 +1,19 @@
 #!/usr/bin/env bash
-# Install the Linux build toolchain on Ubuntu 24.04 and its derivatives (Linux Mint 22): clang 20, lld, Ninja, the
-# libraries tools/build_game.py links, the .NET 10 SDK with NativeAOT for tools/build_xlate.py, and, built from their
-# upstream release tags into /usr/local, the versions the Windows toolchain pins (installer/toolchain.lock) where the
-# distribution's are older or missing: SDL3, the Vulkan headers and the Vulkan Memory Allocator header.
+# Install the Linux build and packaging toolchain on Ubuntu 24.04 and its derivatives (Linux Mint 22): clang 20, lld,
+# Ninja, the libraries tools/build_game.py links, the .NET 10 SDK with NativeAOT for tools/build_xlate.py, libcurl for
+# the launcher's downloads, the shader compilers used by tools/build_shaders.py and tools/ffx_shaders.py, zstd and
+# Pillow for installer/toolchain_linux.py and tools/build_glyphs.py, and, built from their upstream release tags into
+# /usr/local, the versions the Windows toolchain pins (installer/toolchain.lock) where the distribution's are older or
+# missing: SDL3, the Vulkan headers and the Vulkan Memory Allocator header.
 #
 #     bash tools/setup_linux.sh
 #
 # Runs apt and the installs into /usr/local through sudo. Sources are kept in ~/.cache/craftedrecomp-deps.
 # CRAFTED_SKIP_DOTNET=1 leaves the .NET SDK out (the release workflow takes it from actions/setup-dotnet); playing
 # through the Linux launcher, which ships the translator prebuilt, does not need it either.
+# SteamOS and Bazzite keep their root filesystem immutable and are not apt systems: run this on Ubuntu 24.04 or Linux
+# Mint 22 (or inside an Ubuntu 24.04 container on those systems to build a package); they play the packaged folder
+# with no compiler installed.
 set -euo pipefail
 
 SDL_TAG=release-3.4.20
@@ -20,9 +25,9 @@ SRC="${XDG_CACHE_HOME:-$HOME/.cache}/craftedrecomp-deps"
 echo "== apt packages"
 sudo apt-get update
 sudo apt-get install -y \
-    clang-$LLVM lld-$LLVM ninja-build cmake pkg-config git python3-venv \
-    libvulkan-dev vulkan-tools vulkan-validationlayers glslc spirv-tools \
-    libvpx-dev libopus-dev zlib1g-dev \
+    clang-$LLVM lld-$LLVM ninja-build cmake pkg-config git python3-venv zstd \
+    libvulkan-dev vulkan-tools vulkan-validationlayers glslc spirv-tools glslang-tools \
+    libvpx-dev libopus-dev zlib1g-dev libcurl4t64 python3-pil \
     $([ "${CRAFTED_SKIP_DOTNET:-}" = 1 ] || echo dotnet-sdk-10.0 dotnet-sdk-aot-10.0) \
     libasound2-dev libpulse-dev libpipewire-0.3-dev \
     libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev \
@@ -64,5 +69,8 @@ sudo cmake --install "$SRC/SDL/build"
 sudo ldconfig
 
 echo "== done"
-for t in clang ninja glslc spirv-val dotnet; do printf '%-10s %s\n' "$t" "$(command -v $t || echo MISSING)"; done
+for t in clang ninja glslc spirv-val glslangValidator dotnet zstd; do
+    printf '%-18s %s\n' "$t" "$(command -v "$t" || echo MISSING)"
+done
+python3 -c 'import PIL; print("pillow            ", PIL.__version__)'
 pkg-config --modversion sdl3 vulkan vpx opus zlib

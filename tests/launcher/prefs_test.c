@@ -449,12 +449,12 @@ int main(int argc, char **argv) {
     CHECK(scale_row && scale_schema >= 0 && preset_row && preset_schema >= 0);
     CHECK(settings_tabs[TAB_GRAPHICS].n <= ROWS_MAX && ROWS_MAX >= 14);
     CHECK(preset_schema == 0 && !preset_row->restart && !preset_row->apply && !preset_row->act &&
-          preset_row->bind == 0 && preset_row->choices == preset_choices && preset_row->n == 4);
+          preset_row->bind == 0 && preset_row->choices == preset_choices && preset_row->n == 5);
     CHECK(!strcmp(preset_row->label, "Graphics preset") && strstr(preset_row->desc, "Takes effect on Apply.") &&
           strstr(preset_row->desc, "Custom"));
-    static const char *const preset_values[4] = {"low", "balanced", "high", "ultra"};
-    static const char *const preset_names[4] = {"Low", "Balanced", "High", "Ultra"};
-    for (int k = 0; k < 4; k++)
+    static const char *const preset_values[5] = {"low", "balanced", "high", "ultra", "steamdeck"};
+    static const char *const preset_names[5] = {"Low", "Balanced", "High", "Ultra", "Steam Deck"};
+    for (int k = 0; k < 5; k++)
         CHECK(!strcmp(preset_choices[k].value, preset_values[k]) && !strcmp(preset_choices[k].name, preset_names[k]));
     CHECK(scale_row->choices == scene_choices && scale_row->n == 13);
     CHECK(!strcmp(scene_choices[0].value, "50") && !strcmp(scene_choices[scale_row->n - 1].value, "200") &&
@@ -467,9 +467,10 @@ int main(int argc, char **argv) {
     }
     CHECK(seen_scale[50] && seen_scale[75] && seen_scale[100] && seen_scale[125] && seen_scale[150] &&
           seen_scale[175] && seen_scale[200]);
-    // ---- GPU tier presets: cfg_defaults.h table and helpers
-    CHECK(CFG_PRESET_COUNT == 4 && !strcmp(cfg_presets[0].name, "low") && !strcmp(cfg_presets[1].name, "balanced") &&
-          !strcmp(cfg_presets[2].name, "high") && !strcmp(cfg_presets[3].name, "ultra"));
+    // ---- GPU tier and handheld presets: cfg_defaults.h table and helpers
+    CHECK(CFG_PRESET_COUNT == 5 && CFG_PRESET_STEAMDECK == 4 && !strcmp(cfg_presets[0].name, "low") &&
+          !strcmp(cfg_presets[1].name, "balanced") && !strcmp(cfg_presets[2].name, "high") &&
+          !strcmp(cfg_presets[3].name, "ultra") && !strcmp(cfg_presets[4].name, "steamdeck"));
     CHECK(!strcmp(cfg_presets[0].scene_scale, "75") && !strcmp(cfg_presets[0].upscaler, "fsr") &&
           !strcmp(cfg_presets[0].aa, "off") && !strcmp(cfg_presets[0].dof, "off") &&
           !strcmp(cfg_presets[0].shadows, "off") && !strcmp(cfg_presets[0].bloom, "off") &&
@@ -486,13 +487,18 @@ int main(int argc, char **argv) {
           !strcmp(cfg_presets[3].aa, "smaa") && !strcmp(cfg_presets[3].dof, "full") &&
           !strcmp(cfg_presets[3].shadows, "on") && !strcmp(cfg_presets[3].bloom, "on") &&
           !strcmp(cfg_presets[3].dynamic_res, "0"));
+    // Steam Deck handheld preset: 80% scene scale, FSR 1, FXAA, no depth of field, shadows and bloom on, fixed resolution
+    CHECK(!strcmp(cfg_presets[4].scene_scale, "80") && !strcmp(cfg_presets[4].upscaler, "fsr") &&
+          !strcmp(cfg_presets[4].aa, "fxaa") && !strcmp(cfg_presets[4].dof, "off") &&
+          !strcmp(cfg_presets[4].shadows, "on") && !strcmp(cfg_presets[4].bloom, "on") &&
+          !strcmp(cfg_presets[4].dynamic_res, "0"));
     CHECK(cfg_preset_match(cfg_default_of("CRAFTED_SCENE_SCALE"), cfg_default_of("CRAFTED_UPSCALER"),
                            cfg_default_of("CRAFTED_AA"), cfg_default_of("CRAFTED_DOF"),
                            cfg_default_of("CRAFTED_SHADOWS"), cfg_default_of("CRAFTED_BLOOM"),
                            cfg_default_of("CRAFTED_DYNAMIC_RES")) == 1);
     CHECK(cfg_preset_find("LOW") == 0 && cfg_preset_find("balanced") == 1 && cfg_preset_find("High") == 2 &&
-          cfg_preset_find("ultra") == 3 && cfg_preset_find("custom") == -1 && cfg_preset_find("banana") == -1 &&
-          cfg_preset_find(NULL) == -1);
+          cfg_preset_find("ultra") == 3 && cfg_preset_find("steamdeck") == 4 && cfg_preset_find("SteamDeck") == 4 &&
+          cfg_preset_find("custom") == -1 && cfg_preset_find("banana") == -1 && cfg_preset_find(NULL) == -1);
     for (int k = 0; k < CFG_PRESET_COUNT; k++) {
         const CfgPreset *pr = &cfg_presets[k];
         CHECK(cfg_preset_match(pr->scene_scale, pr->upscaler, pr->aa, pr->dof, pr->shadows, pr->bloom,
@@ -501,14 +507,47 @@ int main(int argc, char **argv) {
     CHECK(cfg_preset_match("100", "FSR", "FXAA", "OFF", "ON", "ON", "0") == 1);
     CHECK(cfg_preset_match("150%", "fsr3", "SMAA 1x", "on", "1", "true", "false") == 3);
     CHECK(cfg_preset_match("75", "", "0", "off", "0", "off", "on") == 0);
+    CHECK(cfg_preset_match("80", "fsr", "fxaa", "off", "on", "on", "0") == 4);
+    CHECK(cfg_preset_match("80%", "FSR", "FXAA", "OFF", "ON", "true", "false") == 4);
+    CHECK(cfg_preset_match("80", "", "fxaa", "off", "on", "on", "0") == 4);
     CHECK(cfg_preset_match("100", "fsr", "fxaa", "full", "on", "on", "0") == -1);
     CHECK(cfg_preset_match("99", "fsr", "fxaa", "off", "on", "on", "0") == -1);
     CHECK(cfg_preset_match("75", "fsr", "off", "off", "off", "off", "0") == -1);
-    // Spanish strings for the preset row and Custom
+    // Steam Deck stays distinct from Balanced and Low, and none of its values can be confused with another preset
+    CHECK(cfg_preset_match("80", "fsr", "fxaa", "off", "on", "on", "1") == -1);
+    CHECK(cfg_preset_match("80", "fsr", "fxaa", "off", "off", "on", "0") == -1);
+    CHECK(cfg_preset_match("80", "fsr", "fxaa", "off", "on", "off", "0") == -1);
+    CHECK(cfg_preset_match("80", "fsr", "off", "off", "on", "on", "0") == -1);
+    CHECK(cfg_preset_match("80", "fsr3", "fxaa", "off", "on", "on", "0") == -1);
+    CHECK(cfg_preset_match("80", "fsr", "fxaa", "full", "on", "on", "0") == -1);
+    CHECK(cfg_preset_match("75", "fsr", "fxaa", "off", "on", "on", "0") == -1);
+    CHECK(cfg_preset_match("80", "fsr", "fxaa", "off", "on", "on", "") == 4);   // empty dynamic_res = off
+#ifdef __linux__
+    // Steam Deck auto-detection defaults (cfg_defaults.h cfg_deck_defaults) match the Steam Deck preset
+    {
+        static const char *const deck_keys[7] = {"CRAFTED_SCENE_SCALE", "CRAFTED_UPSCALER", "CRAFTED_AA",
+                                                 "CRAFTED_DOF", "CRAFTED_SHADOWS", "CRAFTED_BLOOM",
+                                                 "CRAFTED_DYNAMIC_RES"};
+        const CfgPreset *sd = &cfg_presets[CFG_PRESET_STEAMDECK];
+        const char *want[7] = {sd->scene_scale, sd->upscaler, sd->aa, sd->dof, sd->shadows, sd->bloom, sd->dynamic_res};
+        CHECK(!strcmp(cfg_deck_defaults[0].name, "CRAFTED_WINDOW_SIZE") &&
+              !strcmp(cfg_deck_defaults[0].def, "1280x800") &&
+              !strcmp(cfg_deck_defaults[2].name, "CRAFTED_OPERATION_MODE") &&
+              !strcmp(cfg_deck_defaults[2].def, "handheld"));
+        for (int k = 0; k < 7; k++) {
+            const char *got = NULL;
+            for (unsigned i = 0; i < sizeof cfg_deck_defaults / sizeof *cfg_deck_defaults; i++)
+                if (!strcmp(cfg_deck_defaults[i].name, deck_keys[k])) got = cfg_deck_defaults[i].def;
+            CHECK(got && !strcmp(got, want[k]));
+        }
+    }
+#endif
+    // Spanish strings for the preset row, the Steam Deck preset and Custom
     test_language = "es";
     CHECK(!strcmp(menu_label("Graphics preset"), "Preajuste gráfico"));
     CHECK(!strcmp(menu_label("Low"), "Baja") && !strcmp(menu_label("Balanced"), "Equilibrado") &&
           !strcmp(menu_label("High"), "Alto") && !strcmp(menu_label("Ultra"), "Ultra") &&
+          !strcmp(menu_label("Steam Deck"), "Steam Deck") &&
           !strcmp(menu_label("Custom"), "Personalizado"));
     const char *preset_es = menu_help("CRAFTED_PRESET", NULL);
     CHECK(preset_es && strstr(preset_es, "Personalizado") && strstr(preset_es, "Aplicar"));
@@ -517,7 +556,15 @@ int main(int argc, char **argv) {
     char cbuf[64];
     CHECK(!strcmp(menu_value("Custom", cbuf, sizeof cbuf), "Personalizado") &&
           !strcmp(menu_value("Custom (130%)", cbuf, sizeof cbuf), "Personalizado (130%)") &&
-          !strcmp(menu_value("Balanced", cbuf, sizeof cbuf), "Equilibrado"));
+          !strcmp(menu_value("Balanced", cbuf, sizeof cbuf), "Equilibrado") &&
+          !strcmp(menu_value("Steam Deck", cbuf, sizeof cbuf), "Steam Deck"));
+    // Runtime locale entry for the Steam Deck preset label: EN/ES parity and no forbidden punctuation
+    const LocaleEntry *c_sd = locale_find_key("choice.steamdeck");
+    CHECK(c_sd && !strcmp(c_sd->en, "Steam Deck") && !strcmp(c_sd->es, "Steam Deck"));
+    CHECK(c_sd && !strstr(c_sd->en, " - ") && !strstr(c_sd->es, " - ") &&
+          !strstr(c_sd->en, "\xE2\x80\x94") && !strstr(c_sd->es, "\xE2\x80\x94") &&
+          !strstr(c_sd->en, "\xE2\x80\x93") && !strstr(c_sd->es, "\xE2\x80\x93") &&
+          !strstr(c_sd->en, "\xC2\xB7") && !strstr(c_sd->es, "\xC2\xB7"));
     test_language = "en-US";
     // ---- Launcher 3D render scale: 50..200 read, clamp, custom display, step, wrap and Apply
     prefs_discard();
@@ -607,19 +654,38 @@ int main(int argc, char **argv) {
         free(txt);
         txt = NULL;
     }
-    // ---- Launcher GPU presets: Custom on a manual mix, every preset stages its seven settings and persists
-    CHECK(CFG_PRESET_COUNT == 4);
+    // ---- Launcher GPU tier and handheld presets: Custom on a manual mix, every preset stages its seven settings and persists
+    CHECK(CFG_PRESET_COUNT == 5);
     {
         const char *ini = "# presets check\nscene_scale = 100\nupscaler = fsr\naa = fxaa\ndof = off\n"
                           "shadows = off\nbloom = off\ndynamic_res = 0\n";
         CHECK(!write_file_atomic(p, ini, strlen(ini)));
         prefs_load();
         prefs_position(1, preset, &pos, &cnt);
-        CHECK(pos == -1 && cnt == 4 && !prefs_pending(1, preset) &&
+        CHECK(pos == -1 && cnt == 5 && !prefs_pending(1, preset) &&
               !strcmp(prefs_value(1, preset, b, sizeof b), "Custom"));
         char ph[600];
         const char *phelp = prefs_help(1, preset, ph, sizeof ph);
         CHECK(strstr(phelp, "Sets the 3D render scale") && !strstr(phelp, "Takes effect on Apply."));
+        // Custom steps backward to the last preset, Steam Deck, and discarding keeps the manual mix untouched
+        prefs_step(1, preset, -1, 0);
+        CHECK(!strcmp(prefs_value(1, preset, b, sizeof b), "Steam Deck") &&
+              !strcmp(prefs_value(1, scale, b, sizeof b), "80%") &&
+              !strcmp(prefs_value(1, up, b + 64, 64), "FSR 1") &&
+              !strcmp(prefs_value(1, aa_row, b + 96, 32), "FXAA") &&
+              !strcmp(prefs_value(1, dof_row, b + 32, 32), "Off") &&
+              !strcmp(prefs_value(1, sh_row, b + 64, 32), "On") &&
+              !strcmp(prefs_value(1, bl_row, b + 96, 32), "On") &&
+              !strcmp(prefs_value(1, dyn_row, b, sizeof b), "Off"));
+        prefs_discard();
+        prefs_position(1, preset, &pos, &cnt);
+        CHECK(pos == -1 && cnt == 5 && prefs_pending_count() == 0 &&
+              !strcmp(prefs_value(1, preset, b, sizeof b), "Custom"));
+        free(txt);
+        txt = read_file(p, NULL);
+        CHECK(txt && strstr(txt, "scene_scale = 100") && strstr(txt, "shadows = off"));
+        free(txt);
+        txt = NULL;
         // Custom steps forward to the first preset, Low
         prefs_step(1, preset, 1, 0);
         CHECK(!strcmp(prefs_value(1, preset, b, sizeof b), "Low") && !prefs_pending(1, preset));
@@ -703,19 +769,45 @@ int main(int argc, char **argv) {
         txt = NULL;
         prefs_load();
         prefs_position(1, preset, &pos, &cnt);
-        CHECK(pos == 3 && !prefs_pending(1, preset) && prefs_pending_count() == 0);
-        // Ultra at the end: stepping forward without wrap stays; with wrap goes to Low
+        CHECK(pos == 3 && cnt == 5 && !prefs_pending(1, preset) && prefs_pending_count() == 0);
+        // Ultra -> Steam Deck: the handheld preset stages its own seven values and persists
+        prefs_step(1, preset, 1, 0);
+        CHECK(!strcmp(prefs_value(1, preset, b, sizeof b), "Steam Deck") &&
+              !strcmp(prefs_value(1, scale, b, sizeof b), "80%") &&
+              !strcmp(prefs_value(1, up, b + 64, 64), "FSR 1") &&
+              !strcmp(prefs_value(1, aa_row, b + 96, 32), "FXAA") &&
+              !strcmp(prefs_value(1, dof_row, b + 32, 32), "Off") &&
+              !strcmp(prefs_value(1, sh_row, b + 64, 32), "On") &&
+              !strcmp(prefs_value(1, bl_row, b + 96, 32), "On") &&
+              !strcmp(prefs_value(1, dyn_row, b, sizeof b), "Off"));
+        CHECK(prefs_pending(1, scale) && prefs_pending(1, up) && prefs_pending(1, aa_row) &&
+              prefs_pending(1, dof_row) && !prefs_pending(1, sh_row) && !prefs_pending(1, bl_row) &&
+              !prefs_pending(1, dyn_row) && prefs_pending_count() == 4 && !prefs_pending(1, preset));
+        CHECK(prefs_apply() == 1);
+        free(txt);
+        txt = read_file(p, NULL);
+        CHECK(txt && strstr(txt, "scene_scale = 80") && strstr(txt, "upscaler = fsr") &&
+              strstr(txt, "aa = fxaa") && strstr(txt, "dof = off") && strstr(txt, "shadows = on") &&
+              strstr(txt, "bloom = on") && strstr(txt, "dynamic_res = 0") && !strstr(txt, "fsr3") &&
+              !strstr(txt, "smaa") && !strstr(txt, "preset ="));
+        free(txt);
+        txt = NULL;
+        prefs_load();
+        prefs_position(1, preset, &pos, &cnt);
+        CHECK(pos == 4 && cnt == 5 && !prefs_pending(1, preset) && prefs_pending_count() == 0 &&
+              !strcmp(prefs_value(1, preset, b, sizeof b), "Steam Deck"));
+        // Steam Deck at the end: stepping forward without wrap stays; with wrap goes to Low
         prefs_step(1, preset, 1, 0);
         CHECK(!prefs_pending(1, preset) && prefs_pending_count() == 0 &&
-              !strcmp(prefs_value(1, preset, b, sizeof b), "Ultra"));
+              !strcmp(prefs_value(1, preset, b, sizeof b), "Steam Deck"));
         prefs_step(1, preset, 1, 1);
         CHECK(!strcmp(prefs_value(1, preset, b, sizeof b), "Low") && prefs_pending_count() > 0);
         prefs_discard();
         prefs_position(1, preset, &pos, &cnt);
-        CHECK(pos == 3 && prefs_pending_count() == 0);
-        // Changing any one dependent setting by hand flips the shown preset to Custom; discard restores Ultra
+        CHECK(pos == 4 && prefs_pending_count() == 0);
+        // Changing any one dependent setting by hand flips the shown preset to Custom; discard restores Steam Deck
         const int flip_rows[7] = {scale, up, aa_row, dof_row, sh_row, bl_row, dyn_row};
-        const int flip_dirs[7] = {1, -1, 1, -1, 1, 1, 1};   // 150 -> 175 for scale: no preset uses 175
+        const int flip_dirs[7] = {1, 1, 1, 1, 1, 1, 1};   // 80 -> 90 for scale: no preset uses 90
         for (int k = 0; k < 7; k++) {
             prefs_step(1, flip_rows[k], flip_dirs[k], 0);
             CHECK(prefs_pending(1, flip_rows[k]) && prefs_pending_count() == 1);
@@ -723,19 +815,21 @@ int main(int argc, char **argv) {
             CHECK(pos == -1 && !strcmp(prefs_value(1, preset, b, sizeof b), "Custom"));
             prefs_discard();
             prefs_position(1, preset, &pos, &cnt);
-            CHECK(pos == 3 && prefs_pending_count() == 0 && !strcmp(prefs_value(1, preset, b, sizeof b), "Ultra"));
+            CHECK(pos == 4 && prefs_pending_count() == 0 && !strcmp(prefs_value(1, preset, b, sizeof b), "Steam Deck"));
         }
-        // 150 -> 125 is exactly High: the selector follows the values between presets too
-        prefs_step(1, scale, -1, 0);
-        CHECK(!strcmp(prefs_value(1, preset, b, sizeof b), "High") && prefs_pending(1, scale));
+        // 80 -> 90 -> 100 on the scale is exactly Balanced: the selector follows the values between presets too
+        prefs_step(1, scale, 1, 0);
+        CHECK(!strcmp(prefs_value(1, preset, b, sizeof b), "Custom") && prefs_pending(1, scale));
+        prefs_step(1, scale, 1, 0);
+        CHECK(!strcmp(prefs_value(1, preset, b, sizeof b), "Balanced") && prefs_pending(1, scale));
         prefs_discard();
         // A manual edit applied on its own persists as Custom and never writes a preset key
-        prefs_step(1, scale, 1, 0);    // 150 -> 175: between presets
+        prefs_step(1, scale, 1, 0);    // 80 -> 90: between presets
         CHECK(!strcmp(prefs_value(1, preset, b, sizeof b), "Custom") && prefs_apply() == 1);
         free(txt);
         txt = read_file(p, NULL);
-        CHECK(txt && strstr(txt, "scene_scale = 175") && strstr(txt, "upscaler = fsr3") &&
-              strstr(txt, "aa = smaa") && strstr(txt, "dof = full") && !strstr(txt, "preset ="));
+        CHECK(txt && strstr(txt, "scene_scale = 90") && strstr(txt, "upscaler = fsr") &&
+              strstr(txt, "aa = fxaa") && strstr(txt, "dof = off") && !strstr(txt, "preset ="));
         free(txt);
         txt = NULL;
         prefs_load();
@@ -778,8 +872,40 @@ int main(int argc, char **argv) {
         CHECK(!write_file_atomic(p, empty, strlen(empty)));
         prefs_load();
         prefs_position(1, preset, &pos, &cnt);
-        CHECK(pos == 1 && cnt == 4 && prefs_pending_count() == 0 &&
+        CHECK(pos == 1 && cnt == 5 && prefs_pending_count() == 0 &&
               !strcmp(prefs_value(1, preset, b, sizeof b), "Balanced"));
+    }
+    // A profile written with the Steam Deck preset's values loads as Steam Deck without pending changes
+    {
+        const char *ini = "# deck profile\nscene_scale = 80\nupscaler = fsr\naa = fxaa\ndof = off\n"
+                          "shadows = on\nbloom = on\ndynamic_res = 0\n";
+        CHECK(!write_file_atomic(p, ini, strlen(ini)));
+        prefs_load();
+        prefs_position(1, preset, &pos, &cnt);
+        CHECK(pos == 4 && cnt == 5 && !prefs_pending(1, preset) && prefs_pending_count() == 0 &&
+              !strcmp(prefs_value(1, preset, b, sizeof b), "Steam Deck"));
+        // Staging the preset again from its own values leaves nothing to apply
+        prefs_step(1, preset, 0, 0);
+        CHECK(!prefs_pending(1, preset) && prefs_pending_count() == 0 &&
+              !strcmp(prefs_value(1, preset, b, sizeof b), "Steam Deck"));
+        // The same Steam Deck profile in Spanish: value, row label and stepping around the preset
+        g_ui_test_langid = 0x0C0A;
+        g_ui_lang = UI_LANG_ES;
+        int preset_es = find(1, "Preajuste gráfico");
+        int scale_es = find(1, "Escala 3D");
+        CHECK(preset_es >= 0 && scale_es >= 0 &&
+              !strcmp(prefs_value(1, preset_es, b, sizeof b), "Steam Deck") &&
+              !strcmp(prefs_value(1, scale_es, b + 64, 64), "80%") && !prefs_pending(1, preset_es));
+        prefs_step(1, preset_es, -1, 0);   // Steam Deck -> Ultra
+        CHECK(!strcmp(prefs_value(1, preset_es, b, sizeof b), "Ultra") &&
+              !strcmp(prefs_value(1, preset_es, b + 64, 64), "Ultra"));
+        prefs_step(1, preset_es, 1, 0);    // Ultra -> Steam Deck
+        CHECK(!strcmp(prefs_value(1, preset_es, b + 64, 64), "Steam Deck"));
+        prefs_discard();
+        CHECK(!prefs_pending(1, preset_es) && prefs_pending_count() == 0);
+        g_ui_test_langid = 0x0409;
+        g_ui_lang = UI_LANG_EN;
+        CHECK(!strcmp(ui_label("Steam Deck"), "Steam Deck"));
     }
     // ---- Launcher interface language: EN/ES string table parity, language sync and CRAFTED_LANG persistence
     g_ui_test_langid = 0x0409;

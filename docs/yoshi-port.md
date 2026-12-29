@@ -2098,3 +2098,45 @@ cutscene 16:9 pillarboxing plus 21:9/32:9 side-culling and HUD checks.
   `build_shaders.py --check` RC 0, `build_glyphs.py --check` OK (102 masks), `--selftest` and
   `--probe-loader` 0 failures, Blood `0.0.22` `25/25 passed`, `CRAFTED_DESWIZZLE=check` `5,120` regions
   `0 differ`, `CRAFTED_BIND_INC=check` `0 mismatches`, `tools/check_content.py` RC 0, `git diff --check` RC 0.
+
+## Issue #4 fixes and Phase E results (2026-12-28)
+
+### GitHub Issue #4 (`Jusabi`, `v0.3.1`, RTX 4070 Ti `621.47`)
+
+- **Bug B (fixed, `runtime/vk_scene.c`)**: `vk_scene_upscale()` previously ran FSR 3.1 temporal upscaling
+  on near-native targets (`1913x1080 -> 1920x1080` in 16:9 and `2552x1080 -> 2560x1080` in 21:9 at
+  `SCENE_SCALE=100`) using camera-only motion vectors, causing visible ghosting on moving objects (eggs,
+  Yoshi, enemies). Fixed by requiring output dimensions `>= 1.05x` the 3D picture rect on both axes before
+  invoking temporal upscaling (logging `vk: FSR 3.1 bypassed` once), while `SCENE_SCALE=85` continues to
+  upscale cleanly.
+- **Bug C (fixed, `runtime/vk_texture.c`)**: in `slot_resolve()`, falling back to a released key-matched
+  entry when `pos == UINT32_MAX` omitted `entry_live(own)`, preventing `takeback_storage()` from re-uploading
+  CPU-rewritten texture streamer storage after a GPU write. Fixed by calling `entry_live(own)` in that
+  fallback path.
+- **Bug A (unproven locally, no speculative patch)**: full tails of both user logs (`C:\research\issue4\`)
+  showed zero frames rendered for 8m09s after focus loss in 3440x1440 fullscreen @ 240.09 Hz mailbox with
+  zero Vulkan/device/OOM errors and clean window exit. Did not reproduce on local GTX 1650/180 Hz; left
+  unpatched per the no-guessing rule.
+
+### Phase E: Steam Deck preset, Linux/Proton updates, and RecompLauncher staging
+
+- `runtime/cfg_defaults.h`, `runtime/cfg.h`, `runtime/cfg.c`, `runtime/settings_schema.c`,
+  `runtime/settings_model.c`, `tests/launcher/prefs_test.c`: added the `Steam Deck` (`800p 60`) preset
+  (`CRAFTED_SCENE_SCALE=80`, `fsr`, `fxaa`, `dof=off`, `shadows=on`, `bloom=on`, `dynamic_res=0`) in
+  `F1 -> Graphics`, the launcher, and the Linux `cfg_deck_defaults[]` auto-detection table (read-only,
+  never overwrites `settings.ini`).
+- `installer/src/plat_linux.c`, `tools/package_linux.py`, `tools/setup_linux.sh`, `docs/linux-handheld.md`:
+  updated Linux/Proton packaging and setup scripts for `v0.3.x`/`v0.4.0` (`yoshi_game` binary name, SMAA and
+  RenHDrum licenses, `--prebuilt PACK` with `TKSPB001` validation, `pthread_once` libcurl init). All Linux
+  checks were static on Windows (`py_compile`, `bash -n`, `sh -n`); real SteamOS/Bazzite hardware runs remain
+  pending.
+- `docs/recomp-launcher/`: local staging manifest (`manifest.json`, `recomplauncher.json` validated against
+  Draft 7 `format: 1` schema, `DRAFT_SUBMISSION.md`), not submitted externally.
+
+### Combined Gate verification
+
+- Build: `yoshi_game.exe` and `CraftedRecomp.exe` 0 warnings.
+- Integrity: 12/12 Python tests (`prefs_test.py` `379/230` keys `0/0/0/0`), `build_shaders.py --check` RC 0,
+  `build_glyphs.py --check` OK (102 masks), `--selftest` and `--probe-loader` 0 failures, Blood `0.0.22`
+  `25/25 passed`, `CRAFTED_DESWIZZLE=check` `8,192` regions `0 differ`, `CRAFTED_BIND_INC=check`
+  `0 mismatches`, `audout` `0` underruns, `tools/check_content.py` RC 0, `git diff --check` RC 0.

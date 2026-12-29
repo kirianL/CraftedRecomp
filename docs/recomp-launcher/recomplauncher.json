@@ -1,0 +1,28 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "CraftedRecomp",
+  "repo": "kirianL/CraftedRecomp",
+  "start": {
+    "program": ["CraftedRecomp.exe"],
+    "opens": "launcher"
+  },
+  "system": {
+    "windows": {
+      "minimum": {
+        "os": "Windows 10 x64",
+        "cpu": "x86-64 CPU (the launcher builds for x86-64-v3, x86-64-v2, or baseline x86-64 to match your CPU)",
+        "gpu": "Vulkan 1.3 GPU with at least 4 GiB VRAM recommended",
+        "ram": "4 GB minimum while building, 8 GB recommended",
+        "storage": "About 20 GB free on first install"
+      },
+      "recommended": {
+        "os": "Windows 11 x64",
+        "cpu": "x86-64 CPU with AVX2, FMA, and BMI2",
+        "gpu": "Vulkan 1.3 GPU with 4 GiB or more VRAM",
+        "ram": "8 GB or more",
+        "storage": "20 GB or more free"
+      }
+    }
+  }
+}

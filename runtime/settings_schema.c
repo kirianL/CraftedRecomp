@@ -106,10 +106,10 @@ const Choice scene_choices[] = {
     PCT(50), PCT(60), PCT(67), PCT(75), PCT(80), PCT(90), PCT(100), PCT(110), PCT(120), PCT(125), PCT(150), PCT(175),
     PCT(200),
 };
-// CRAFTED_PRESET (cfg_defaults.h cfg_presets): GPU tier presets, in cfg_presets order. Custom is derived when the
-// seven dependent Graphics settings match none of them.
+// CRAFTED_PRESET (cfg_defaults.h cfg_presets): GPU tier and handheld presets, in cfg_presets order. Custom is derived
+// when the seven dependent Graphics settings match none of them.
 const Choice preset_choices[] = {
-    {"low", "Low"}, {"balanced", "Balanced"}, {"high", "High"}, {"ultra", "Ultra"},
+    {"low", "Low"}, {"balanced", "Balanced"}, {"high", "High"}, {"ultra", "Ultra"}, {"steamdeck", "Steam Deck"},
 };
 // CRAFTED_CAMERA_WIDTH (gfx_res.c rt_camera_proj_x): horizontal camera field around the 16:9 Hor+ view
 const Choice camera_width_choices[] = {

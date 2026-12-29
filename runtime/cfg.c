@@ -333,7 +333,7 @@ void cfg_init(void) {
 #ifdef __linux__
     const char *why;
     if (cfg_steam_deck(&why))
-        rt_log("cfg: Steam Deck (%s): defaults window size %s, window mode borderless, console mode %s", why,
-               cfg_deck_defaults[0].def, cfg_deck_defaults[2].def);
+        rt_log("cfg: Steam Deck (%s): defaults window size %s, window mode borderless, console mode %s, preset %s",
+               why, cfg_deck_defaults[0].def, cfg_deck_defaults[2].def, cfg_presets[CFG_PRESET_STEAMDECK].name);
 #endif
 }

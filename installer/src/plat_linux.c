@@ -2,12 +2,19 @@
 // replaces, HTTPS through the system's libcurl (loaded at run time, so the launcher needs no curl headers to build
 // and runs wherever libcurl.so.4 is), build tools in a process group of their own that ends with the launcher, and
 // starting the game in a session of its own so that it outlives the launcher.
+//
+// The v0.3.x and v0.4.0 runtime additions (SMAA, button glyphs, the diagnostic bundle, DualSense HD Rumble and the
+// install-time shader precompiler) call nothing new here: the launcher's shader precompiler runs as one more piped
+// build tool (tasks.c precompile_shaders, its CraftedRecomp_xlate --serve children live in the same process group),
+// and the runtime uses SDL3 and Vulkan directly. The launcher itself stays libcurl through dlopen, /proc/meminfo and
+// an xdg-open folder open; its only thread-shared state here is the libcurl handle table, initialized once.
 #define _GNU_SOURCE   // pipe2
 #include "launcher.h"
 
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -89,8 +96,11 @@ uint64_t plat_avail_memory(void) { return meminfo("MemAvailable"); }
 
 uint64_t plat_total_memory(void) { return meminfo("MemTotal"); }
 
-// The game's DLSS on Linux loads libnvidia-ngx.so.1 and NVIDIA's libnvidia-ngx-dlss.so.<version> (runtime/vk_dlss.c);
-// the launcher does not download the latter yet, so it offers no DLSS here and the game upscales with FSR.
+// The game's DLSS on Linux loads NVIDIA's libnvidia-ngx.so.1 core and its libnvidia-ngx-dlss.so.<version> model
+// library (runtime/vk_dlss.c). The launcher still offers no DLSS download on Linux: it has no pinned Linux model
+// library URL or SHA-256 to fetch, and that path has not been checked on a Linux NVIDIA machine, so the Launcher tab
+// says it is not offered here and the game upscales with FSR 1 or FSR 3.1. Returning 0 keeps the Windows download
+// flow (nvngx_dlss.dll) out of Linux installs.
 int plat_ngx_core(void) { return 0; }
 
 int plat_rename(const char *from, const char *to) { return rename(from, to) ? -1 : 0; }
@@ -139,7 +149,6 @@ typedef int CURLcode;
 #define CURLINFO_CONTENT_LENGTH_DOWNLOAD_T 0x60000F
 
 static struct {
-    int tried, ok;
     CURLcode (*global_init)(long);
     CURL *(*easy_init)(void);
     CURLcode (*easy_setopt)(CURL *, int, ...);
@@ -151,21 +160,28 @@ static struct {
     void (*slist_free_all)(struct curl_slist *);
 } curl;
 
-static int load_curl(void) {
-    if (curl.tried) return curl.ok;
-    curl.tried = 1;
+// Called from worker threads too: the automatic update check at startup and a task the player starts can reach
+// plat_http_get together, so the handle table and curl_global_init run once under pthread_once.
+static pthread_once_t curl_once = PTHREAD_ONCE_INIT;
+static int curl_ok;
+
+static void init_curl(void) {
     void *lib = dlopen("libcurl.so.4", RTLD_NOW | RTLD_LOCAL);
     if (!lib) lib = dlopen("libcurl-gnutls.so.4", RTLD_NOW | RTLD_LOCAL);
-    if (!lib) return 0;
+    if (!lib) return;
 #define SYM(f, name) (*(void **)&curl.f = dlsym(lib, name))
-    curl.ok = SYM(global_init, "curl_global_init") && SYM(easy_init, "curl_easy_init") &&
-              SYM(easy_setopt, "curl_easy_setopt") && SYM(easy_perform, "curl_easy_perform") &&
-              SYM(easy_getinfo, "curl_easy_getinfo") && SYM(easy_cleanup, "curl_easy_cleanup") &&
-              SYM(easy_strerror, "curl_easy_strerror") && SYM(slist_append, "curl_slist_append") &&
-              SYM(slist_free_all, "curl_slist_free_all");
+    curl_ok = SYM(global_init, "curl_global_init") && SYM(easy_init, "curl_easy_init") &&
+               SYM(easy_setopt, "curl_easy_setopt") && SYM(easy_perform, "curl_easy_perform") &&
+               SYM(easy_getinfo, "curl_easy_getinfo") && SYM(easy_cleanup, "curl_easy_cleanup") &&
+               SYM(easy_strerror, "curl_easy_strerror") && SYM(slist_append, "curl_slist_append") &&
+               SYM(slist_free_all, "curl_slist_free_all");
 #undef SYM
-    if (curl.ok) curl.ok = curl.global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK;
-    return curl.ok;
+    if (curl_ok) curl_ok = curl.global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK;
+}
+
+static int load_curl(void) {
+    pthread_once(&curl_once, init_curl);
+    return curl_ok;
 }
 
 typedef struct {
