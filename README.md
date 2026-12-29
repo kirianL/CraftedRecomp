@@ -44,8 +44,8 @@ Screenshots captured from the standalone SDL3 launcher (`CraftedRecomp.exe`) wit
 
 ### Controls and Localization
 - Local 2-player co-op (`CRAFTED_P2_INPUT`: `auto`, `gamepad`, `keyboard`, `off`) with independent per-player SDL rumble and optional DualSense HD Rumble (`CRAFTED_HD_RUMBLE`: `auto`, `off`) powered by upstream **RenHDrum** (`trzz1214/RenHDrum`, MIT) over USB 4-channel haptics and Bluetooth HID `0x32`, with automatic fallback to standard SDL vibration.
-- Clean-room procedural controller button glyphs with automatic SDL detection (`Xbox`, `DualSense`, `Switch`, `Steam Deck`, `Generic`) and manual override via `CRAFTED_GLYPHS`. Native `Switch` mode adds zero GPU overhead.
-- Unified English and Spanish string tables for both the F1 overlay (229 keys) and the Windows launcher (379 keys) with OS locale auto-detection, live language switching (`CRAFTED_UI_LANG`), and all 14 NACP `0x7bff` game languages (`CRAFTED_LANG`).
+- Clean-room procedural controller button glyphs with automatic SDL detection (`Xbox`, `DualSense`, `Switch`, `Steam Deck`, `Legion Go`, `Generic`) and manual override via `CRAFTED_GLYPHS`, plus full mouse navigation inside the `F1` settings overlay. Native `Switch` mode adds zero GPU overhead.
+- Unified English and Spanish string tables for both the F1 overlay (230 keys) and the Windows launcher (379 keys) with OS locale auto-detection, live language switching (`CRAFTED_UI_LANG`), and all 14 NACP `0x7bff` game languages (`CRAFTED_LANG`).
 
 ### Installer and Diagnostics
 - Standalone Windows launcher (`CraftedRecomp.exe`) with direct GitHub Releases toolchain downloads, SHA-256 verification, automatic retry, Safe Display (`60 FPS`) recovery, and automatic shader-cache cleanup when the translator version changes.

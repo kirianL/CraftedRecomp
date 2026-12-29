@@ -153,9 +153,38 @@ static volatile int32_t pad_type;
 static volatile int32_t pad_vendor, pad_product, pad_kind;
 
 // ---- gamepad kind and glyph style (input.h)
-// The SDL gamepad type and USB IDs of an open pad to its physical kind. Valve's vendor ID is 0x28de; its controller
-// product IDs (Steam Controller 0x1102 and 0x1142, Steam Deck 0x1205) also count when the vendor is not reported.
-static int pad_kind_map(int sdl_type, int vendor, int product) {
+// 1 when name holds sub in any case (name may be NULL).
+static int name_has_ci(const char *name, const char *sub) {
+    if (!name || !sub) return 0;
+    size_t n = strlen(sub);
+    for (; *name; name++)
+        if (!strncasecmp(name, sub, n)) return 1;
+    return 0;
+}
+
+// 1 for a Lenovo Legion Go / Legion Go 2 controller: Lenovo's USB vendor ID 0x17ef with a Legion Go controller
+// product ID, or the controller's name ("Legion Go", "Legion Controller") when the IDs do not say so (Bluetooth).
+// A Legion Go in generic XInput mode that reports neither stays an Xbox pad through its SDL gamepad type.
+static int pad_is_legiongo(int vendor, int product, const char *name) {
+    if ((vendor & 0xffff) == 0x17ef) {
+        switch (product & 0xffff) {
+        case 0x6182:   // Legion Go
+        case 0x6183:
+        case 0x6184:
+        case 0x6185:
+        case 0x61eb:   // Legion Go 2
+            return 1;
+        default: break;
+        }
+    }
+    return name_has_ci(name, "Legion Go") || name_has_ci(name, "Legion Controller");
+}
+
+// The SDL gamepad type, USB IDs and name of an open pad to its physical kind. Valve's vendor ID is 0x28de; its
+// controller product IDs (Steam Controller 0x1102 and 0x1142, Steam Deck 0x1205) also count when the vendor is not
+// reported.
+static int pad_kind_map(int sdl_type, int vendor, int product, const char *name) {
+    if (pad_is_legiongo(vendor, product, name)) return INPUT_PAD_KIND_LEGIONGO;
     if (sdl_type == SDL_GAMEPAD_TYPE_STEAM || vendor == 0x28de ||
         (vendor == 0 && (product == 0x1102 || product == 0x1142 || product == 0x1205)))
         return INPUT_PAD_KIND_STEAMDECK;
@@ -183,6 +212,7 @@ static const struct { const char *name; int style; } glyph_aliases[] = {
     {"ps5", INPUT_GLYPH_DUALSENSE}, {"playstation", INPUT_GLYPH_DUALSENSE}, {"dualshock", INPUT_GLYPH_DUALSENSE},
     {"switch", INPUT_GLYPH_SWITCH}, {"nintendo", INPUT_GLYPH_SWITCH}, {"pro", INPUT_GLYPH_SWITCH},
     {"steamdeck", INPUT_GLYPH_STEAMDECK}, {"deck", INPUT_GLYPH_STEAMDECK}, {"valve", INPUT_GLYPH_STEAMDECK},
+    {"legiongo", INPUT_GLYPH_XBOX}, {"legion", INPUT_GLYPH_XBOX},   // Legion Go has the Xbox face-button layout
     {"generic", INPUT_GLYPH_GENERIC}, {"none", INPUT_GLYPH_GENERIC},
 };
 
@@ -205,7 +235,8 @@ int input_glyph_style(void) {
     int kind = input_pad_kind();
     if (kind == INPUT_PAD_KIND_NONE) return INPUT_GLYPH_SWITCH;   // no gamepad: the game's own Switch glyphs
     switch (kind) {
-    case INPUT_PAD_KIND_XBOX: return INPUT_GLYPH_XBOX;
+    case INPUT_PAD_KIND_XBOX:
+    case INPUT_PAD_KIND_LEGIONGO: return INPUT_GLYPH_XBOX;   // Legion Go's face buttons match the Xbox glyphs
     case INPUT_PAD_KIND_DUALSENSE: return INPUT_GLYPH_DUALSENSE;
     case INPUT_PAD_KIND_SWITCH: return INPUT_GLYPH_SWITCH;
     case INPUT_PAD_KIND_STEAMDECK: return INPUT_GLYPH_STEAMDECK;
@@ -214,11 +245,12 @@ int input_glyph_style(void) {
     }
 }
 
-static const char *const pad_kind_names[] = {"none", "xbox", "dualsense", "switch", "steamdeck", "generic"};
+static const char *const pad_kind_names[] = {"none", "xbox", "dualsense", "switch", "steamdeck", "generic",
+                                              "legiongo"};
 static const char *const glyph_style_names[] = {"auto", "xbox", "dualsense", "switch", "steamdeck", "generic"};
 
 const char *input_pad_kind_name(int kind) {
-    return kind >= INPUT_PAD_KIND_NONE && kind <= INPUT_PAD_KIND_GENERIC ? pad_kind_names[kind] : "none";
+    return kind >= INPUT_PAD_KIND_NONE && kind <= INPUT_PAD_KIND_LEGIONGO ? pad_kind_names[kind] : "none";
 }
 
 const char *input_glyph_style_name(int style) {
@@ -645,7 +677,8 @@ static void pad_open_dev(int d, SDL_JoystickID id) {
     }
     int type = (int)SDL_GetGamepadType(g);
     int vendor = (int)SDL_GetGamepadVendor(g), product = (int)SDL_GetGamepadProduct(g);
-    int kind = pad_kind_map(type, vendor, product);
+    const char *name = SDL_GetGamepadName(g);
+    int kind = pad_kind_map(type, vendor, product, name);
     __atomic_store_n(&pad_devs[d].sdl_type, type, __ATOMIC_RELAXED);
     __atomic_store_n(&pad_devs[d].vendor, vendor, __ATOMIC_RELAXED);
     __atomic_store_n(&pad_devs[d].product, product, __ATOMIC_RELAXED);
@@ -657,7 +690,7 @@ static void pad_open_dev(int d, SDL_JoystickID id) {
         __atomic_store_n(&pad_kind, kind, __ATOMIC_RELAXED);
     }
     __atomic_store_n(&pad_devs[d].id, id, __ATOMIC_RELEASE);
-    pad_log("opened", SDL_GetGamepadName(g), type, vendor, product, kind, input_glyph_style());
+    pad_log("opened", name, type, vendor, product, kind, input_glyph_style());
     if (gfx_window_focused() || (cfg_bool("CRAFTED_BACKGROUND_INPUT") && cfg_bool("CRAFTED_ASSUME_FOCUS")))
         pad_resync_dev(d);
 }

@@ -162,14 +162,14 @@ static inline const char *cfg_aniso_canonical(const char *v) {
 }
 
 // CRAFTED_GLYPHS: the controller button icons drawn on screen. Canonical values: auto, xbox, dualsense, switch,
-// steamdeck, generic; aliases are matched without case (xboxone/xinput -> xbox; ps/ps4/ps5/playstation/dualshock ->
-// dualsense; nintendo/pro -> switch; deck/valve -> steamdeck; none -> generic). Empty or unknown -> "auto".
-// The renderer/substitution mode is CFG_GLYPHS_AUTO / XBOX / DUALSENSE / SWITCH / STEAMDECK / GENERIC.
+// steamdeck, legiongo, generic; aliases are matched without case (xboxone/xinput -> xbox; ps/ps4/ps5/playstation/dualshock ->
+// dualsense; nintendo/pro -> switch; deck/valve -> steamdeck; legion/legiongo2/lenovo -> legiongo; none -> generic). Empty or unknown -> "auto".
+// The renderer/substitution mode is CFG_GLYPHS_AUTO / XBOX / DUALSENSE / SWITCH / STEAMDECK / GENERIC / LEGIONGO.
 #ifndef CFG_GLYPHS_ENUM_DEFINED
 #define CFG_GLYPHS_ENUM_DEFINED
 enum {
     CFG_GLYPHS_AUTO = 0, CFG_GLYPHS_XBOX, CFG_GLYPHS_DUALSENSE, CFG_GLYPHS_SWITCH, CFG_GLYPHS_STEAMDECK,
-    CFG_GLYPHS_GENERIC,
+    CFG_GLYPHS_GENERIC, CFG_GLYPHS_LEGIONGO,
 };
 #endif
 static inline const char *cfg_glyphs_canonical(const char *v) {
@@ -180,6 +180,8 @@ static inline const char *cfg_glyphs_canonical(const char *v) {
         return "dualsense";
     if (cfg_ci_eq(v, "switch") || cfg_ci_eq(v, "nintendo") || cfg_ci_eq(v, "pro")) return "switch";
     if (cfg_ci_eq(v, "steamdeck") || cfg_ci_eq(v, "deck") || cfg_ci_eq(v, "valve")) return "steamdeck";
+    if (cfg_ci_eq(v, "legiongo") || cfg_ci_eq(v, "legion") || cfg_ci_eq(v, "legiongo2") || cfg_ci_eq(v, "lenovo"))
+        return "legiongo";
     if (cfg_ci_eq(v, "generic") || cfg_ci_eq(v, "none")) return "generic";
     return "auto";
 }
@@ -189,6 +191,7 @@ static inline int cfg_glyphs_mode(const char *v) {
     if (cfg_ci_eq(c, "dualsense")) return CFG_GLYPHS_DUALSENSE;
     if (cfg_ci_eq(c, "switch")) return CFG_GLYPHS_SWITCH;
     if (cfg_ci_eq(c, "steamdeck")) return CFG_GLYPHS_STEAMDECK;
+    if (cfg_ci_eq(c, "legiongo")) return CFG_GLYPHS_LEGIONGO;
     if (cfg_ci_eq(c, "generic")) return CFG_GLYPHS_GENERIC;
     return CFG_GLYPHS_AUTO;
 }

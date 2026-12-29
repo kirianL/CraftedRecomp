@@ -2050,3 +2050,51 @@ other controllers, and expose live `CRAFTED_HD_RUMBLE` (`auto`/`off`) in F1 and 
 - Integrity: 12/12 Python tests, `build_shaders.py --check` RC 0, `build_glyphs.py --check` OK (85 masks),
   `--selftest` and `--probe-loader` 0 failures, Blood `0.0.22` `25/25 passed`, `CRAFTED_DESWIZZLE=check`
   0 differ, `CRAFTED_BIND_INC=check` 0 mismatches, `tools/check_content.py` RC 0, `git diff --check` RC 0.
+
+## Phase D results (2026-12-28, Input, Glyphs, Legion Go, and Ultrawide Polish)
+
+Objective: add Lenovo Legion Go / Legion Go 2 SDL detection and clean-room glyph set, full mouse
+navigation in the F1 overlay, remaining glyph atlas probe coverage, and a time-boxed 1.0.1 audit of
+cutscene 16:9 pillarboxing plus 21:9/32:9 side-culling and HUD checks.
+
+### Input, Legion Go, and F1 mouse navigation
+
+- `runtime/input.h`, `runtime/input.c`: added `INPUT_PAD_LEGIONGO` with automatic SDL detection for
+  Lenovo Legion Go / Legion Go 2 (Lenovo VID `0x17EF` PIDs and `"Legion Go"` / `"Legion Controller"`
+  names, preserving Xbox fallback in generic XInput mode).
+- `runtime/menu.c`: full mouse navigation in the `F1` overlay (tab/row/button hover highlight, left-click
+  to select tabs, activate buttons, or step values forward, right-click to step backward, mouse wheel
+  scrolling on long lists) without interfering with gamepad play.
+
+### Clean-room `legiongo` glyph set and atlas coverage
+
+- `tools/build_glyphs.py`, `runtime/assets/glyphs/legiongo/`, `runtime/vk_glyphs_data.h`,
+  `runtime/vk_glyphs.h`, `runtime/vk_glyphs.c`: generated 17 clean-room procedural `legiongo` masks
+  (`102` total masks across all sets; `tools/build_glyphs.py --check` RC `0`) and wired `legiongo`
+  (aliases `legion`, `legiongo2`, `lenovo`) plus `INPUT_PAD_LEGIONGO` mapping in `vk_glyphs.c`, keeping
+  `0` GPU cost in `switch` mode.
+- `runtime/cfg.h`, `runtime/settings_schema.c`, `runtime/ui_locale.h`, `tests/launcher/prefs_test.c`:
+  added `Legion Go` choice to `CRAFTED_GLYPHS` in `F1 -> Controls` and the launcher (`379` launcher keys,
+  `230` runtime keys, `0/0/0/0` errors).
+
+### Ultrawide cutscene pillarbox audit (NO-GO) and 21:9 / 32:9 verification
+
+- Clean-room 1.0.1 cutscene signal probe (`C:\research\phaseD\cutprobe.log`) inspected runtime demo/cutscene
+  state flags across title, map, stage select, intro, and gameplay; within the 25-minute time-box, no
+  zero-false-positive cutscene-only flag was isolated, so `CRAFTED_CUTSCENE_PILLARBOX` is closed as
+  **NO-GO** (no fragile toggle added).
+- Captured 9-screen sets (`title`, `map`, `stage`, `shades`, `intro`, `level_a`, `level_b`, `level_c`,
+  `pause`) in both `21:9` (`C:\research\phaseD\shots_uw219`) and `32:9` (`C:\research\phaseD\shots_uw329`)
+  with `0` Vulkan/shader errors.
+
+### Gate D verification
+
+- Build: `yoshi_game.exe` and `CraftedRecomp.exe` 0 warnings.
+- Live `CRAFTED_GLYPHS=legiongo` run (950 frames, 1080p): `RC=0`, confirmed `glyphs: first match: font
+  atlas 1024x1024 R8 hash 99d9d32661ca8d31, style legiongo, 1 cell(s) replaced`, `0` errors.
+- Integrity: 12/12 Python tests (`prefs_test.py` `379/230` keys `0/0/0/0`, `hd_rumble_test.py`,
+  `precompile_shaders_test.py`, `nvn_tex_test.py`, `diag_bundle_test.py`, `game_profile*`, `xlate_smoke.py`,
+  `extract_test.py`, `audit_exefs_test.py`, `hostenv_test.py`, `check_content_test.py`),
+  `build_shaders.py --check` RC 0, `build_glyphs.py --check` OK (102 masks), `--selftest` and
+  `--probe-loader` 0 failures, Blood `0.0.22` `25/25 passed`, `CRAFTED_DESWIZZLE=check` `5,120` regions
+  `0 differ`, `CRAFTED_BIND_INC=check` `0 mismatches`, `tools/check_content.py` RC 0, `git diff --check` RC 0.

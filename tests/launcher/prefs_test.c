@@ -242,15 +242,17 @@ int main(int argc, char **argv) {
         {"none", "generic", CFG_GLYPHS_GENERIC}, {"None", "generic", CFG_GLYPHS_GENERIC},
         {"NONE", "generic", CFG_GLYPHS_GENERIC},
         {"unknown", "auto", CFG_GLYPHS_AUTO}, {"banana", "auto", CFG_GLYPHS_AUTO},
+        {"legiongo", "legiongo", CFG_GLYPHS_LEGIONGO}, {"legion", "legiongo", CFG_GLYPHS_LEGIONGO},
+        {"legiongo2", "legiongo", CFG_GLYPHS_LEGIONGO}, {"lenovo", "legiongo", CFG_GLYPHS_LEGIONGO},
         {"xbox one", "auto", CFG_GLYPHS_AUTO}, {"123", "auto", CFG_GLYPHS_AUTO},
     };
     for (unsigned i = 0; i < sizeof glyph_cfg_cases / sizeof *glyph_cfg_cases; i++) {
         CHECK(!strcmp(cfg_glyphs_canonical(glyph_cfg_cases[i].in), glyph_cfg_cases[i].canon));
         CHECK(cfg_glyphs_mode(glyph_cfg_cases[i].in) == glyph_cfg_cases[i].mode);
     }
-    // The F1 schema row and its six choices, on the Controls tab, applied with ON_APPLY and no restart
-    static const char *const glyph_values[6] = {"auto", "xbox", "dualsense", "switch", "steamdeck", "generic"};
-    static const char *const glyph_names[6] = {"Auto", "Xbox", "DualSense", "Switch", "Steam Deck", "Generic"};
+    // The F1 schema row and its seven choices, on the Controls tab, applied with ON_APPLY and no restart
+    static const char *const glyph_values[7] = {"auto", "xbox", "dualsense", "switch", "steamdeck", "legiongo", "generic"};
+    static const char *const glyph_names[7] = {"Auto", "Xbox", "DualSense", "Switch", "Steam Deck", "Legion Go", "Generic"};
     const Row *glyph_row = NULL;
     int glyph_schema_row = -1;
     for (int k = 0; k < settings_tabs[TAB_CONTROLS].n; k++)
@@ -263,7 +265,7 @@ int main(int argc, char **argv) {
     CHECK(settings_tabs[TAB_CONTROLS].n <= ROWS_MAX &&
           !strcmp(settings_tabs[TAB_CONTROLS].rows[settings_tabs[TAB_CONTROLS].n - 1].label, "Restore defaults"));
     if (glyph_row) {
-        CHECK(!strcmp(glyph_row->label, "Button glyphs") && glyph_row->choices == glyphs_choices && glyph_row->n == 6);
+        CHECK(!strcmp(glyph_row->label, "Button glyphs") && glyph_row->choices == glyphs_choices && glyph_row->n == 7);
         CHECK(!glyph_row->restart && !glyph_row->apply && !glyph_row->act && glyph_row->bind == 0);
         CHECK(strstr(glyph_row->desc, "Chooses the button icons shown on screen. ") != NULL);
         CHECK(strstr(glyph_row->desc, "Auto follows the connected controller; Switch keeps the original icons. ") != NULL);
@@ -303,7 +305,7 @@ int main(int argc, char **argv) {
     prefs_load();
     pos = -1, cnt = 0;
     prefs_position(3, glyph, &pos, &cnt);
-    CHECK(pos == 0 && cnt == 6 && !strcmp(prefs_value(3, glyph, b, sizeof b), "Auto") && !prefs_pending(3, glyph));
+    CHECK(pos == 0 && cnt == 7 && !strcmp(prefs_value(3, glyph, b, sizeof b), "Auto") && !prefs_pending(3, glyph));
     char gh[600];
     const char *ghelp = prefs_help(3, glyph, gh, sizeof gh);
     CHECK(strstr(ghelp, "Chooses the button icons shown on screen.") &&
@@ -317,6 +319,8 @@ int main(int argc, char **argv) {
     prefs_step(3, glyph, 1, 0);
     CHECK(!strcmp(prefs_value(3, glyph, b, sizeof b), "Steam Deck") && prefs_pending(3, glyph));
     prefs_step(3, glyph, 1, 0);
+    CHECK(!strcmp(prefs_value(3, glyph, b, sizeof b), "Legion Go") && prefs_pending(3, glyph));
+    prefs_step(3, glyph, 1, 0);
     CHECK(!strcmp(prefs_value(3, glyph, b, sizeof b), "Generic") && prefs_pending(3, glyph));
     prefs_step(3, glyph, 1, 0);   // already at the last choice: stays Generic
     CHECK(!strcmp(prefs_value(3, glyph, b, sizeof b), "Generic") && prefs_pending(3, glyph));
@@ -324,7 +328,8 @@ int main(int argc, char **argv) {
     CHECK(!strcmp(prefs_value(3, glyph, b, sizeof b), "Auto") && !prefs_pending(3, glyph));
     prefs_step(3, glyph, -1, 1);  // wrap back to Generic
     CHECK(!strcmp(prefs_value(3, glyph, b, sizeof b), "Generic") && prefs_pending(3, glyph));
-    prefs_step(3, glyph, -1, 0);   // Generic -> Steam Deck
+    prefs_step(3, glyph, -1, 0);   // Generic -> Legion Go
+    prefs_step(3, glyph, -1, 0);   // Legion Go -> Steam Deck
     prefs_step(3, glyph, -1, 0);
     prefs_step(3, glyph, -1, 0);
     prefs_step(3, glyph, -1, 0);
@@ -340,8 +345,9 @@ int main(int argc, char **argv) {
     txt = NULL;
     prefs_load();   // persists across a fresh load
     prefs_position(3, glyph, &pos, &cnt);
-    CHECK(pos == 3 && cnt == 6 && !strcmp(prefs_value(3, glyph, b, sizeof b), "Switch") && !prefs_pending(3, glyph));
+    CHECK(pos == 3 && cnt == 7 && !strcmp(prefs_value(3, glyph, b, sizeof b), "Switch") && !prefs_pending(3, glyph));
     prefs_step(3, glyph, 1, 0);   // Switch -> Steam Deck
+    prefs_step(3, glyph, 1, 0);   // -> Legion Go
     prefs_step(3, glyph, 1, 0);   // -> Generic
     CHECK(prefs_pending(3, glyph) && prefs_pending_count() == 1 && prefs_apply() == 1 && prefs_pending_count() == 0);
     txt = read_file(p, NULL);
@@ -360,7 +366,9 @@ int main(int argc, char **argv) {
         {"glyphs = PlayStation\n", "DualSense", 2}, {"glyphs = DualShock\n", "DualSense", 2},
         {"glyphs = switch\n", "Switch", 3}, {"glyphs = NINTENDO\n", "Switch", 3}, {"glyphs = pro\n", "Switch", 3},
         {"glyphs = steamdeck\n", "Steam Deck", 4}, {"glyphs = deck\n", "Steam Deck", 4},
-        {"glyphs = VALVE\n", "Steam Deck", 4}, {"glyphs = generic\n", "Generic", 5}, {"glyphs = NONE\n", "Generic", 5},
+        {"glyphs = VALVE\n", "Steam Deck", 4}, {"glyphs = legiongo\n", "Legion Go", 5},
+        {"glyphs = legion\n", "Legion Go", 5}, {"glyphs = lenovo\n", "Legion Go", 5},
+        {"glyphs = generic\n", "Generic", 6}, {"glyphs = NONE\n", "Generic", 6},
     };
     for (unsigned i = 0; i < sizeof glyph_ini_cases / sizeof *glyph_ini_cases; i++) {
         char ini[160];
@@ -368,7 +376,7 @@ int main(int argc, char **argv) {
         CHECK(!write_file_atomic(p, ini, (size_t)len));
         prefs_load();
         prefs_position(3, glyph, &pos, &cnt);
-        CHECK(pos == glyph_ini_cases[i].idx && cnt == 6 && !prefs_pending(3, glyph) &&
+        CHECK(pos == glyph_ini_cases[i].idx && cnt == 7 && !prefs_pending(3, glyph) &&
               !strcmp(prefs_value(3, glyph, b, sizeof b), glyph_ini_cases[i].label));
     }
     // An alias shows its canonical choice, stepping back to it clears the change, and Apply writes the canonical value
@@ -377,7 +385,7 @@ int main(int argc, char **argv) {
         CHECK(!write_file_atomic(p, ini, strlen(ini)));
         prefs_load();
         prefs_position(3, glyph, &pos, &cnt);
-        CHECK(pos == 2 && cnt == 6 && !strcmp(prefs_value(3, glyph, b, sizeof b), "DualSense") && !prefs_pending(3, glyph));
+        CHECK(pos == 2 && cnt == 7 && !strcmp(prefs_value(3, glyph, b, sizeof b), "DualSense") && !prefs_pending(3, glyph));
         prefs_step(3, glyph, -1, 0);
         CHECK(prefs_pending(3, glyph) && !strcmp(prefs_value(3, glyph, b, sizeof b), "Xbox"));
         prefs_step(3, glyph, 1, 0);
@@ -404,7 +412,7 @@ int main(int argc, char **argv) {
         CHECK(!write_file_atomic(p, ini, strlen(ini)));
         prefs_load();
         prefs_position(3, glyph, &pos, &cnt);
-        CHECK(pos == 5 && !strcmp(prefs_value(3, glyph, b, sizeof b), "Generic"));
+        CHECK(pos == 6 && !strcmp(prefs_value(3, glyph, b, sizeof b), "Generic"));
         prefs_step(3, glyph, -1, 0);   // Generic -> Steam Deck
         CHECK(prefs_pending(3, glyph));
         prefs_reset_tab(3);

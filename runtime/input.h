@@ -118,9 +118,11 @@ void input_bind_text(int dev, int32_t packed, char *buf, size_t cap, int max_cha
 // "L / R"), the keys Q / E without one. At most as wide as "Q / E", which fits beside the Debug tab.
 const char *input_shoulder_text(void);
 // ---- gamepad kind and glyph style: which pad is open, and which controller glyphs the host shows
-// The physical kind of the open gamepad (input_pad_kind): NONE with no pad, GENERIC for an unclassified one.
+// The physical kind of the open gamepad (input_pad_kind): NONE with no pad, GENERIC for an unclassified one, and
+// LEGIONGO for a Lenovo Legion Go / Legion Go 2 controller (detected by Lenovo's USB IDs or its name; in generic
+// XInput mode without those identifiers it reports as XBOX). Legion Go uses the Xbox glyph style in auto mode.
 enum { INPUT_PAD_KIND_NONE = 0, INPUT_PAD_KIND_XBOX, INPUT_PAD_KIND_DUALSENSE, INPUT_PAD_KIND_SWITCH,
-       INPUT_PAD_KIND_STEAMDECK, INPUT_PAD_KIND_GENERIC };
+       INPUT_PAD_KIND_STEAMDECK, INPUT_PAD_KIND_GENERIC, INPUT_PAD_KIND_LEGIONGO };
 // The glyph style in effect (input_glyph_style): CRAFTED_GLYPHS, or AUTO to follow the open gamepad (Switch
 // glyphs with no gamepad). The resolved style is never AUTO.
 enum { INPUT_GLYPH_AUTO = 0, INPUT_GLYPH_XBOX, INPUT_GLYPH_DUALSENSE, INPUT_GLYPH_SWITCH, INPUT_GLYPH_STEAMDECK,
@@ -131,10 +133,11 @@ int input_pad_kind(void);
 // Any thread: the glyph style in effect, never AUTO. Reads CRAFTED_GLYPHS on every call: auto, xbox, dualsense,
 // switch, steamdeck, generic (any case; aliases xboxone/xinput, ps/ps4/ps5/playstation/dualshock,
 // nintendo/pro, deck/valve, none); empty or unknown is auto. With auto, an open gamepad gives its kind's style
-// (GENERIC when unclassified), and no gamepad gives SWITCH. A manual value wins with or without a gamepad.
+// (GENERIC when unclassified, XBOX for a Legion Go), and no gamepad gives SWITCH. A manual value wins with or without
+// a gamepad.
 int input_glyph_style(void);
-// The names used in logs and settings: "none", "xbox", "dualsense", "switch", "steamdeck", "generic"; and
-// "auto" for INPUT_GLYPH_AUTO, else the same names. Never NULL.
+// The names used in logs and settings: "none", "xbox", "dualsense", "switch", "steamdeck", "generic", "legiongo";
+// and "auto" for INPUT_GLYPH_AUTO, else the same names. Never NULL.
 const char *input_pad_kind_name(int kind);
 const char *input_glyph_style_name(int style);
 // Window thread: the Switch buttons and stick directions (NpadButton bits, the stick directions from bit 16) a key or

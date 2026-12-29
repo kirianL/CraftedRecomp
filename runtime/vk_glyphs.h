@@ -10,7 +10,13 @@
 #pragma once
 #include <stdint.h>
 
-// Effective glyph style (INPUT_GLYPH_* from input.h), never AUTO; safe from any thread.
+// Style value of the dedicated Legion Go glyph row (vk_glyph_masks row 5: xbox, dualsense, switch, steamdeck,
+// generic, legiongo). It is the next INPUT_GLYPH_* value after INPUT_GLYPH_GENERIC; vk_glyphs_style() returns it
+// for CRAFTED_GLYPHS=legiongo (aliases legion, legiongo2, lenovo) and for AUTO with an INPUT_PAD_KIND_LEGIONGO pad,
+// so the set works whether or not runtime/input.h carries its own INPUT_GLYPH_LEGIONGO enumerator.
+#define VK_GLYPH_STYLE_LEGIONGO 6
+
+// Effective glyph style (INPUT_GLYPH_* from input.h, or VK_GLYPH_STYLE_LEGIONGO), never AUTO; safe from any thread.
 int vk_glyphs_style(void);
 
 // Linear (CPU-deswizzled) level 0 of the font atlas, edited in place for the effective style: every recognized

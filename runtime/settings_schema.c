@@ -69,7 +69,7 @@ const Choice onoff_choices[] = {{"on", "On"}, {"off", "Off"}};
 // CRAFTED_GLYPHS: the controller button icons drawn on screen, read live
 const Choice glyphs_choices[] = {
     {"auto", "Auto"}, {"xbox", "Xbox"}, {"dualsense", "DualSense"}, {"switch", "Switch"},
-    {"steamdeck", "Steam Deck"}, {"generic", "Generic"},
+    {"steamdeck", "Steam Deck"}, {"legiongo", "Legion Go"}, {"generic", "Generic"},
 };
 // CRAFTED_P2_INPUT: how Player 2 is controlled, read live
 const Choice p2_input_choices[] = {

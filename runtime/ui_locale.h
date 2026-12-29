@@ -182,6 +182,7 @@ static const LocaleEntry locale_table[] = {
     {"choice.dualsense", "DualSense", "DualSense"},
     {"choice.switch", "Switch", "Switch"},
     {"choice.steamdeck", "Steam Deck", "Steam Deck"},
+    {"choice.legiongo", "Legion Go", "Legion Go"},
     {"choice.strong", "Strong", "Fuerte"},
     {"choice.bilinear", "Bilinear (game)", "Bilineal (juego)"},
     {"choice.sharp_off", "0 (off)", "0 (desactivado)"},
