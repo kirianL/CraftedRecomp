@@ -457,6 +457,19 @@ int vk_scene_upscale(VkCommandBuffer cb, uint64_t fence, VkImage src, VkImageVie
     VkCtx *c = vk_ctx();
     int eng = engine();
     const char *name = engine_name(eng);
+    // No temporal pass without a real spatial upscale. At scene scale 100% or above the 3D picture already fills the
+    // output (1913x1080 in 1920x1080 at 16:9, 2552x1080 in 2560x1080 at 21:9; 150% is larger still), so there is nothing
+    // to upscale, while the motion vectors carry the camera's motion only (top of this file): the history then smears
+    // everything that moves on its own (eggs, Yoshi, enemies) while the faster it moves the further the ghost trails.
+    // Leave that frame to the game's own bilinear upscale (or the SMAA blit in upscale_draw), as at supersampling.
+    const float min_up = 1.05f;
+    if ((float)ow < (float)w * min_up || (float)oh < (float)h * min_up) {
+        static volatile int32_t logged;
+        if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+            rt_log("vk: %s bypassed: the 3D picture %ux%u is not meaningfully smaller than the %ux%u output "
+                   "(near-native or supersampled); no temporal pass", name, w, h, ow, oh);
+        return 0;
+    }
     plat_mutex_lock(&lock);
     if (!S.tried) init(c);
     // The first frame (or one after the scene changed size) is not jittered and has no camera: it is upscaled without

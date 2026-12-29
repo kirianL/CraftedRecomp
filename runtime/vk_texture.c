@@ -2268,6 +2268,14 @@ static Tex *slot_resolve(TexSlot *s, view_t *view, int *has_view, uint32_t pos) 
             if (same_but_swizzle(&p->key, &k)) { e = p; break; }
         }
         if (!e) e = any ? any : own;
+        // No other live entry took the slot: the released entry with the slot's own key keeps it, as its image holds
+        // what was last written through that descriptor. Using it again takes it back into use (as entry_find does
+        // for a key lookup), so takeback_storage runs: when the CPU rewrote this storage after a GPU write (the
+        // streamer or the game putting another texture of the same descriptor there, takeback_storage's comment),
+        // the old image holds another texture's texels and going back to the storage uploads the new content at the
+        // next freshness check. Without this, a slot that was not registered again sampled the old image for good.
+        // Only outside a chunked scan: there the entry's revival op comes from the scan (live_at, vk_texture_revive).
+        if (e == own && own && own->released && pos == UINT32_MAX) entry_live(own);
     }
     TexSlot copy;   // entry_of may release the lock (a chunk's wait), and a registration then moves tslots
     if (!e && s->t.mem) copy = *s, s = &copy, e = entry_of(&s->t);
