@@ -26,8 +26,8 @@ Screenshots captured from the standalone SDL3 launcher (`CraftedRecomp.exe`) wit
 
 ### Frame Rate and Pacing
 - Native 60 FPS default pacing plus fixed engine step modes at `120`, `144`, `165`, `240`, `Display` refresh rate, and `Unlimited` (variable delta).
-- Bounded clock debt and a 1/30 s frame-time cap prevent fast-forwarding after heavy frames.
-- Frame rates above 60 FPS remain labeled **Experimental** while full-campaign timing audits continue.
+- Bounded clock debt, a 1/30 s frame-time cap, and direct fixed-step writes to `ENGINE_NEW_FRC_AVG_TIME` (`UEngine + 0xbe0`, `BLEND = 0.0f`) prevent fast-forwarding and per-tick jitter in high frame rate modes.
+- Frame rates above 60 FPS remain labeled **Experimental** until all four timing gates (jump, flutter, cutscene wipe, and loading audio) are verified within `1.0%` at `60`, `144`, and `240 FPS`.
 
 ### Display and Camera
 - Aspect ratios: `Auto`, `16:9`, `16:10`, `21:9`, and `32:9`.
@@ -35,11 +35,12 @@ Screenshots captured from the standalone SDL3 launcher (`CraftedRecomp.exe`) wit
 - Live `Camera width` slider (`75%` to `150%`, default `100%`) in F1 Display and the launcher.
 
 ### Graphics, Upscaling, and VRAM
-- Vulkan 1.3 renderer with AMD FSR 1, AMD FSR 3.1, and optional NVIDIA DLSS.
+- Vulkan 1.3 renderer with AMD FSR 1, AMD FSR 3.1 (automatically bypassed below `1.05x` scaling so camera-only motion vectors do not smear moving objects near native resolution), and optional NVIDIA DLSS.
 - Anti-aliasing choices: `FXAA` (default), `SMAA 1x` (upstream MIT from `iryoku/smaa`, running after tonemapping and before upscaling and UI), and `Off`.
 - Render scale (`CRAFTED_SCENE_SCALE`) from `50%` up to `200%` with uniform `maxImageDimension2D` clamping and validated `1440p` and `2160p` outputs.
 - Live render toggles for `Shadows`, `Bloom`, `Depth of field` (`Off`, `Native`, `Full`), `Dynamic resolution` (`Off` by default), plus live `Anisotropic filtering` up to `16x` (`Game` default), `Sharpening`, and `Vignette`.
 - GPU tier presets (`Low`, `Balanced`, `High`, `Ultra`, `Steam Deck`, `Custom`) in F1 Graphics and the launcher that never overwrite manual `settings.ini` values on startup.
+- Safe swapchain retirement (`g_retired`) with bounded waits, explicit window minimize/occlude handling, and texture cache slot revival on recycled UE4 streamer memory.
 - Automatic Low VRAM protection (`< 4 GB` GPUs): detects `< 3840 MiB` device-local heaps without affecting 4 GB GPUs, applies a safe Low VRAM profile when no manual graphics settings exist, scales down preventively with hysteresis near the VRAM budget, and shows a friendly localized dialog with structured diagnostics on `VK_ERROR_DEVICE_LOST`.
 
 ### Controls and Localization
@@ -50,7 +51,9 @@ Screenshots captured from the standalone SDL3 launcher (`CraftedRecomp.exe`) wit
 ### Installer, Diagnostics, and Mods
 - Standalone Windows launcher (`CraftedRecomp.exe`) with direct GitHub Releases toolchain downloads, SHA-256 verification, automatic retry, Safe Display (`60 FPS`) recovery, install-time shader precompilation (`TKSPB001`) with progress/ETA/skip/resume, and automatic shader-cache cleanup when the translator version changes.
 - In-game **Report a problem** action in `F1 -> General` that packages a privacy-safe diagnostic `.zip` ready to attach to a GitHub issue.
-- Optional opt-in RomFS mod loader (`CRAFTED_MODS`, disabled by default) scanning `profile/mods/<name>/romfs/` in alphabetical order with strict path traversal protection.
+- Optional opt-in RomFS mod loader (`CRAFTED_MODS`, disabled by default) scanning `profile/mods/<name>/romfs/` in alphabetical order with strict path traversal and symlink protection.
+- Build ID profile detection across the launcher, tooling, and runtime: Update `1.0.1` (`44ae9fd12897c7028bdc393bb0d833d3`) is active and verified; base `1.0.0` (`7253a3bbe715d0922d83a27f62b9e065`) is catalogued and blocked with a localized error in all 6 languages until its offsets are mapped.
+- Updated Linux and Proton packaging scripts (`installer/src/plat_linux.c`, `tools/package_linux.py`, `tools/setup_linux.sh`) and a dedicated `Steam Deck` (`800p 60`) preset shared with Linux defaults.
 
 ## Quick Start and Upgrading
 
@@ -61,9 +64,9 @@ Screenshots captured from the standalone SDL3 launcher (`CraftedRecomp.exe`) wit
 4. Click **Install**. The launcher downloads the pinned toolchain archive directly from GitHub Releases, verifies its SHA-256, extracts your dump, lifts ARM64 code to C, and builds `game/yoshi_game.exe`.
 5. Click **Play**.
 
-### Upgrading from `0.2.x` or `0.3.0`
+### Upgrading from `0.2.x` or `0.3.x`
 - Open your existing `CraftedRecomp.exe`: it checks GitHub Releases quietly on startup and offers **Update Available** / **Install Update** in place.
-- Existing installs keep their saves, extracted game files, `settings.ini`, toolchain, and shader caches.
+- Existing installs keep their saves, extracted game files, `settings.ini`, pinned toolchain archive, and shader caches.
 
 See [`installer/README.md`](installer/README.md) for launcher details.
 
@@ -79,21 +82,24 @@ All numbers below were measured on real hardware (AMD Ryzen 5 4600H, 16 GB RAM, 
 | `0.3.0` 1080p 16:9 unlimited (`smaa`) | 112.5 | 61.5 | 16.25 | 18.18 | 6.11 / 7.32 | 1402 / 3547 (40%) |
 | `0.3.0` 1080p 21:9 60 FIFO (`fxaa`) | 60.0 | 44.0 | 22.75 | 25.16 | 8.49 / 8.78 | 1808 / 3547 (51%) |
 | `0.3.0` 1440p 16:9 60 FIFO (`fxaa`) | 60.0 | 38.1 | 26.25 | 29.01 | 9.76 / 11.08 | 2078 / 3547 (59%) |
+| `0.4.0` (`1bee262`) 1080p 16:9 60 FIFO (`fxaa`) | 60.0 | 47.1 | 21.25 | 23.76 | 4.96 avg | 1439 / 3545 (41%) |
+
+Install-time shader precompilation (`TKSPB001`) extracts all **23,497** unique Maxwell shader stages from `PJ033-Switch.pak` into a **196.5 MiB** per-entry zlib-compressed pack in **211.6 s** on Ryzen 5 4600H (8 workers), cutting cold-run shader prewarm from `17.9 s` to `1.6 s` on GTX 1650 while keeping exact `.use` mask equivalence.
 
 ### System Requirements
-- **Minimum (1080p 60 FPS, FSR 1):** Windows 10 or 11 (64-bit), x86-64 CPU (`x86-64-v3` default with automatic fallback to `x86-64-v2` or baseline `x86-64`), Vulkan 1.3 GPU with 4 GiB VRAM (sub-4 GiB GPUs use the automatic Low VRAM profile on `main`), 8 GB RAM, ~20 GB free disk space, and your own legal `1.0.1` dump and `prod.keys`.
+- **Minimum (1080p 60 FPS, FSR 1):** Windows 10 or 11 (64-bit), x86-64 CPU (`x86-64-v3` default with automatic fallback to `x86-64-v2` or baseline `x86-64`), Vulkan 1.3 GPU with 4 GiB VRAM (sub-4 GiB GPUs automatically use the Low VRAM profile), 8 GB RAM, ~20 GB free disk space, and your own legal `1.0.1` dump and `prod.keys`.
 - **Recommended (1080p 120 FPS / 1440p FSR 3.1 / 4K):** 6+ core AVX2 CPU, 16 GB RAM, Vulkan 1.3+ GPU with 6 to 8 GiB VRAM.
 
 ## Troubleshooting and Reporting Bugs
 
 If you encounter a crash, graphical issue, or performance problem:
 
-1. Press `F1` in-game, open the **General** tab, and select **Report a problem** (or **Informar de un problema** in Spanish).
+1. Press `F1` in-game, open the **General** tab, and select **Report a problem** (localized in all 6 UI languages).
 2. CraftedRecomp saves a timestamped archive in `profile/reports/craftedrecomp-report-YYYYMMDD-HHMMSS.zip` and shows its filename in a non-blocking banner.
 3. Open a [GitHub Issue](https://github.com/kirianL/CraftedRecomp/issues) and attach that `.zip`.
 
 The diagnostic archive uses a strict whitelist and contains only:
-- `system_info.txt` (CraftedRecomp version, OS, CPU/RAM, GPU/driver, VRAM usage and budget, resolution, active preset and settings)
+- `system_info.txt` (CraftedRecomp version, OS, CPU/RAM, GPU/driver, VRAM usage and budget, resolution, active preset, settings, and active mod names only when `CRAFTED_MODS=1`)
 - `settings.ini` (sanitized copy with path and key lines omitted)
 - `logs/` (up to 8 recent `.log`/`.txt` files, capped to the last 512 KiB each)
 - `README_ATTACH.txt` (short EN/ES attachment notes)
@@ -104,11 +110,17 @@ If the game fails to start after a display change, use **Safe Display** in the l
 
 ## Known Issues
 
-- **Experimental label above 60 FPS:** Fixed-step pacing at 240 FPS still exhibits a 1.3% to 2.9% variance on flutter and cutscene timing and a ~35 ms loading audio blip offset, so frame rates above 60 FPS keep the Experimental label.
+- **Experimental label above 60 FPS:** Fixed-step pacing above 60 FPS keeps the Experimental label until all four timing gates (jump, flutter, cutscene wipe, and loading audio) are tabulated within `1.0%` at `60`, `144`, and `240 FPS`.
+- **Base `1.0.0` support:** Build ID `7253a3bbe715d0922d83a27f62b9e065` is recognized and safely blocked (`populated=0`). Only Update `1.0.1` (`44ae9fd12897c7028bdc393bb0d833d3`) is playable right now.
+- **Player count:** Local co-op supports 2 players. Update `1.0.1` hard clamps player count to 2 and uses fixed 2-player UI, animations, ride sockets, and goal demos.
+- **Linux and Proton scripts:** Validated statically on Windows (`py_compile`, `bash -n`, `sh -n`, JSON schema check). Native SteamOS / Bazzite hardware validation remains pending.
+- **Japanese / CJK interface:** Deferred to avoid bundling multi-megabyte CJK fonts into the launcher archive.
+- **Low VRAM hardware confirmation:** Automatic `< 4 GB` detection and preventive scaling were verified with a simulated VRAM cap on a 4 GB GTX 1650; physical 2 to 3 GB GPU confirmation is pending in [Issue #2](https://github.com/kirianL/CraftedRecomp/issues/2).
+- **Focus-loss freeze confirmation:** Verified across repeated fullscreen `mailbox`, borderless `mailbox`, and fullscreen `FIFO` switches on GTX 1650 (`1920x1080 @ 180 Hz`); RTX 4070 Ti (`3440x1440 @ 240 Hz`) confirmation is pending in [Issue #4](https://github.com/kirianL/CraftedRecomp/issues/4).
 - **DLSS on RTX hardware:** DLSS execution on RTX Tensor cores has not been tested on the local GTX 1650; fallback to FSR 1 and the game upscaler at 1440p and 2160p is verified with 0 errors.
 - **Controller glyph coverage:** Observed prompt cells (A/B 56 and 32, Plus 42 and 36, X/Y 42) are replaced; shoulder, trigger, Minus, D-pad, and stick cells remain native Switch icons until additional atlas probes are captured.
-- **Cutscene pillarboxing:** Cutscenes currently render at full width with Hor+ on ultrawide displays; an optional 16:9 cutscene pillarbox toggle is not yet implemented.
-- **DualSense HD Rumble on physical hardware:** DualSense USB 4-channel and Bluetooth HID `0x32` synthesis and packet framing are verified against upstream RenHDrum golden waveforms and protocol tests; live physical DualSense hardware testing is pending while standard per-player SDL vibration is verified on Xbox 360 hardware.
+- **Cutscene pillarboxing:** Cutscenes currently render at full width with Hor+ on ultrawide displays; no zero-false-positive cutscene-only flag was isolated in `1.0.1` within the research time-box.
+- **DualSense HD Rumble on physical hardware:** DualSense USB 4-channel and Bluetooth HID `0x32` synthesis and packet framing are verified against upstream RenHDrum golden waveforms and protocol tests (`54,875` checks, `0` failures); live physical DualSense hardware testing is pending while standard per-player SDL vibration is verified on Xbox 360 hardware.
 - **Supersampling above 100%:** At `CRAFTED_SCENE_SCALE=150` or `200`, FSR 1, FSR 3.1, and DLSS are bypassed because the internal 3D buffer exceeds output dimensions; downscaling is handled by the game's bilinear pass or SMAA blit.
 
 ## Building from Source
@@ -135,6 +147,8 @@ See [`docs/building.md`](docs/building.md) for full prerequisites (MSYS2 CLANG64
 ## Documentation and Credits
 
 - [`docs/building.md`](docs/building.md): source build prerequisites and flags.
+- [`docs/linux-handheld.md`](docs/linux-handheld.md): Steam Deck, Bazzite, Proton, and Linux packaging status.
+- [`docs/releases/0.4.0.md`](docs/releases/0.4.0.md): `v0.4.0` release notes and asset checksums.
 - [`docs/yoshi-port.md`](docs/yoshi-port.md): architecture, independent 1.0.1 discovery notes, and phase benchmarks.
 - [`installer/README.md`](installer/README.md): standalone launcher usage and packaging.
 - [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md): full upstream attributions and licenses.
