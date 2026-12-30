@@ -284,9 +284,9 @@ static void guest_main(Cpu *c) {
     rt_log("boot: ENTER nn::init::Start at %s, main thread %#x", ldr_describe(start, d, sizeof d), handle);
     // nn::init::Start(main thread handle, arguments region, loader_ready, module_inits[, module_finis])
     if (INIT_START_ARGS == 5)
-        rt_call(c, start, 5, (uint64_t)handle, (uint64_t)0, cb_addr[0], cb_addr[1], cb_addr[2]);
+        rt_call_top(c, start, 5, (uint64_t)handle, (uint64_t)0, cb_addr[0], cb_addr[1], cb_addr[2]);
     else
-        rt_call(c, start, 4, (uint64_t)handle, (uint64_t)0, cb_addr[0], cb_addr[1]);
+        rt_call_top(c, start, 4, (uint64_t)handle, (uint64_t)0, cb_addr[0], cb_addr[1]);
     rt_fatal("boot: nn::init::Start returned");
 }
 

@@ -139,6 +139,8 @@ uint64_t rt_call(Cpu *c, uint64_t fn, int n, ...);         // host -> guest, sec
                                                            // as uint64_t: cast every argument. Seals the dispatch
                                                            // table on first use. Sets x30 = RT_RET_HOST, restores
                                                            // x30 and pc, returns x0. Does not touch sp
+uint64_t rt_call_top(Cpu *c, uint64_t fn, int n, ...);     // top-level guest entry (thread/fiber/main): does not
+                                                           // raise host_depth
 #define RT_RET_HOST 0x70200ff000ull                        // x30 sentinel inside the host-function window; a jump to
                                                            // it is a named fatal
 
@@ -255,8 +257,9 @@ void kern_core_back(int *away);
 void kern_checkpoint(void);                                // preemption point, at every SVC and indirect call
 // A preempt request is pending for the thread (Cpu.thread): its RtThread starts with the flag (kernel.c).
 static inline int kern_preempt_pending(const void *thread) { return __atomic_load_n((const int *)thread, __ATOMIC_RELAXED); }
-// Set once before guest threads start (CRAFTED_CORE_DIAG, CRAFTED_ASYNC_PREEMPT): host calls (hostfn.c) and SVCs (svc.c) count their depth in
-// the thread's second int, so the kernel knows whether a core owner runs game code at the top level.
+// Set once before guest threads start (CRAFTED_CORE_DIAG, CRAFTED_ASYNC_PREEMPT, CRAFTED_STALL_RECOVER): blocking
+// host calls (hostfn.c nvn_blocking_begin) and nested host -> guest calls (rt_call) count their depth in the
+// thread's second int; non-blocking host overrides and SVCs stay outside the lifted code range [g_gen_lo, g_gen_hi].
 extern int kern_host_track;
 static inline int *kern_host_depth(void *thread) { return (int *)thread + 1; }
 void kern_host_left(void *thread);                         // back at depth 0 with a preempt request pending

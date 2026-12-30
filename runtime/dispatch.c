@@ -185,7 +185,7 @@ GuestFn rt_dispatch_lookup(uint64_t pc) {
 // that is followed: their entries are dropped when a site deeper or equal on the guest stack arms, or when a landing
 // unwinds past them.
 #define SJ_MAX 32
-typedef struct { uint32_t n; struct { uint64_t ret, sp; RtSetjmp *s; } e[SJ_MAX]; } SjTable;
+typedef struct { uint32_t n; struct { uint64_t ret, sp; RtSetjmp *s; int host_depth; } e[SJ_MAX]; } SjTable;
 _Static_assert(sizeof(PlatJmp) <= sizeof(((RtSetjmp *)0)->jmp), "RtSetjmp holds a PlatJmp");
 
 void rt_sj_arm(Cpu *c, RtSetjmp *s, uint64_t ret) {
@@ -206,6 +206,8 @@ void rt_sj_arm(Cpu *c, RtSetjmp *s, uint64_t ret) {
     t->e[n].ret = ret;
     t->e[n].sp = c->sp;
     t->e[n].s = s;
+    t->e[n].host_depth =
+        (kern_host_track && c->thread) ? __atomic_load_n(kern_host_depth(c->thread), __ATOMIC_RELAXED) : 0;
     t->n = n + 1;
 }
 
@@ -218,10 +220,12 @@ static void rt_sj_land(Cpu *c) {
     for (uint32_t i = t->n; i-- > 0;) {
         if (t->e[i].ret != c->pc || t->e[i].sp != c->sp) continue;
         RtSetjmp *s = t->e[i].s;
+        int hd = t->e[i].host_depth;
         uint32_t n = 0;
         for (uint32_t k = 0; k < t->n; k++)
             if (t->e[k].sp >= c->sp) t->e[n++] = t->e[k];
         t->n = n;
+        if (kern_host_track && c->thread) __atomic_store_n(kern_host_depth(c->thread), hd, __ATOMIC_RELAXED);
         plat_jmp_go((PlatJmp *)(void *)s->jmp);
     }
 }

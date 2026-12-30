@@ -419,6 +419,27 @@ static int stall_recover_on(void) {
     return v;
 }
 
+// How long a core waiter may keep trying (yield and kick) before the stall watchdog settles it with the longer
+// per-owner backoff in core_take. CRAFTED_CORE_STALL_MS, default 16.
+static uint64_t core_stall_ns(void) {
+    static int64_t v = -1;
+    if (v < 0) {
+        if (!stall_recover_on()) {
+            v = 0;
+        } else {
+            const char *e = cfg_get("CRAFTED_CORE_STALL_MS");
+            int64_t ms = (e && *e) ? atoll(e) : 16;
+            if (ms <= 0) v = 0;
+            else {
+                if (ms < 1) ms = 1;
+                if (ms > 5000) ms = 5000;
+                v = (uint64_t)ms * 1000000ull;
+            }
+        }
+    }
+    return (uint64_t)v;
+}
+
 static void ap_init(void) {
     if (g_ap >= 0) return;
     const char *e = cfg_value("CRAFTED_ASYNC_PREEMPT");
@@ -974,12 +995,21 @@ static void core_put(RtThread *t) {
     core_grant(c);
 }
 
+// Whether owner o on core c can move immediately to another core that is currently free (holding G).
+static int core_can_migrate(const RtThread *o, int c) {
+    if (focus_paused) return 0;
+    for (int i = 0; i < NCORE; i++)
+        if (i != c && !g_core_owner[i] && core_allowed(o, i)) return 1;
+    return 0;
+}
+
 // Whether a waiter better than t may run on core c.
 static int core_better_waiter(const RtThread *t, int c) {
     if (focus_paused) return 1;
     int tp = prio_of(t);
+    int can_mig = core_can_migrate(t, c);
     for (const RtThread *w = g_core_wait; w; w = w->cnext)
-        if (core_allowed(w, c) && prio_of(w) < tp) return 1;
+        if (core_allowed(w, c) && (prio_of(w) < tp || can_mig)) return 1;
     return 0;
 }
 
@@ -1001,12 +1031,18 @@ static void core_kick(void) {
         wp[i] = pp;
     }
     for (int k = 0; k < n && claimed != (1 << NCORE) - 1; k++) {
-        int v = -1;
+        int v = -1, v_mig = 0;
         for (int i = 0; i < NCORE; i++) {
             RtThread *o = g_core_owner[i];
-            if ((claimed >> i & 1) || !core_allowed(w[k], i) || !o || op[i] <= wp[k]) continue;
+            if ((claimed >> i & 1) || !core_allowed(w[k], i) || !o) continue;
+            int mig = core_can_migrate(o, i);
+            if (op[i] <= wp[k] && !mig) continue;
             RtThread *b = v < 0 ? NULL : g_core_owner[v];
-            if (!b || op[i] > op[v] || (op[i] == op[v] && o->preempt && !b->preempt)) v = i;
+            if (!b || (mig && !v_mig) ||
+                (mig == v_mig && (op[i] > op[v] || (op[i] == op[v] && o->preempt && !b->preempt)))) {
+                v = i;
+                v_mig = mig;
+            }
         }
         if (v < 0) continue;
         claimed |= 1 << v;
@@ -1089,11 +1125,41 @@ static void core_take(RtThread *t) {
         if (poll) kspin(&t->cur_core, 0, poll);
     }
     int sampled = 0;
+    uint64_t stall_ns = (!g_ap_int && g_ap > 0 && g_gen_lo < g_gen_hi) ? core_stall_ns() : 0;
+    uint64_t stall_t0 = 0;
+    uint32_t stall_backoff = 2;
     while (t->cur_core < 0) {
+        if (focus_paused) {
+            stall_t0 = 0;
+            stall_backoff = 2;
+            plat_cond_wait(&focus_cv, &G);
+            continue;
+        }
         uint32_t ms = 0;   // 0: until signalled
         if (g_ap_int && ap_try(t) != AP_NONE) ms = 1;   // the owner keeps its core: again in a millisecond
+        else if (stall_ns) {
+            uint64_t now = kern_now_ns();
+            if (!stall_t0) stall_t0 = now;
+            uint64_t waited = now - stall_t0;
+            if (waited < stall_ns) {
+                uint64_t rem_ms = (stall_ns - waited + 999999) / 1000000;
+                ms = rem_ms ? (uint32_t)rem_ms : 1;
+            } else {
+                if (!t->target || t->target->cur_core < 0 || !t->target->preempt) core_kick();
+                int ar = ap_try(t);
+                if (ar == AP_SENT) {
+                    ms = 2;
+                    stall_backoff = 2;
+                } else if (ar == AP_RETRY) {
+                    ms = stall_backoff;
+                    if (stall_backoff < 20) stall_backoff = stall_backoff * 2 > 20 ? 20 : stall_backoff * 2;
+                } else {
+                    ms = 16;
+                }
+            }
+        }
         int sample = g_diag > 0 && !sampled && (t->dg_cls == DG_GAME || t->dg_cls == DG_HOST);
-        if (sample && !ms) ms = 2;
+        if (sample && (!ms || ms > 2)) ms = 2;
         if (ms) plat_cond_wait_ms(&t->cv, &G, ms);
         else plat_cond_wait(&t->cv, &G);
         if (sample && t->cur_core < 0 && kern_now_ns() - t->dg_since >= 2000000) {
@@ -1582,7 +1648,7 @@ static void thread_main(void *p) {
     Cpu *c = t->cpu;
     c->sp = t->stack_top & ~15ull;
     if (!plat_jmp_save(&t->exit_jmp)) {
-        rt_call(c, t->entry, 1, t->arg);
+        rt_call_top(c, t->entry, 1, t->arg);
         char d[128];
         rt_fatal("guest thread %#x: entry %s returned (Horizon threads end with ExitThread)", t->handle,
                  ldr_describe(t->entry, d, sizeof d));
@@ -1769,7 +1835,10 @@ int kern_stall_nudge(void) {
             RtThread *o = w->target;
             if (!o || o->cur_core < 0 || !o->preempt || !o->hthr || o->ap_pending) continue;
             if (__atomic_load_n(&o->host_depth, __ATOMIC_RELAXED) != 0) continue;
-            if (ap_disabled(o)) continue;
+            if (ap_disabled(o)) {
+                ap_tlr(o)[1] = 1;   // SVC 0x36 fires when the owner's disable_count clears
+                continue;
+            }
             if (ap_try(w) == AP_SENT) {
                 interrupted = 1;
                 break;
@@ -2002,8 +2071,9 @@ int kern_svc(Cpu *c, uint32_t imm) {
         lock();
         int give = 0;
         int tp = prio_of(t);
+        int can_mig = t->cur_core >= 0 && core_can_migrate(t, t->cur_core);
         for (RtThread *w = g_core_wait; w && !give; w = w->cnext)
-            give = t->cur_core >= 0 && core_allowed(w, t->cur_core) && prio_of(w) <= tp;
+            give = t->cur_core >= 0 && core_allowed(w, t->cur_core) && (prio_of(w) <= tp || can_mig);
         if (give) {
             core_put(t);
             core_take(t);
@@ -2497,7 +2567,7 @@ static void fiber_main(void *p) {
     fiber_resumed();
     Cpu *c = f->cpu;
     tcur->host_depth = 0;   // a new fiber starts at the top level; each context restores its own depth on resume
-    uint64_t next = rt_call(c, f->func, 1, f->arg);
+    uint64_t next = rt_call_top(c, f->func, 1, f->arg);
     f->state = F_DONE;
     Fiber *n = NULL;
     if (next && !(n = fiber_find(next)))

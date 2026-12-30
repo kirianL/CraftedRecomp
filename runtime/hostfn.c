@@ -297,23 +297,36 @@ void hostfn_report(void) {
     for (int i = 0; i < n; i++) rt_log("  %10llu  %s", (unsigned long long)order[i]->calls, order[i]->name);
 }
 
-uint64_t rt_call(Cpu *c, uint64_t fn, int n, ...) {
+static uint64_t rt_call_v(Cpu *c, uint64_t fn, int track_host, int n, va_list ap) {
     if (n < 0 || n > 8) rt_fatal("rt_call: %d arguments", n);
     if (!sealed) hostfn_seal();
-    va_list ap;
-    va_start(ap, n);
     for (int i = 0; i < n; i++) c->x[i] = va_arg(ap, uint64_t);
-    va_end(ap);
     uint64_t lr = c->x[30], pc = c->pc;
     c->x[30] = RT_RET_HOST;
     c->pc = fn;
     rt_fpcr_sync(c);   // guest code may start here on a host thread or fiber that has not run it
-    void *ht = host_depth_enter(c);
+    void *ht = track_host ? host_depth_enter(c) : NULL;
     rt_dispatch(c);
-    host_depth_leave(ht);
+    if (ht) host_depth_leave(ht);
     c->x[30] = lr;
     c->pc = pc;
     return c->x[0];
+}
+
+uint64_t rt_call(Cpu *c, uint64_t fn, int n, ...) {
+    va_list ap;
+    va_start(ap, n);
+    uint64_t r = rt_call_v(c, fn, 1, n, ap);
+    va_end(ap);
+    return r;
+}
+
+uint64_t rt_call_top(Cpu *c, uint64_t fn, int n, ...) {
+    va_list ap;
+    va_start(ap, n);
+    uint64_t r = rt_call_v(c, fn, 0, n, ap);
+    va_end(ap);
+    return r;
 }
 
 uint64_t rt_original(Cpu *c) {
@@ -323,9 +336,7 @@ uint64_t rt_original(Cpu *c) {
     uint64_t lr = c->x[30], pc = c->pc;
     c->x[30] = RT_RET_HOST;
     c->pc = slots[i].original;
-    void *ht = host_depth_enter(c);
-    rt_dispatch(c);
-    host_depth_leave(ht);
+    rt_dispatch(c);   // observers hold no host lock across the wrapped call (obs_main wraps nnMain for the process lifetime)
     c->x[30] = lr;
     c->pc = pc;
     return c->x[0];
