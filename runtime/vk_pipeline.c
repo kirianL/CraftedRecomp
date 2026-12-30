@@ -2464,7 +2464,17 @@ static void lib_wait(const VkPipeState *s, const GKey *k, Layout *l, double end)
     }
 }
 
+static _Thread_local const char *tls_wait_reason;
+
+// Optional caller hint for the next vk_pipeline_graphics_async() call on this thread.
+// Declared in vk_exec_draw.c until the prototype is added to runtime/vk.h.
+void vk_pipeline_set_wait_reason(const char *reason) {
+    tls_wait_reason = reason;
+}
+
 static VkPipeline graphics(const VkPipeState *s, const VkPipeInfo **info, int async, int *pending, uint32_t wait_ms) {
+    const char *reason = tls_wait_reason;
+    tls_wait_reason = NULL;   // consumed by this lookup
     if (info) *info = NULL;
     if (pending) *pending = 0;
     if (!s->vs || !ensure_init()) return VK_NULL_HANDLE;
@@ -2518,20 +2528,35 @@ static VkPipeline graphics(const VkPipeState *s, const VkPipeInfo **info, int as
         }
         VkPipeline f = p->info.pipeline ? VK_NULL_HANDLE : gpl_link(s, &k, p->lay, build, &final);   // build 1 releases P.lock
         perf_end(PERF_PIPE, p0);
-        if (wait_ms && draw_build) {
-            double ms = ms_since(t0);
-            P.g.dlinks++, P.g.dlink_ms += ms;
-            if (ms > P.g.dlink_max) P.g.dlink_max = ms;
-            if (ms > 5.0 && P.g.slow++ < 16)
-                rt_log("vk_pipeline: gpl: a waiting draw %s its libraries in %.1f ms", U.on ? "got" : "built", ms);
-        }
+        double ms = wait_ms && draw_build ? ms_since(t0) : 0.0;
+        const char *dlink_res;
         if (final) p->fast_tried = 1;
         if (f && !p->info.pipeline) {
             p->fast = p->info.pipeline = f;
             job_lower(p->job);
             plat_cond_broadcast(&done_cv);
+            dlink_res = "linked";
         } else if (f) {
             vkDestroyPipeline(P.device, f, NULL);   // a worker published one while the lock was free
+            dlink_res = "raced";
+        } else if (p->info.pipeline) {
+            dlink_res = "worker";
+        } else if (!final) {
+            dlink_res = "deferred";
+        } else {
+            dlink_res = "failed";
+        }
+        if (wait_ms && draw_build) {
+            uint64_t idx = ++P.g.dlinks;
+            P.g.dlink_ms += ms;
+            if (ms > P.g.dlink_max) P.g.dlink_max = ms;
+            const char *stages = s->gs ? (s->fs ? "vs+gs+fs" : "vs+gs") : (s->fs ? "vs+fs" : "vs");
+            const char *why = reason ? reason : "draw";
+            rt_log("vk_pipeline: gpl: dlink #%llu frame=%llu shown=%llu reason=%s stages=%s ms=%.2f wait_ms=%u mode=%s result=%s",
+                   (unsigned long long)idx, (unsigned long long)rt_presents(), (unsigned long long)gfx_presents_shown(),
+                   why, stages, ms, wait_ms, U.on ? "workers" : "draw", dlink_res);
+            if (ms > 5.0 && P.g.slow++ < 16)
+                rt_log("vk_pipeline: gpl: a waiting draw %s its libraries in %.1f ms", U.on ? "got" : "built", ms);
         }
     }
     if (p && p->building && !p->info.pipeline) {
@@ -2569,10 +2594,29 @@ VkPipeline vk_pipeline_graphics_async(const VkPipeState *s, const VkPipeInfo **i
 
 static int id_cmp(const void *x, const void *y) { return memcmp(x, y, 32); }
 
-// Builds queued prebuild jobs until the low queue is empty, beside the pipe_worker pool (same bookkeeping).
+// GPL PR/FS libraries queued by vk_pipeline_prewarm (under P.lock).
+static struct {
+    LibJob *head, *tail;
+    uint32_t queued;
+    uint32_t built[2], failed[2], skipped[2];   // [0]: LIB_PR, [1]: LIB_FS
+    uint32_t rec_skip;                          // records not eligible for GPL (!set1, fbl, gs)
+} WP;
+
+// Builds queued prebuild jobs (GPL PR/FS libraries first, then monolithic pipelines) until empty, beside the
+// pipe_worker pool (same bookkeeping).
 static void warm_builder(void *arg) {
     (void)arg;
     plat_mutex_lock(&P.lock);
+    while (WP.head) {
+        LibJob *lj = WP.head;
+        if (!(WP.head = lj->next)) WP.tail = NULL;
+        lj->next = NULL;
+        VkPipeline pipe = lib_build(lj->b, lj->kind, &lj->s, &lj->k, lj->l);   // releases P.lock while building
+        int idx = lj->kind == LIB_FS ? 1 : 0;
+        if (pipe) WP.built[idx]++;
+        else WP.failed[idx]++;
+        free(lj);
+    }
     while (A.low) {
         Job *j = A.low;
         if ((A.low = j->next)) A.low->prev = NULL;
@@ -2652,6 +2696,7 @@ void vk_pipeline_prewarm(void) {
     }
     uint32_t queued = 0, dropped = 0, known = 0;
     plat_mutex_lock(&P.lock);
+    memset(&WP, 0, sizeof WP);
     K.t0 = t1;
     K.loading = 1;
     for (size_t i = 0; i < n; i++) {
@@ -2669,26 +2714,77 @@ void vk_pipeline_prewarm(void) {
         size_t ks = gkey_size();
         uint64_t h = key_hash(&k, ks);
         int q = 0;
-        if (pipe_find(&k, ks, h)) known++;
-        else pipe_miss(&s, &k, ks, h, 2, &q), queued += (uint32_t)q;
+        Pipe *p = pipe_find(&k, ks, h);
+        if (p) known++;
+        else p = pipe_miss(&s, &k, ks, h, 2, &q), queued += (uint32_t)q;
+        if (P.gpl) {
+            if (!p || !p->lay || !p->lay->set1 || k.fbl || s.gs) {
+                WP.rec_skip++;
+            } else {
+                Layout *l = (Layout *)p->lay;
+                ViKey vk_;
+                PrKey pk;
+                FsKey fk;
+                FoKey ok;
+                lib_keys(&s, &k, &vk_, &pk, &fk, &ok);
+                const void *lkey[2] = {&pk, &fk};
+                const uint32_t lsize[2] = {sizeof pk, sizeof fk};
+                const int lkind[2] = {LIB_PR, LIB_FS};
+                for (int li = 0; li < 2; li++) {
+                    uint64_t lh = key_hash(lkey[li], lsize[li]);
+                    if (lib_find(lh, lkey[li], lsize[li])) {
+                        WP.skipped[li]++;
+                        continue;
+                    }
+                    if (!half_layout(l, li)) {
+                        WP.failed[li]++;
+                        continue;
+                    }
+                    LibJob *lj = calloc(1, sizeof *lj);
+                    Lib *b = lj ? lib_new(lh, lkey[li], lsize[li]) : NULL;
+                    if (!lj || !b) {
+                        free(lj);
+                        WP.failed[li]++;
+                        continue;
+                    }
+                    b->pre = 1;
+                    *lj = (LibJob){.b = b, .kind = lkind[li], .l = l, .s = s, .k = k};
+                    if (WP.tail) WP.tail->next = lj;
+                    else WP.head = lj;
+                    WP.tail = lj;
+                    WP.queued++;
+                }
+            }
+        }
     }
+    uint32_t wp_queued = WP.queued;
     K.loading = 0;
     plat_mutex_unlock(&P.lock);
     free(ids), free(sh);
 
     PlatThread *t[64];
     int nt = 0;
-    for (int i = 0; i < cpus && i < 64 && queued; i++)
+    for (int i = 0; i < cpus && i < 64 && (queued || wp_queued); i++)
         if ((t[nt] = plat_thread_new(warm_builder, NULL, "pipe prewarm"))) nt++;
-    if (!nt) warm_builder(NULL);
+    if (!nt && (queued || wp_queued)) warm_builder(NULL);
     for (int i = 0; i < nt; i++)
-        while (!plat_thread_join_ns(t[i], 2000000000u))
-            rt_log("vk_pipeline: prewarm: %u of %u pipelines, %.0f ms", K.built + K.failed, queued, now_ms() - t1);
+        while (!plat_thread_join_ns(t[i], 2000000000u)) {
+            plat_mutex_lock(&P.lock);
+            uint32_t p_done = K.built + K.failed;
+            uint32_t l_done = WP.built[0] + WP.failed[0] + WP.built[1] + WP.failed[1];
+            plat_mutex_unlock(&P.lock);
+            rt_log("vk_pipeline: prewarm: %u of %u pipelines, %u of %u gpl libs, %.0f ms",
+                   p_done, queued, l_done, wp_queued, now_ms() - t1);
+        }
     plat_mutex_lock(&P.lock);
     while (K.left) plat_cond_wait(&done_cv, &P.lock);   // jobs a pool worker took
     rt_log("vk_pipeline: prewarm: %zu records in %s: %u pipelines built, %u failed, %u already built, %u dropped "
            "(shader neither cached nor stored); shaders %.0f ms, pipelines %.0f ms on %d threads, total %.0f ms",
            n, K.path, K.built, K.failed, known, dropped, t1 - t0, now_ms() - t1, nt, now_ms() - t0);
+    if (P.gpl)
+        rt_log("vk_pipeline: prewarm: gpl libs: PR %u built, %u failed, %u skipped; FS %u built, %u failed, %u skipped; "
+               "%u records not gpl-eligible",
+               WP.built[0], WP.failed[0], WP.skipped[0], WP.built[1], WP.failed[1], WP.skipped[1], WP.rec_skip);
     free(K.file);
     K.file = NULL;
     plat_mutex_unlock(&P.lock);

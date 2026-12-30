@@ -116,10 +116,10 @@ def is_within(p, root):
 
 
 def is_prebuilt_pack(path):
-    """True when path starts with the TKSPB001 magic of tools/precompile_shaders.py."""
+    """True when path starts with the TKSPB001/TKSPB002 magic of tools/precompile_shaders.py."""
     try:
         with open(path, 'rb') as f:
-            return f.read(8) == b'TKSPB001'
+            return f.read(8) in (b'TKSPB001', b'TKSPB002')
     except OSError:
         return False
 
@@ -150,7 +150,7 @@ def main():
     if missing:
         sys.exit('missing (build without --no-bundle, and tools/build_xlate.py):\n  ' + '\n  '.join(missing))
     if prebuilt is not None and not is_prebuilt_pack(prebuilt):
-        sys.exit(f'{prebuilt}: not a TKSPB001 precompiled shader pack (run tools/precompile_shaders.py)')
+        sys.exit(f'{prebuilt}: not a TKSPB001/TKSPB002 precompiled shader pack (run tools/precompile_shaders.py)')
 
     if out.exists():
         if not (out / 'yoshi_game.sh').is_file():

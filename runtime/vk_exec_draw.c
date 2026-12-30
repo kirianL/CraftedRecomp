@@ -3937,6 +3937,7 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
         D->PM.gen = pgen;   // s equals PM.s: built from pipe as it is now
     } else {
         w0 = t0 ? t0 : wait_ms ? kern_now_ns() : 0;   // the clock is read only for draws that may wait
+        vk_pipeline_set_wait_reason(oneshot > 0 ? "one-shot" : wait_ms ? "full-screen" : NULL);
         p = vk_pipeline_graphics_async(&s, &info, &pending, wait_ms);
         if (t0) {
             uint64_t spent = kern_now_ns() - t0;
@@ -3947,6 +3948,7 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
             perf_count(PERF_CNT_ONESHOT_WAIT);
             why = "one-shot";
             if (!w0) w0 = kern_now_ns();
+            vk_pipeline_set_wait_reason("one-shot");
             p = vk_pipeline_graphics_async(&s, &info, &pending, ONESHOT_WAIT_MS);
         }
         D->PM.valid = !pending && p && info, D->B.st_pm = 0;

@@ -1,0 +1,95 @@
+name: CI (Windows)
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  python-and-checks:
+    name: Content guard, syntax check, and CI-safe tests
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Content guard (no game content, keys, or generated code)
+        run: python tools/check_content.py
+
+      - name: Python syntax check (py_compile)
+        run: |
+          python -c "
+          import py_compile, sys
+          from pathlib import Path
+
+          files = []
+          for d in ('tools', 'recomp', 'installer', 'tests'):
+              root = Path(d)
+              if not root.is_dir():
+                  continue
+              files.extend(
+                  p for p in sorted(root.rglob('*.py'))
+                  if '__pycache__' not in p.parts
+              )
+
+          if not files:
+              sys.exit('no Python files found to check')
+
+          for p in files:
+              py_compile.compile(str(p), doraise=True)
+
+          print(f'py_compile ok: {len(files)} files')
+          "
+
+      - name: Install Python dependencies for synthetic tests
+        run: python -m pip install --upgrade "cryptography>=42" "lz4>=4"
+
+      - name: Run CI-safe unit tests
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tests = @(
+            "tests/check_content_test.py",
+            "tests/build_id_consistency_test.py",
+            "tests/game_profile_test.py",
+            "tests/audit_exefs_test.py",
+            "tests/hostenv_test.py",
+            "tests/recomplauncher_test.py",
+            "tests/precompile_shaders_test.py",
+            "tests/extract_test.py"
+          )
+          foreach ($test in $tests) {
+            Write-Host "=== Running $test ==="
+            python $test
+            if ($LASTEXITCODE -ne 0) {
+              throw "$test failed with exit code $LASTEXITCODE"
+            }
+          }
+
+  # Optional future jobs (not enabled by default on stock windows-latest):
+  # - C runtime harness tests (require MSYS2 CLANG64 / CRAFTED_TOOLCHAIN with clang, lld,
+  #   SDL3, zlib, and Vulkan/VMA headers):
+  #     tests/game_profile_c_test.py
+  #     tests/diag_bundle_test.py
+  #     tests/hd_rumble_test.py
+  #     tests/mod_loader_test.py
+  #     tests/nvn_tex_test.py
+  #     tests/launcher/prefs_test.py
+  # - Shader translator NativeAOT build & smoke test (requires .NET 10 SDK, MSVC C++ build
+  #   tools, and spirv-val; tools/vendor/ryujinx is tracked in git):
+  #     python tools/build_xlate.py
+  #     python tests/xlate_smoke.py
+  # - Tests requiring prior game build output or Linux toolchain (never run in Windows CI):
+  #     tests/settings_test.py (needs tools/build_game.py build.ninja + ninja)
+  #     tests/linux_toolchain_smoke.py (Linux toolchain only)

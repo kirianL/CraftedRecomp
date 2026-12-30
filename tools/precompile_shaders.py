@@ -44,21 +44,63 @@ PACK_HEADER_FMT = "<8sIIII64s"
 PACK_HEADER_SIZE = struct.calcsize(PACK_HEADER_FMT)  # 88 bytes
 PACK_INDEX_FMT = "<32sIIQIIII"
 PACK_INDEX_SIZE = struct.calcsize(PACK_INDEX_FMT)  # 64 bytes
-PACK_FLAG_REDUCED = 1
+
+PACK_V2_MAGIC = b"TKSPB002"
+PACK_V2_VERSION = 2
+PACK_V2_INDEX_FMT = "<32s32sIIQIIII"
+PACK_V2_INDEX_SIZE = struct.calcsize(PACK_V2_INDEX_FMT)  # 96 bytes
+
+PACK_FLAG_REDUCED = 1 << 0
+PACK_FLAG_SOFTFLOAT64 = 1 << 1
+PACK_FLAG_ZERO_LOCALS = 1 << 2
+PACK_FLAG_HOST_EXT = 1 << 3
+PACK_V1_FLAGS_MASK = 0xFF01
+PACK_V2_FLAGS_MASK = 0xFFFF0F
 PACK_FLAG_ZLIB = 1
 
 CKPT_MAGIC = b"TKSPCKPT"
 CKPT_VERSION = 1
+CKPT_V2_VERSION = 2
 CKPT_HEADER_FMT = "<8sII64s"
 CKPT_HEADER_SIZE = struct.calcsize(CKPT_HEADER_FMT)  # 80 bytes
+CKPT_V2_HEADER_FMT = "<8sIII64s"
+CKPT_V2_HEADER_SIZE = struct.calcsize(CKPT_V2_HEADER_FMT)  # 84 bytes
 CKPT_RECORD_FMT = "<32sIIIIIII"
 CKPT_RECORD_SIZE = struct.calcsize(CKPT_RECORD_FMT)  # 60 bytes
+CKPT_V2_RECORD_FMT = "<32s32s32sIIIIIII"
+CKPT_V2_RECORD_SIZE = struct.calcsize(CKPT_V2_RECORD_FMT)  # 124 bytes
 CKPT_FLUSH_EVERY = 500
 
 ANSWERS_SIZE = 152
+ANSWERS_FMT = "<32s32s32s32s8s3H2xIB3x"
+PACKED_ANSWERS_FMT = "<32s32s32s32s8s3HIB"
+IN_MAGIC = 0x49534B54  # "TKSI"
+IN_VERSION = 1
+IN_HEADER_FMT = "<6I"
+IN_HEADER_SIZE = struct.calcsize(IN_HEADER_FMT)  # 24 bytes
 USE_MAGIC = 0x4D554B54  # "TKUM"
 USE_VERSION = 1
 USE_SIZE = 20
+
+TEX_NAMES = (
+    None, "1d", "1darray", "buffer", "2d", "2darray",
+    "2dms", "2dmsarray", "3d", "cube", "cubearray",
+)
+TEX_STENCIL_FLAG = 0x80
+FMT_NAMES = (
+    None, "R8Unorm", "R8Snorm", "R8Uint", "R8Sint", "R16Float", "R16Unorm",
+    "R16Snorm", "R16Uint", "R16Sint", "R32Float", "R32Uint", "R32Sint",
+    "R8G8Unorm", "R8G8Snorm", "R8G8Uint", "R8G8Sint", "R16G16Float",
+    "R16G16Unorm", "R16G16Snorm", "R16G16Uint", "R16G16Sint", "R32G32Float",
+    "R32G32Uint", "R32G32Sint", "R8G8B8A8Unorm", "R8G8B8A8Snorm",
+    "R8G8B8A8Uint", "R8G8B8A8Sint", "R16G16B16A16Float", "R16G16B16A16Unorm",
+    "R16G16B16A16Snorm", "R16G16B16A16Uint", "R16G16B16A16Sint",
+    "R32G32B32A32Float", "R32G32B32A32Uint", "R32G32B32A32Sint",
+    "R10G10B10A2Unorm", "R10G10B10A2Uint", "R11G11B10Float",
+)
+DEFAULT_SUBGROUP = (32, 32, 32)
+ZERO_ANSWERS = bytes(ANSWERS_SIZE)
+ZERO_ANSWERS_HASH = hashlib.sha256(ZERO_ANSWERS).digest()
 
 PAK_MAGIC = 0x5A6F12E1
 PAK_FOOTER_FMT = "<IIQQ20s"
@@ -256,27 +298,103 @@ def find_pak(romfs: str | os.PathLike[str]) -> Path:
 # ---- shader payload extraction
 
 
+@dataclass(frozen=True)
+class HostOptions:
+    sbuf_align: int = 16
+    reduced: bool = True
+    float64: bool = True
+    subgroup: tuple[int, int, int] = DEFAULT_SUBGROUP
+    gather_bias: int = 0
+    zero_locals: bool = False
+
+    def validate(self) -> None:
+        if not 0 <= int(self.sbuf_align) <= 255:
+            raise PrecompileError(f"sbuf_align must be between 0 and 255, got {self.sbuf_align}")
+        if not 0 <= int(self.gather_bias) <= 255:
+            raise PrecompileError(f"gather_bias must be between 0 and 255, got {self.gather_bias}")
+        if len(self.subgroup) != 3 or any(not 1 <= int(x) <= 255 for x in self.subgroup):
+            raise PrecompileError(f"subgroup must be 3 ints in 1..255, got {self.subgroup}")
+
+    def is_default_v1_host(self) -> bool:
+        return (self.float64 and tuple(self.subgroup) == DEFAULT_SUBGROUP
+                and int(self.gather_bias) == 0 and not self.zero_locals)
+
+    def encode_v1_flags(self) -> int:
+        if not 0 < int(self.sbuf_align) <= 255:
+            raise PrecompileError(f"sbuf_align must be between 1 and 255, got {self.sbuf_align}")
+        return (PACK_FLAG_REDUCED if self.reduced else 0) | (int(self.sbuf_align) << 8)
+
+    def encode_v2_flags(self) -> int:
+        self.validate()
+        flags = PACK_FLAG_HOST_EXT
+        if self.reduced:
+            flags |= PACK_FLAG_REDUCED
+        if not self.float64:
+            flags |= PACK_FLAG_SOFTFLOAT64
+        if self.zero_locals:
+            flags |= PACK_FLAG_ZERO_LOCALS
+        flags |= (int(self.sbuf_align) & 0xFF) << 8
+        flags |= (int(self.gather_bias) & 0xFF) << 16
+        return flags
+
+    def encode_v2_reserved(self) -> int:
+        self.validate()
+        return (int(self.subgroup[0]) & 0xFF) | ((int(self.subgroup[1]) & 0xFF) << 8) | (
+            (int(self.subgroup[2]) & 0xFF) << 16)
+
+
+def parse_subgroup(text: str) -> tuple[int, int, int]:
+    parts = [p.strip() for p in text.split(",") if p.strip()]
+    if len(parts) == 1:
+        val = int(parts[0])
+        sg = (val, val, val)
+    elif len(parts) == 3:
+        sg = (int(parts[0]), int(parts[1]), int(parts[2]))
+    else:
+        raise PrecompileError(f"subgroup must be N or VS,FS,CS, got {text!r}")
+    if any(not 1 <= x <= 255 for x in sg):
+        raise PrecompileError(f"subgroup values must be in 1..255, got {sg}")
+    return sg
+
+
 @dataclass
 class ShaderStage:
     stage: int
     code_hash: bytes
     control: bytes
     code: bytes
+    answers: bytes = ZERO_ANSWERS
+    c1_override: bytes | None = None
+
+    def __post_init__(self) -> None:
+        if len(self.answers) != ANSWERS_SIZE:
+            raise PrecompileError(f"answers must be {ANSWERS_SIZE} bytes, got {len(self.answers)}")
 
     @property
     def hex_hash(self) -> str:
         return self.code_hash.hex()
 
     @property
+    def answers_hash(self) -> bytes:
+        return hashlib.sha256(self.answers).digest()
+
+    @property
+    def variant_key(self) -> tuple[bytes, int, bytes]:
+        return (self.code_hash, self.stage, self.answers_hash)
+
+    @property
     def c1(self) -> bytes:
+        if self.c1_override is not None:
+            return self.c1_override
         c1_off, length = struct.unpack_from("<II", self.control, 0x700)
         return self.code[c1_off:length]
 
 
-def compute_code_hash(stage: int, control: bytes, code: bytes) -> bytes:
+def compute_code_hash(stage: int, control: bytes, code: bytes, c1: bytes | None = None) -> bytes:
     """SHA-256 over stage, control, code length, code, c1 length and c1."""
     c1_off, length = struct.unpack_from("<II", control, 0x700)
-    c1 = code[c1_off:length]
+    if c1 is None:
+        c1 = code[c1_off:length]
     h = hashlib.sha256()
     h.update(struct.pack("<I", stage))
     h.update(control)
@@ -285,6 +403,136 @@ def compute_code_hash(stage: int, control: bytes, code: bytes) -> bytes:
     h.update(struct.pack("<I", len(c1)))
     h.update(c1)
     return h.digest()
+
+
+def mask_answers(answers_bytes: bytes, slots: int, attrs: int, fouts: int) -> bytes:
+    """Apply a UseMask to GfxShaderAnswers and return the 147-byte pack_answers wire layout."""
+    if len(answers_bytes) != ANSWERS_SIZE:
+        raise PrecompileError(f"answers must be {ANSWERS_SIZE} bytes, got {len(answers_bytes)}")
+    (tex_type, img_type, img_format, attr_type, frag_out_type,
+     l0, l1, l2, shared_bytes, _depth_minus_w) = struct.unpack(ANSWERS_FMT, answers_bytes)
+    m_tex = bytearray(32)
+    m_img = bytearray(32)
+    m_fmt = bytearray(32)
+    m_attr = bytearray(32)
+    m_fout = bytearray(8)
+    for i in range(32):
+        if (slots >> i) & 1:
+            m_tex[i] = tex_type[i]
+            m_img[i] = img_type[i]
+            m_fmt[i] = img_format[i]
+        if (attrs >> i) & 1:
+            m_attr[i] = attr_type[i]
+    for i in range(8):
+        if (fouts >> i) & 1:
+            m_fout[i] = frag_out_type[i]
+    return struct.pack(
+        PACKED_ANSWERS_FMT,
+        bytes(m_tex), bytes(m_img), bytes(m_fmt), bytes(m_attr), bytes(m_fout),
+        l0, l1, l2, shared_bytes, 0,
+    )
+
+
+def compute_input_id(code_hash: bytes, answers_bytes: bytes, use_bytes: bytes) -> bytes:
+    """Compute SHA-256('TKSI', IN_VERSION, code_hash, pack_answers(mask_answers(answers, use)))."""
+    if len(code_hash) != 32:
+        raise PrecompileError("code hash must be 32 bytes")
+    if len(use_bytes) != USE_SIZE:
+        raise PrecompileError(f"use mask must be {USE_SIZE} bytes, got {len(use_bytes)}")
+    _, _, slots, attrs, fouts = struct.unpack("<5I", use_bytes)
+    masked = mask_answers(answers_bytes, slots, attrs, fouts)
+    h = hashlib.sha256()
+    h.update(b"TKSI")
+    h.update(struct.pack("<I", IN_VERSION))
+    h.update(code_hash)
+    h.update(masked)
+    return h.digest()
+
+
+def _answers_to_job_fields(answers_bytes: bytes) -> dict:
+    """Convert raw 152-byte GfxShaderAnswers into translator JSON job fields."""
+    (tex_type, img_type, img_format, attr_type, frag_out_type,
+     l0, l1, l2, shared_bytes, _depth_minus_w) = struct.unpack(ANSWERS_FMT, answers_bytes)
+    tex: dict[str, str] = {}
+    img: dict[str, dict[str, str]] = {}
+    attr: dict[str, str] = {}
+    fout: dict[str, str] = {}
+    for i in range(32):
+        t = tex_type[i]
+        base = t & ~TEX_STENCIL_FLAG
+        if base and base < len(TEX_NAMES) and TEX_NAMES[base] is not None:
+            tex[str(i)] = f"{TEX_NAMES[base]}{'_stencil' if (t & TEX_STENCIL_FLAG) else ''}"
+        it = img_type[i]
+        if it and it < len(TEX_NAMES) and TEX_NAMES[it] is not None:
+            f = img_format[i]
+            fname = FMT_NAMES[f] if (f and f < len(FMT_NAMES) and FMT_NAMES[f] is not None) else "R8G8B8A8Unorm"
+            img[str(i)] = {"type": TEX_NAMES[it], "fmt": fname}
+        at = attr_type[i]
+        if at:
+            attr[str(i)] = "sint" if at == 1 else "uint" if at == 2 else "float"
+    for i in range(8):
+        ft = frag_out_type[i]
+        if ft:
+            fout[str(i)] = "sint" if ft == 1 else "uint" if ft == 2 else "float"
+    return {
+        "tex": tex,
+        "img": img,
+        "attr": attr,
+        "fout": fout,
+        "shared": int(shared_bytes),
+        "local": [int(l0), int(l1), int(l2)],
+    }
+
+
+def load_input_file(path: str | os.PathLike[str]) -> ShaderStage | None:
+    """Parse one persisted shader-cache/in/*.in (TKSI v1) file into a ShaderStage."""
+    data = Path(path).read_bytes()
+    if len(data) < IN_HEADER_SIZE:
+        raise PrecompileError(f"input file too short: {path}")
+    magic, version, stage, length, c1_len, answers_size = struct.unpack_from(IN_HEADER_FMT, data, 0)
+    if magic != IN_MAGIC or version != IN_VERSION or answers_size != ANSWERS_SIZE:
+        raise PrecompileError(f"invalid input file header: {path}")
+    expected = IN_HEADER_SIZE + ANSWERS_SIZE + CONTROL_SIZE + length + c1_len
+    if len(data) != expected:
+        raise PrecompileError(f"input file size {len(data)} != expected {expected}: {path}")
+    if stage not in STAGE_NAMES:
+        return None
+    off = IN_HEADER_SIZE
+    answers = data[off:off + ANSWERS_SIZE]
+    off += ANSWERS_SIZE
+    control = data[off:off + CONTROL_SIZE]
+    off += CONTROL_SIZE
+    code = data[off:off + length]
+    off += length
+    c1 = data[off:off + c1_len]
+    c1_off, ctrl_len = struct.unpack_from("<II", control, 0x700)
+    skip = 0 if stage == STAGE_CS else CODE_SKIP
+    if length != ctrl_len or c1_off > length or skip >= length:
+        raise PrecompileError(f"input file has bad control section: {path}")
+    code_hash = compute_code_hash(stage, control, code, c1=c1)
+    return ShaderStage(stage, code_hash, control, code, answers=answers, c1_override=c1)
+
+
+def load_inputs_dir(inputs_dir: str | os.PathLike[str]) -> list[ShaderStage]:
+    """Load all valid persisted *.in files from inputs_dir, deduplicated by (code_hash, stage, answers_hash)."""
+    root = Path(inputs_dir)
+    if not root.is_dir():
+        raise PrecompileError(f"inputs directory not found: {root}")
+    unique: dict[tuple[bytes, int, bytes], ShaderStage] = {}
+    skipped = 0
+    for path in sorted(root.glob("*.in")):
+        try:
+            shader = load_input_file(path)
+        except (OSError, PrecompileError, struct.error) as exc:
+            skipped += 1
+            print(f"precompile_shaders: skipping input {path.name}: {exc}", file=sys.stderr)
+            continue
+        if shader is None:
+            continue
+        unique.setdefault(shader.variant_key, shader)
+    if skipped:
+        print(f"precompile_shaders: skipped {skipped} unreadable input files in {root}", file=sys.stderr)
+    return sorted(unique.values(), key=lambda s: s.variant_key)
 
 
 def parse_shader_payload(dec: bytes) -> ShaderStage | None:
@@ -530,6 +778,8 @@ class PackEntry:
     res_size: int
     use_size: int
     data: bytes
+    input_id: bytes = b"\0" * 32
+    answers_hash: bytes = ZERO_ANSWERS_HASH
 
 
 def _encode_xlate_id(xlate_id: str | bytes) -> bytes:
@@ -542,11 +792,15 @@ def _encode_xlate_id(xlate_id: str | bytes) -> bytes:
 def pack_flags(sbuf_align: int, reduced: bool = True) -> int:
     if not 0 < int(sbuf_align) <= 255:
         raise PrecompileError(f"sbuf_align must be between 1 and 255, got {sbuf_align}")
-    return (1 if reduced else 0) | (int(sbuf_align) << 8)
+    return (PACK_FLAG_REDUCED if reduced else 0) | (int(sbuf_align) << 8)
 
 
-def build_payload(use_bytes: bytes, spv_bytes: bytes, res_json_bytes: bytes) -> bytes:
-    return (struct.pack("<II", ANSWERS_SIZE, len(use_bytes)) + bytes(ANSWERS_SIZE) + use_bytes
+def build_payload(use_bytes: bytes, spv_bytes: bytes, res_json_bytes: bytes,
+                  answers_bytes: bytes | None = None) -> bytes:
+    ans = ZERO_ANSWERS if answers_bytes is None else answers_bytes
+    if len(ans) != ANSWERS_SIZE:
+        raise PrecompileError(f"answers must be {ANSWERS_SIZE} bytes, got {len(ans)}")
+    return (struct.pack("<II", ANSWERS_SIZE, len(use_bytes)) + ans + use_bytes
             + spv_bytes + res_json_bytes)
 
 
@@ -636,10 +890,17 @@ def build_use_bytes(spv_bytes: bytes, res_json_bytes: bytes) -> bytes:
 
 
 def make_pack_entry(stage: int, code_hash: bytes, use_bytes: bytes, spv_bytes: bytes,
-                    res_json_bytes: bytes) -> PackEntry:
+                    res_json_bytes: bytes, answers_bytes: bytes | None = None,
+                    input_id: bytes | None = None) -> PackEntry:
     if len(code_hash) != 32:
         raise PrecompileError("code hash must be 32 bytes")
-    raw = build_payload(use_bytes, spv_bytes, res_json_bytes)
+    ans = ZERO_ANSWERS if answers_bytes is None else answers_bytes
+    if len(ans) != ANSWERS_SIZE:
+        raise PrecompileError(f"answers must be {ANSWERS_SIZE} bytes, got {len(ans)}")
+    iid = compute_input_id(code_hash, ans, use_bytes) if input_id is None else input_id
+    if len(iid) != 32:
+        raise PrecompileError("input_id must be 32 bytes")
+    raw = build_payload(use_bytes, spv_bytes, res_json_bytes, ans)
     data = zlib.compress(raw, 6)
     return PackEntry(
         code_hash=code_hash,
@@ -652,25 +913,75 @@ def make_pack_entry(stage: int, code_hash: bytes, use_bytes: bytes, spv_bytes: b
         res_size=len(res_json_bytes),
         use_size=len(use_bytes),
         data=data,
+        input_id=iid,
+        answers_hash=hashlib.sha256(ans).digest(),
     )
 
 
 def write_pack(path: str | os.PathLike[str], entries: Iterable[PackEntry], xlate_id: str | bytes,
-               sbuf_align: int = 16, reduced: bool = True) -> None:
-    """Write an indexed zlib pack atomically, sorted by (code_hash, stage)."""
+               sbuf_align: int = 16, reduced: bool = True, host: HostOptions | None = None,
+               pack_format: str = "auto") -> None:
+    """Write an indexed zlib pack atomically (TKSPB001 or TKSPB002).
+
+    v1 (TKSPB001): sorted by (code_hash, stage), unique per (code_hash, stage), default host flags.
+    v2 (TKSPB002): sorted by (code_hash, stage, input_id), supports multiple answer variants per shader
+    bytecode and records explicit host capability flags (float64, subgroup, gather_bias, zero_locals).
+    """
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    items = sorted(list(entries), key=lambda e: (e.code_hash, e.stage))
-    seen: set[tuple[bytes, int]] = set()
-    for entry in items:
-        key = (entry.code_hash, entry.stage)
-        if key in seen:
-            raise PrecompileError(f"duplicate pack entry {entry.code_hash.hex()}")
-        seen.add(key)
+    host_opts = host if host is not None else HostOptions(sbuf_align=sbuf_align, reduced=reduced)
+    host_opts.validate()
+    raw_items = list(entries)
+    has_dup_stage = False
+    seen_stage: set[tuple[bytes, int]] = set()
+    for entry in raw_items:
+        sk = (entry.code_hash, entry.stage)
+        if sk in seen_stage:
+            has_dup_stage = True
+            break
+        seen_stage.add(sk)
+    if pack_format == "auto":
+        version = 2 if (has_dup_stage or not host_opts.is_default_v1_host()) else 1
+    elif pack_format == "v1":
+        version = 1
+    elif pack_format == "v2":
+        version = 2
+    else:
+        raise PrecompileError(f"unsupported pack format {pack_format!r}")
+
+    if version == 1:
+        if not host_opts.is_default_v1_host():
+            raise PrecompileError("TKSPB001 cannot encode non-default host flags; use pack_format='v2'")
+        items = sorted(raw_items, key=lambda e: (e.code_hash, e.stage))
+        seen_v1: set[tuple[bytes, int]] = set()
+        for entry in items:
+            key = (entry.code_hash, entry.stage)
+            if key in seen_v1:
+                raise PrecompileError(f"duplicate pack entry {entry.code_hash.hex()}")
+            seen_v1.add(key)
+        magic = PACK_MAGIC
+        flags = host_opts.encode_v1_flags()
+        reserved = 0
+        index_size = PACK_INDEX_SIZE
+    else:
+        items = sorted(raw_items, key=lambda e: (e.code_hash, e.stage, e.input_id))
+        seen_v2: set[tuple[bytes, int, bytes]] = set()
+        for entry in items:
+            if len(entry.input_id) != 32:
+                raise PrecompileError("pack entry input_id must be 32 bytes")
+            key = (entry.code_hash, entry.stage, entry.input_id)
+            if key in seen_v2:
+                raise PrecompileError(
+                    f"duplicate pack entry {entry.code_hash.hex()} input {entry.input_id.hex()}")
+            seen_v2.add(key)
+        magic = PACK_V2_MAGIC
+        flags = host_opts.encode_v2_flags()
+        reserved = host_opts.encode_v2_reserved()
+        index_size = PACK_V2_INDEX_SIZE
+
     count = len(items)
-    flags = pack_flags(sbuf_align, reduced)
-    header = struct.pack(PACK_HEADER_FMT, PACK_MAGIC, PACK_VERSION, count, flags, 0, _encode_xlate_id(xlate_id))
-    offset = PACK_HEADER_SIZE + PACK_INDEX_SIZE * count
+    header = struct.pack(PACK_HEADER_FMT, magic, version, count, flags, reserved, _encode_xlate_id(xlate_id))
+    offset = PACK_HEADER_SIZE + index_size * count
     index_parts = []
     for entry in items:
         if len(entry.code_hash) != 32:
@@ -678,9 +989,14 @@ def write_pack(path: str | os.PathLike[str], entries: Iterable[PackEntry], xlate
         data = entry.data
         entry.offset = offset
         entry.comp_size = len(data)
-        index_parts.append(struct.pack(
-            PACK_INDEX_FMT, entry.code_hash, entry.stage, entry.payload_flags, offset, len(data),
-            entry.raw_size, entry.spv_size, entry.res_size))
+        if version == 1:
+            index_parts.append(struct.pack(
+                PACK_INDEX_FMT, entry.code_hash, entry.stage, entry.payload_flags, offset, len(data),
+                entry.raw_size, entry.spv_size, entry.res_size))
+        else:
+            index_parts.append(struct.pack(
+                PACK_V2_INDEX_FMT, entry.code_hash, entry.input_id, entry.stage, entry.payload_flags, offset,
+                len(data), entry.raw_size, entry.spv_size, entry.res_size))
         offset += len(data)
     index = b"".join(index_parts)
     tmp = target.with_name(f"{target.name}.tmp.{os.getpid()}.{threading.get_ident()}")
@@ -708,12 +1024,29 @@ def read_pack_index(path: str | os.PathLike[str]) -> tuple[dict, list[PackEntry]
         if len(head) != PACK_HEADER_SIZE:
             raise PrecompileError("pack header is truncated")
         magic, version, count, flags, reserved, xlate_raw = struct.unpack(PACK_HEADER_FMT, head)
-        if magic != PACK_MAGIC:
-            raise PrecompileError(f"bad pack magic {magic!r}")
-        if version != PACK_VERSION:
-            raise PrecompileError(f"unsupported pack version {version}")
-        index_raw = f.read(PACK_INDEX_SIZE * count)
-        if len(index_raw) != PACK_INDEX_SIZE * count:
+        if magic == PACK_MAGIC and version == PACK_VERSION:
+            index_size = PACK_INDEX_SIZE
+            if (flags & ~PACK_V1_FLAGS_MASK) or reserved != 0:
+                raise PrecompileError(f"invalid v1 pack flags/reserved: 0x{flags:X} / 0x{reserved:X}")
+            has_host_ext = False
+            float64 = True
+            zero_locals = False
+            gather_bias = 0
+            subgroup = DEFAULT_SUBGROUP
+        elif magic == PACK_V2_MAGIC and version == PACK_V2_VERSION:
+            index_size = PACK_V2_INDEX_SIZE
+            if (flags & ~PACK_V2_FLAGS_MASK) or not (flags & PACK_FLAG_HOST_EXT) or (reserved & 0xFF000000):
+                raise PrecompileError(f"invalid v2 pack flags/reserved: 0x{flags:X} / 0x{reserved:X}")
+            has_host_ext = True
+            float64 = not bool(flags & PACK_FLAG_SOFTFLOAT64)
+            zero_locals = bool(flags & PACK_FLAG_ZERO_LOCALS)
+            gather_bias = (flags >> 16) & 0xFF
+            sg = ((reserved & 0xFF) or 32, ((reserved >> 8) & 0xFF) or 32, ((reserved >> 16) & 0xFF) or 32)
+            subgroup = sg
+        else:
+            raise PrecompileError(f"bad pack magic/version {magic!r} v{version}")
+        index_raw = f.read(index_size * count)
+        if len(index_raw) != index_size * count:
             raise PrecompileError("pack index is truncated")
         file_size = os.fstat(f.fileno()).st_size
     header = {
@@ -726,23 +1059,79 @@ def read_pack_index(path: str | os.PathLike[str]) -> tuple[dict, list[PackEntry]
         "xlate_id_text": xlate_raw.rstrip(b"\0").decode("ascii", "replace"),
         "reduced": bool(flags & PACK_FLAG_REDUCED),
         "sbuf_align": (flags >> 8) & 0xFF,
+        "has_host_ext": has_host_ext,
+        "float64": float64,
+        "zero_locals": zero_locals,
+        "gather_bias": gather_bias,
+        "subgroup": subgroup,
     }
     entries: list[PackEntry] = []
-    previous: tuple[bytes, int] | None = None
+    previous_v1: tuple[bytes, int] | None = None
+    previous_v2: tuple[bytes, int, bytes] | None = None
     for i in range(count):
-        chunk = index_raw[i * PACK_INDEX_SIZE:(i + 1) * PACK_INDEX_SIZE]
-        code_hash, stage, pflags, offset, comp_size, raw_size, spv_size, res_size = struct.unpack(PACK_INDEX_FMT, chunk)
+        chunk = index_raw[i * index_size:(i + 1) * index_size]
+        if version == 1:
+            code_hash, stage, pflags, offset, comp_size, raw_size, spv_size, res_size = struct.unpack(
+                PACK_INDEX_FMT, chunk)
+            input_id = b"\0" * 32
+        else:
+            code_hash, input_id, stage, pflags, offset, comp_size, raw_size, spv_size, res_size = struct.unpack(
+                PACK_V2_INDEX_FMT, chunk)
         if offset + comp_size > file_size:
             raise PrecompileError(f"pack entry {i} lies past the end of the file")
         if raw_size < 8 + ANSWERS_SIZE or raw_size < 8 + ANSWERS_SIZE + spv_size + res_size:
             raise PrecompileError(f"pack entry {i} has invalid sizes")
         use_size = raw_size - 8 - ANSWERS_SIZE - spv_size - res_size
-        if previous is not None and not (previous[0] < code_hash or (previous[0] == code_hash and previous[1] < stage)):
-            raise PrecompileError(f"pack index is not sorted at entry {i}")
-        previous = (code_hash, stage)
+        if version == 1:
+            if previous_v1 is not None and not (previous_v1[0] < code_hash or
+                                                (previous_v1[0] == code_hash and previous_v1[1] < stage)):
+                raise PrecompileError(f"pack index is not sorted at entry {i}")
+            previous_v1 = (code_hash, stage)
+        else:
+            cur_v2 = (code_hash, stage, input_id)
+            if previous_v2 is not None and cur_v2 <= previous_v2:
+                raise PrecompileError(f"pack index is not sorted at entry {i}")
+            previous_v2 = cur_v2
         entries.append(PackEntry(code_hash, stage, pflags, offset, comp_size, raw_size, spv_size, res_size,
-                                 use_size, b""))
+                                 use_size, b"", input_id=input_id))
     return header, entries
+
+
+def load_base_pack_entries(path: str | os.PathLike[str], xlate_id: str | bytes,
+                           host: HostOptions) -> list[PackEntry]:
+    """Load entries from an existing TKSPB001/TKSPB002 pack after validating translator and host compatibility."""
+    header, entries = read_pack_index(path)
+    want_xlate = _encode_xlate_id(xlate_id)
+    if header["xlate_id"] != want_xlate:
+        raise PrecompileError(f"base pack translator identity mismatch: {path}")
+    if header["reduced"] != host.reduced or header["sbuf_align"] != host.sbuf_align:
+        raise PrecompileError(f"base pack reduced/sbuf_align mismatch: {path}")
+    if (header["float64"] != host.float64 or header["subgroup"] != tuple(host.subgroup)
+            or header["gather_bias"] != host.gather_bias or header["zero_locals"] != host.zero_locals):
+        raise PrecompileError(f"base pack host capability flags mismatch: {path}")
+    loaded: list[PackEntry] = []
+    with open(path, "rb") as f:
+        for entry in entries:
+            if entry.payload_flags != PACK_FLAG_ZLIB:
+                raise PrecompileError(f"unsupported payload flags 0x{entry.payload_flags:X}")
+            f.seek(entry.offset)
+            data = f.read(entry.comp_size)
+            if len(data) != entry.comp_size:
+                raise PrecompileError("base pack payload is truncated")
+            entry.data = data
+            try:
+                raw = zlib.decompress(data)
+            except zlib.error as exc:
+                raise PrecompileError(f"bad zlib payload in base pack: {exc}") from exc
+            fields = split_payload(raw, entry.spv_size, entry.res_size)
+            ans = fields["answers"]
+            if len(ans) != ANSWERS_SIZE:
+                raise PrecompileError("base pack entry has unexpected answers size")
+            entry.answers_hash = hashlib.sha256(ans).digest()
+            if header["version"] == 1:
+                entry.input_id = compute_input_id(entry.code_hash, ans, fields["use"])
+            loaded.append(entry)
+    return loaded
 
 
 def unpack_pack(path: str | os.PathLike[str]) -> tuple[dict, list[dict]]:
@@ -767,6 +1156,7 @@ def unpack_pack(path: str | os.PathLike[str]) -> tuple[dict, list[dict]]:
             record = {
                 "code_hash": entry.code_hash,
                 "stage": entry.stage,
+                "input_id": entry.input_id,
                 "payload_flags": entry.payload_flags,
                 "offset": entry.offset,
                 "comp_size": entry.comp_size,
@@ -787,12 +1177,14 @@ class Checkpoint:
     """Append-only checkpoint of translated entries at <out>.ckpt."""
 
     def __init__(self, path: str | os.PathLike[str], xlate_id: str | bytes, flags: int, resume: bool,
-                 flush_every: int = CKPT_FLUSH_EVERY):
+                 flush_every: int = CKPT_FLUSH_EVERY, version: int = CKPT_VERSION, reserved: int = 0):
         self.path = Path(path)
         self.xlate_id = _encode_xlate_id(xlate_id)
         self.flags = int(flags)
+        self.reserved = int(reserved)
+        self.version = int(version)
         self.flush_every = int(flush_every)
-        self.entries: dict[bytes, PackEntry] = {}
+        self.entries: dict[tuple[bytes, int, bytes], PackEntry] = {}
         self._file = None
         self._lock = threading.Lock()
         self._unsynced = 0
@@ -805,28 +1197,52 @@ class Checkpoint:
             self._write_header()
 
     def _write_header(self) -> None:
-        self._file.write(struct.pack(CKPT_HEADER_FMT, CKPT_MAGIC, CKPT_VERSION, self.flags, self.xlate_id))
+        if self.version == CKPT_V2_VERSION:
+            self._file.write(struct.pack(
+                CKPT_V2_HEADER_FMT, CKPT_MAGIC, CKPT_V2_VERSION, self.flags, self.reserved, self.xlate_id))
+        else:
+            self._file.write(struct.pack(CKPT_HEADER_FMT, CKPT_MAGIC, CKPT_VERSION, self.flags, self.xlate_id))
         self._file.flush()
 
     def _load_existing(self) -> None:
         with open(self.path, "rb") as f:
-            head = f.read(CKPT_HEADER_SIZE)
-            if len(head) != CKPT_HEADER_SIZE or head[:8] != CKPT_MAGIC:
+            head_prefix = f.read(12)
+            if len(head_prefix) != 12 or head_prefix[:8] != CKPT_MAGIC:
                 raise PrecompileError(f"checkpoint has a bad header: {self.path}")
-            _, version, flags, xlate_raw = struct.unpack(CKPT_HEADER_FMT, head)
-            if version != CKPT_VERSION:
+            version = struct.unpack_from("<I", head_prefix, 8)[0]
+            if version == CKPT_VERSION:
+                rest = f.read(CKPT_HEADER_SIZE - 12)
+                if len(rest) != CKPT_HEADER_SIZE - 12:
+                    raise PrecompileError(f"checkpoint has a bad header: {self.path}")
+                _, _, flags, xlate_raw = struct.unpack(CKPT_HEADER_FMT, head_prefix + rest)
+                reserved = 0
+                valid_end = CKPT_HEADER_SIZE
+                rec_size = CKPT_RECORD_SIZE
+            elif version == CKPT_V2_VERSION:
+                rest = f.read(CKPT_V2_HEADER_SIZE - 12)
+                if len(rest) != CKPT_V2_HEADER_SIZE - 12:
+                    raise PrecompileError(f"checkpoint has a bad header: {self.path}")
+                _, _, flags, reserved, xlate_raw = struct.unpack(CKPT_V2_HEADER_FMT, head_prefix + rest)
+                valid_end = CKPT_V2_HEADER_SIZE
+                rec_size = CKPT_V2_RECORD_SIZE
+            else:
                 raise PrecompileError(f"unsupported checkpoint version {version}: {self.path}")
-            if flags != self.flags or xlate_raw != self.xlate_id:
+            if version != self.version or flags != self.flags or reserved != self.reserved or xlate_raw != self.xlate_id:
                 raise PrecompileError(
                     f"checkpoint {self.path} was made for a different translator or host options; "
                     "delete it or rerun without --resume")
-            valid_end = CKPT_HEADER_SIZE
             while True:
-                rec = f.read(CKPT_RECORD_SIZE)
-                if len(rec) < CKPT_RECORD_SIZE:
+                rec = f.read(rec_size)
+                if len(rec) < rec_size:
                     break
-                (code_hash, stage, pflags, comp_size, raw_size, spv_size, res_size,
-                 use_size) = struct.unpack(CKPT_RECORD_FMT, rec)
+                if version == CKPT_V2_VERSION:
+                    (code_hash, input_id, answers_hash, stage, pflags, comp_size, raw_size, spv_size,
+                     res_size, use_size) = struct.unpack(CKPT_V2_RECORD_FMT, rec)
+                else:
+                    (code_hash, stage, pflags, comp_size, raw_size, spv_size, res_size,
+                     use_size) = struct.unpack(CKPT_RECORD_FMT, rec)
+                    input_id = b"\0" * 32
+                    answers_hash = ZERO_ANSWERS_HASH
                 if comp_size > 256 * 1024 * 1024:
                     break
                 data = f.read(comp_size)
@@ -836,9 +1252,9 @@ class Checkpoint:
                 if raw_size != expected_raw or use_size != USE_SIZE:
                     break
                 entry = PackEntry(code_hash, stage, pflags, 0, comp_size, raw_size, spv_size, res_size,
-                                  use_size, data)
-                self.entries.setdefault(code_hash, entry)
-                valid_end += CKPT_RECORD_SIZE + comp_size
+                                  use_size, data, input_id=input_id, answers_hash=answers_hash)
+                self.entries.setdefault((code_hash, stage, answers_hash), entry)
+                valid_end += rec_size + comp_size
         if valid_end != self.path.stat().st_size:
             with open(self.path, "r+b") as f:
                 f.truncate(valid_end)
@@ -847,13 +1263,19 @@ class Checkpoint:
         with self._lock:
             if self._file is None:
                 raise PrecompileError("checkpoint is closed")
-            record = struct.pack(
-                CKPT_RECORD_FMT, entry.code_hash, entry.stage, entry.payload_flags, len(entry.data),
-                entry.raw_size, entry.spv_size, entry.res_size, entry.use_size)
+            if self.version == CKPT_V2_VERSION:
+                record = struct.pack(
+                    CKPT_V2_RECORD_FMT, entry.code_hash, entry.input_id, entry.answers_hash, entry.stage,
+                    entry.payload_flags, len(entry.data), entry.raw_size, entry.spv_size, entry.res_size,
+                    entry.use_size)
+            else:
+                record = struct.pack(
+                    CKPT_RECORD_FMT, entry.code_hash, entry.stage, entry.payload_flags, len(entry.data),
+                    entry.raw_size, entry.spv_size, entry.res_size, entry.use_size)
             self._file.write(record)
             self._file.write(entry.data)
             self._file.flush()
-            self.entries[entry.code_hash] = entry
+            self.entries[(entry.code_hash, entry.stage, entry.answers_hash)] = entry
             self._unsynced += 1
             if self._unsynced >= self.flush_every:
                 os.fsync(self._file.fileno())
@@ -899,31 +1321,47 @@ def read_xlate_id(xlate_path: str | os.PathLike[str]) -> bytes:
     return text.encode("ascii")
 
 
-def build_xlate_job(shader: ShaderStage, code_path: Path, sbuf_align: int) -> dict:
+def build_xlate_job(shader: ShaderStage, code_path: Path, sbuf_align: int,
+                    host: HostOptions | None = None, job_key: str | None = None) -> dict:
     stage_name = STAGE_NAMES.get(shader.stage)
     if stage_name is None:
         raise PrecompileError(f"stage {shader.stage} is not translated")
-    c1_off, length = struct.unpack_from("<II", shader.control, 0x700)
-    c1 = shader.code[c1_off:length]
+    host_opts = host if host is not None else HostOptions(sbuf_align=sbuf_align, reduced=True)
+    c1 = shader.c1
+    ans_fields = _answers_to_job_fields(shader.answers)
     job = {
-        "key": shader.hex_hash,
+        "key": job_key if job_key is not None else shader.hex_hash,
         "stage": stage_name,
         "debug": False,
         "code": str(code_path),
         "c1": c1.hex(),
-        "tex": {},
-        "img": {},
-        "attr": {},
-        "fout": {},
-        "shared": 0,
-        "sbuf_align": int(sbuf_align),
-        "reduced": True,
+        "tex": ans_fields["tex"],
+        "img": ans_fields["img"],
+        "attr": ans_fields["attr"],
+        "fout": ans_fields["fout"],
+        "shared": ans_fields["shared"],
     }
     if shader.stage == STAGE_CS:
-        local = list(struct.unpack_from("<3I", shader.control, 0x748))
-        job["local"] = local
+        l = ans_fields["local"]
+        if l[0] | l[1] | l[2]:
+            job["local"] = l
+        else:
+            job["local"] = list(struct.unpack_from("<3I", shader.control, 0x748))
     if shader.stage == STAGE_FS and (shader.control[0x718] & 1):
         job["early_fragment_tests"] = True
+    si = 0 if shader.stage in (STAGE_VS, STAGE_GS) else 2 if shader.stage == STAGE_CS else 1
+    if not host_opts.float64:
+        job["softfloat64"] = True
+    if host_opts.sbuf_align:
+        job["sbuf_align"] = int(host_opts.sbuf_align)
+    if host_opts.subgroup[si] != 32:
+        job["subgroup"] = int(host_opts.subgroup[si])
+    if host_opts.gather_bias:
+        job["gather_bias"] = int(host_opts.gather_bias)
+    if host_opts.zero_locals:
+        job["zero_locals"] = True
+    if host_opts.reduced:
+        job["reduced"] = True
     return job
 
 
@@ -978,18 +1416,21 @@ class XlateWorker:
         self.stop()
         self.start()
 
-    def translate(self, shader: ShaderStage, sbuf_align: int) -> tuple[bytes, bytes]:
+    def translate(self, shader: ShaderStage, sbuf_align: int,
+                  host: HostOptions | None = None) -> tuple[bytes, bytes]:
         if self.proc is None or self.proc.poll() is not None:
             self._restart()
         hex_hash = shader.hex_hash
+        job_key = (f"{hex_hash}_{shader.answers_hash[:8].hex()}"
+                   if shader.answers != ZERO_ANSWERS else hex_hash)
         skip = 0 if shader.stage == STAGE_CS else CODE_SKIP
         if len(shader.code) <= skip:
             raise PrecompileError(f"shader code is too short for stage {shader.stage}: {hex_hash}")
-        code_path = self.work_dir / f"{hex_hash}.code"
-        spv_path = self.out_dir / f"{hex_hash}.spv"
-        res_path = self.out_dir / f"{hex_hash}.res.json"
+        code_path = self.out_dir / f"{job_key}.code"
+        spv_path = self.out_dir / f"{job_key}.spv"
+        res_path = self.out_dir / f"{job_key}.res.json"
         code_path.write_bytes(shader.code[skip:])
-        job = build_xlate_job(shader, code_path, sbuf_align)
+        job = build_xlate_job(shader, code_path, sbuf_align, host=host, job_key=job_key)
         request = json.dumps({"job": job, "out": str(self.out_dir)}, separators=(",", ":")) + "\n"
         try:
             reply = None
@@ -1011,7 +1452,7 @@ class XlateWorker:
                     self._restart()
             assert reply is not None
             parts = reply.split(" ", 2)
-            if len(parts) < 2 or parts[0] != "ok" or parts[1] != hex_hash:
+            if len(parts) < 2 or parts[0] != "ok" or parts[1] != job_key:
                 raise PrecompileError(f"translator failed for {hex_hash} ({STAGE_NAMES[shader.stage]}): {reply}")
             try:
                 spv = spv_path.read_bytes()
@@ -1056,6 +1497,9 @@ def run_precompile(
     xlate: str | os.PathLike[str] | None = None,
     progress: Progress | None = None,
     checkpoint_flush: int = CKPT_FLUSH_EVERY,
+    host: HostOptions | None = None,
+    pack_format: str = "auto",
+    base_entries: list[PackEntry] | None = None,
 ) -> int:
     if worker_factory is None:
         if xlate is None:
@@ -1063,22 +1507,26 @@ def run_precompile(
         worker_factory = XlateWorkerFactory(xlate)
     if workers is None:
         workers = default_workers()
+    host_opts = host if host is not None else HostOptions(sbuf_align=sbuf_align, reduced=reduced)
     return _run_jobs(
         shaders=shaders,
         out_path=out_path,
         xlate_id=xlate_id,
         workers=workers,
-        sbuf_align=sbuf_align,
-        reduced=reduced,
+        sbuf_align=host_opts.sbuf_align,
+        reduced=host_opts.reduced,
         resume=resume,
         worker_factory=worker_factory,
         progress=progress or Progress(),
         checkpoint_flush=checkpoint_flush,
+        host=host_opts,
+        pack_format=pack_format,
+        base_entries=base_entries,
     )
 
 
 def precompile(
-    romfs: str | os.PathLike[str],
+    romfs: str | os.PathLike[str] | None,
     xlate: str | os.PathLike[str],
     out: str | os.PathLike[str],
     workers: int | None = None,
@@ -1088,30 +1536,59 @@ def precompile(
     progress: Progress | None = None,
     worker_factory=None,
     scan_workers: int | None = None,
+    inputs_dir: str | os.PathLike[str] | None = None,
+    base_pack: str | os.PathLike[str] | None = None,
+    reduced: bool = True,
+    float64: bool = True,
+    subgroup: tuple[int, int, int] = DEFAULT_SUBGROUP,
+    gather_bias: int = 0,
+    zero_locals: bool = False,
+    pack_format: str = "auto",
 ) -> int:
-    if not 0 < int(sbuf_align) <= 255:
-        raise PrecompileError(f"sbuf_align must be between 1 and 255, got {sbuf_align}")
+    host_opts = HostOptions(
+        sbuf_align=int(sbuf_align),
+        reduced=bool(reduced),
+        float64=bool(float64),
+        subgroup=tuple(subgroup),
+        gather_bias=int(gather_bias),
+        zero_locals=bool(zero_locals),
+    )
+    host_opts.validate()
+    if romfs is None and inputs_dir is None and base_pack is None:
+        raise PrecompileError("at least one of --romfs, --inputs-dir, or --base-pack is required")
     xlate_path = Path(xlate)
     xlate_id = read_xlate_id(xlate_path)
     if limit is not None and limit < 0:
         raise PrecompileError(f"limit must be 0 or more, got {limit}")
-    pak = find_pak(romfs)
     progress = progress or Progress()
-    shaders = scan_pak_shaders(pak, workers=scan_workers, progress=progress)
-    shaders.sort(key=lambda s: (s.code_hash, s.stage))
+    combined: dict[tuple[bytes, int, bytes], ShaderStage] = {}
+    if romfs is not None:
+        pak = find_pak(romfs)
+        for shader in scan_pak_shaders(pak, workers=scan_workers, progress=progress):
+            combined.setdefault(shader.variant_key, shader)
+    if inputs_dir is not None:
+        for shader in load_inputs_dir(inputs_dir):
+            combined.setdefault(shader.variant_key, shader)
+    shaders = sorted(combined.values(), key=lambda s: s.variant_key)
     if limit is not None:
         shaders = shaders[:limit]
+    base_entries = None
+    if base_pack is not None:
+        base_entries = load_base_pack_entries(base_pack, xlate_id, host_opts)
     factory = worker_factory or XlateWorkerFactory(xlate_path)
     return _run_jobs(
         shaders=shaders,
         out_path=out,
         xlate_id=xlate_id,
         workers=workers if workers is not None else default_workers(),
-        sbuf_align=sbuf_align,
-        reduced=True,
+        sbuf_align=host_opts.sbuf_align,
+        reduced=host_opts.reduced,
         resume=resume,
         worker_factory=factory,
         progress=progress,
+        host=host_opts,
+        pack_format=pack_format,
+        base_entries=base_entries,
     )
 
 
@@ -1126,19 +1603,49 @@ def _run_jobs(
     worker_factory,
     progress: Progress,
     checkpoint_flush: int = CKPT_FLUSH_EVERY,
+    host: HostOptions | None = None,
+    pack_format: str = "auto",
+    base_entries: list[PackEntry] | None = None,
 ) -> int:
     if workers < 1:
         raise PrecompileError(f"workers must be at least 1, got {workers}")
-    flags = pack_flags(sbuf_align, reduced)
+    host_opts = host if host is not None else HostOptions(sbuf_align=sbuf_align, reduced=reduced)
+    host_opts.validate()
+    # Deduplicate target jobs by (code_hash, stage, answers_hash) so multiple answer variants coexist.
+    dedup_targets: dict[tuple[bytes, int, bytes], ShaderStage] = {}
+    for shader in shaders:
+        dedup_targets.setdefault(shader.variant_key, shader)
+    targets = sorted(dedup_targets.values(), key=lambda s: s.variant_key)
+
+    has_variants = len({(s.code_hash, s.stage) for s in targets}) < len(targets)
+    has_nonzero_answers = any(s.answers != ZERO_ANSWERS for s in targets)
+    use_v2_ckpt = (pack_format == "v2" or has_variants or has_nonzero_answers
+                   or base_entries is not None or not host_opts.is_default_v1_host())
+    if use_v2_ckpt:
+        ckpt_ver = CKPT_V2_VERSION
+        flags = host_opts.encode_v2_flags()
+        reserved = host_opts.encode_v2_reserved()
+    else:
+        ckpt_ver = CKPT_VERSION
+        flags = host_opts.encode_v1_flags()
+        reserved = 0
+
+    base_by_variant: dict[tuple[bytes, int, bytes], PackEntry] = {}
+    if base_entries:
+        for entry in base_entries:
+            base_by_variant.setdefault((entry.code_hash, entry.stage, entry.answers_hash), entry)
+
     target = Path(out_path)
     target.parent.mkdir(parents=True, exist_ok=True)
     checkpoint_path = target.with_name(target.name + ".ckpt")
-    checkpoint = Checkpoint(checkpoint_path, xlate_id, flags, resume, checkpoint_flush)
-    targets = sorted(shaders, key=lambda s: (s.code_hash, s.stage))
+    checkpoint = Checkpoint(checkpoint_path, xlate_id, flags, resume, checkpoint_flush,
+                            version=ckpt_ver, reserved=reserved)
     pending: list[ShaderStage] = []
     for shader in targets:
-        existing = checkpoint.entries.get(shader.code_hash)
-        if existing is not None and existing.stage == shader.stage:
+        vkey = shader.variant_key
+        if vkey in base_by_variant:
+            continue
+        if vkey in checkpoint.entries:
             continue
         pending.append(shader)
     total = len(targets)
@@ -1165,9 +1672,13 @@ def _run_jobs(
                 except queue.Empty:
                     break
                 try:
-                    spv, res_json = worker.translate(shader, sbuf_align)
+                    if isinstance(worker, XlateWorker):
+                        spv, res_json = worker.translate(shader, host_opts.sbuf_align, host=host_opts)
+                    else:
+                        spv, res_json = worker.translate(shader, host_opts.sbuf_align)
                     use_bytes = build_use_bytes(spv, res_json)
-                    entry = make_pack_entry(shader.stage, shader.code_hash, use_bytes, spv, res_json)
+                    entry = make_pack_entry(
+                        shader.stage, shader.code_hash, use_bytes, spv, res_json, answers_bytes=shader.answers)
                     checkpoint.append(entry)
                     with work_lock:
                         translated += 1
@@ -1217,11 +1728,21 @@ def _run_jobs(
             raise PrecompileError(
                 f"stopped at shader {shader.hex_hash} (stage {shader.stage}): {exc}")
         missing = [s for s in targets
-                   if (s.code_hash not in checkpoint.entries or checkpoint.entries[s.code_hash].stage != s.stage)]
+                   if s.variant_key not in base_by_variant and s.variant_key not in checkpoint.entries]
         if missing:
             raise PrecompileError(f"{len(missing)} shaders were not translated")
-        entries = [checkpoint.entries[s.code_hash] for s in targets]
-        write_pack(target, entries, xlate_id, sbuf_align, reduced)
+        # Collect entries from base pack + newly translated variants; deduplicate identical (code_hash, stage, input_id)
+        # (different full answers whose unused slots were masked out by .use map to the same input_id).
+        merged: dict[tuple[bytes, int, bytes], PackEntry] = {}
+        if base_entries:
+            for entry in base_entries:
+                merged.setdefault((entry.code_hash, entry.stage, entry.input_id), entry)
+        for s in targets:
+            entry = base_by_variant.get(s.variant_key) or checkpoint.entries[s.variant_key]
+            merged.setdefault((entry.code_hash, entry.stage, entry.input_id), entry)
+        entries = list(merged.values())
+        write_pack(target, entries, xlate_id, host_opts.sbuf_align, host_opts.reduced,
+                   host=host_opts, pack_format=pack_format)
         checkpoint.close()
         try:
             checkpoint_path.unlink()
@@ -1229,8 +1750,8 @@ def _run_jobs(
             pass
         except OSError as exc:
             raise PrecompileError(f"cannot remove checkpoint {checkpoint_path}: {exc}") from exc
-        progress.precompile(total, total, 0.0, force=True)
-        return total
+        progress.precompile(len(entries), len(entries), 0.0, force=True)
+        return len(entries)
     except BaseException:
         try:
             checkpoint.close()
@@ -1240,17 +1761,31 @@ def _run_jobs(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Precompile UE4 pak Maxwell shaders into a TKSPB001 pack.")
-    parser.add_argument("--romfs", required=True, type=Path, help="extracted romfs directory")
+    parser = argparse.ArgumentParser(
+        description="Precompile UE4 pak Maxwell shaders and/or persisted .in answers into a TKSPB001/TKSPB002 pack.")
+    parser.add_argument("--romfs", default=None, type=Path, help="extracted romfs directory")
+    parser.add_argument("--inputs-dir", default=None, type=Path,
+                        help="directory of persisted runtime shader-cache/in/*.in answer files")
+    parser.add_argument("--base-pack", default=None, type=Path,
+                        help="existing TKSPB001/TKSPB002 pack to extend with new variants")
     parser.add_argument("--xlate", required=True, type=Path, help="CraftedRecomp_xlate executable")
     parser.add_argument("--out", required=True, type=Path, help="output shader pack path")
     parser.add_argument("--workers", type=int, default=None,
                         help="parallel translator workers (default min(8, max(2, cpu_count - 2)))")
     parser.add_argument("--sbuf-align", type=int, default=16, help="storage buffer alignment option (default 16)")
+    parser.add_argument("--no-reduced", action="store_true", help="disable reduced precision mode")
+    parser.add_argument("--softfloat64", action="store_true", help="record/translate with softfloat64 (float64=0)")
+    parser.add_argument("--subgroup", type=str, default="32,32,32",
+                        help="subgroup size as N or VS,FS,CS (default 32,32,32)")
+    parser.add_argument("--gather-bias", type=int, default=0, help="gather coordinate bias bits (default 0)")
+    parser.add_argument("--zero-locals", action="store_true", help="record/translate with zero_locals=true")
+    parser.add_argument("--format", choices=("auto", "v1", "v2"), default="auto",
+                        help="pack format: auto selects v1 when compatible, v2 for multi-variant or host flags")
     parser.add_argument("--resume", action="store_true", help="continue from <out>.ckpt when present")
-    parser.add_argument("--limit", type=int, default=None, help="translate only the first N unique shaders")
+    parser.add_argument("--limit", type=int, default=None, help="translate only the first N unique shader variants")
     args = parser.parse_args(argv)
     try:
+        sg = parse_subgroup(args.subgroup)
         precompile(
             romfs=args.romfs,
             xlate=args.xlate,
@@ -1259,6 +1794,14 @@ def main(argv: list[str] | None = None) -> int:
             sbuf_align=args.sbuf_align,
             resume=args.resume,
             limit=args.limit,
+            inputs_dir=args.inputs_dir,
+            base_pack=args.base_pack,
+            reduced=not args.no_reduced,
+            float64=not args.softfloat64,
+            subgroup=sg,
+            gather_bias=args.gather_bias,
+            zero_locals=args.zero_locals,
+            pack_format=args.format,
         )
     except KeyboardInterrupt:
         print("precompile_shaders: interrupted; checkpoint kept", file=sys.stderr)

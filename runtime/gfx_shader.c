@@ -218,27 +218,27 @@ static uint8_t *pack_read(uint32_t kind, const uint8_t name[32], uint64_t *size)
 }
 
 // ---- prebuilt shader pack (<profile>/shader-cache/shader-prebuilt.pack, see gfx_shader.h)
-// Header 88 bytes: magic "TKSPB001", u32 version 1, u32 count, u32 flags (bit 0 reduced, bits 8-15 sbuf_align),
-// u32 reserved, char xlate_id[64] (ASCII hex of the translator .id). Then count 64-byte index entries sorted by
-// (code_hash, stage): code_hash[32], stage u32, payload_flags u32 (1 = zlib), offset u64, comp_size u32, raw_size u32,
-// spv_size u32, res_size u32. The decompressed payload is [u32 answers_size][u32 use_size][answers][use][spv][res_json]
-// where use is the 20-byte .use record (magic, version, slots, attrs, fouts). The whole index stays in memory
-// (~1.5 MB for 23,497 shaders); entries are read and decompressed on demand and only accepted when the live answers
-// match the pack's answers byte for byte under the pack's .use mask. Anything else is ignored and translation
-// continues on demand.
+// Supports both TKSPB001 (v1, 64-byte index entries sorted by (code_hash, stage), legacy default host assumptions)
+// and TKSPB002 (v2, 96-byte index entries sorted by (code_hash, stage, input_id) with multiple variants per shader
+// bytecode and explicit host capability flags: float64, subgroup[3], gather_bias, zero_locals).
+// The decompressed payload is [u32 answers_size][u32 use_size][answers][use][spv][res_json] where use is the
+// 20-byte .use record (magic, version, slots, attrs, fouts). Entries are read and decompressed on demand and only
+// accepted when the live answers match the pack's answers byte for byte under the pack's .use mask (and input_id
+// matches for v2). Anything else is ignored and translation continues on demand.
 typedef struct {
     uint8_t code_hash[32];
+    uint8_t input_id[32];
     uint32_t stage, payload_flags;
     uint64_t offset;
     uint32_t comp_size, raw_size, spv_size, res_size;
+    uint8_t has_iid;
 } PrebuiltEnt;
-_Static_assert(sizeof(PrebuiltEnt) == SHADER_PREBUILT_ENTRY_SIZE, "prebuilt shader pack index layout");
 
 enum { PB_NONE, PB_INDEX, PB_ACTIVE, PB_OFF };
 #define PB_USE_SIZE 20u   // the 20-byte .use record: magic, version, slots, attrs, fouts
 static PlatFile *pb_file;
 static PrebuiltEnt *pb_ix;
-static uint32_t pb_n, pb_flags;
+static uint32_t pb_n, pb_flags, pb_reserved, pb_version;
 static int pb_state;
 
 static uint32_t pb_u32(const uint8_t *p) {
@@ -268,8 +268,8 @@ static int pb_xlate_matches(const uint8_t raw[64]) {
     return 1;
 }
 
-// Reads and validates the header and index. Host options (sbuf_align) arrive in gfx_shader_set_host, which calls
-// prebuilt_validate() before the pack can be used.
+// Reads and validates the header and index. Host options (float64, sbuf_align, subgroup, gather_bits, zero_locals)
+// arrive in gfx_shader_set_host, which calls prebuilt_validate() before the pack can be used.
 static void prebuilt_open(void) {
     char p[PATH_CAP + 64], p2[PATH_CAP + 64];
     const RtConfig *rc = rt_config();
@@ -284,39 +284,70 @@ static void prebuilt_open(void) {
     if (!p[0]) return;
     PlatFile *h = plat_file_open(p);
     if (!h) {
-        rt_log("gfx_shader: prebuilt pack %s cannot be opened; translating on demand", p);
+        rt_log("shader: prebuilt pack ignored: cannot open %s; translating on demand", p);
         return;
     }
     PlatFileId id;
     uint8_t hdr[SHADER_PREBUILT_HEADER_SIZE];
     const char *why = NULL;
+    uint32_t ver = 0, flags = 0, reserved = 0, n = 0;
+    size_t entry_size = SHADER_PREBUILT_ENTRY_SIZE;
     if (!plat_file_id(h, &id) || id.size < SHADER_PREBUILT_HEADER_SIZE) why = "too short";
-    else if (!plat_file_pread(h, hdr, sizeof hdr, 0) || memcmp(hdr, SHADER_PREBUILT_MAGIC, 8) ||
-             pb_u32(hdr + 8) != SHADER_PREBUILT_VERSION) why = "header magic/version";
-    else if (!pb_xlate_matches(hdr + 24)) why = "translator identity";
-    else if ((pb_u32(hdr + 16) & ~0xff01u) || (pb_u32(hdr + 16) & 1u) != (uint32_t)(host_reduced != 0))
-        why = "header flags";
-    uint32_t n = pb_u32(hdr + 12);
-    uint64_t index_end = SHADER_PREBUILT_HEADER_SIZE + (uint64_t)n * SHADER_PREBUILT_ENTRY_SIZE;
+    else if (plat_file_pread(h, hdr, sizeof hdr, 0) != (int64_t)sizeof hdr) why = "header read";
+    else if (!memcmp(hdr, SHADER_PREBUILT_MAGIC, 8) && pb_u32(hdr + 8) == SHADER_PREBUILT_VERSION) {
+        ver = 1;
+        entry_size = SHADER_PREBUILT_ENTRY_SIZE;
+    } else if (!memcmp(hdr, SHADER_PREBUILT_V2_MAGIC, 8) && pb_u32(hdr + 8) == SHADER_PREBUILT_V2_VERSION) {
+        ver = 2;
+        entry_size = SHADER_PREBUILT_V2_ENTRY_SIZE;
+    } else why = "header magic/version";
+    if (!why) {
+        flags = pb_u32(hdr + 16);
+        reserved = pb_u32(hdr + 20);
+        n = pb_u32(hdr + 12);
+        if (!pb_xlate_matches(hdr + 24)) why = "translator identity";
+        else if (ver == 1 && ((flags & ~SHADER_PREBUILT_V1_FLAGS_MASK) || reserved != 0)) why = "header flags";
+        else if (ver == 2 && ((flags & ~SHADER_PREBUILT_V2_FLAGS_MASK) || !(flags & SHADER_PREBUILT_FLAG_HOST_EXT) ||
+                              (reserved & 0xff000000u)))
+            why = "header flags";
+        else if ((flags & SHADER_PREBUILT_FLAG_REDUCED) != (uint32_t)(host_reduced != 0))
+            why = "reduced precision flag";
+    }
+    uint64_t index_end = SHADER_PREBUILT_HEADER_SIZE + (uint64_t)n * entry_size;
     if (!why && (n > (1u << 24) || index_end > id.size)) why = "index size";
     PrebuiltEnt *ix = NULL;
     uint8_t *rawix = NULL;
     if (!why && n) {
-        rawix = malloc((size_t)n * SHADER_PREBUILT_ENTRY_SIZE);
-        ix = malloc((size_t)n * sizeof *ix);
+        rawix = malloc((size_t)n * entry_size);
+        ix = calloc((size_t)n, sizeof *ix);
         if (!rawix || !ix) why = "out of memory";
-        else if (!plat_file_pread(h, rawix, n * SHADER_PREBUILT_ENTRY_SIZE, SHADER_PREBUILT_HEADER_SIZE)) why = "index read";
+        else if (plat_file_pread(h, rawix, (uint32_t)((size_t)n * entry_size), SHADER_PREBUILT_HEADER_SIZE) !=
+                 (int64_t)((size_t)n * entry_size))
+            why = "index read";
     }
     for (uint32_t i = 0; !why && i < n; i++) {
-        const uint8_t *e = rawix + (size_t)i * SHADER_PREBUILT_ENTRY_SIZE;
+        const uint8_t *e = rawix + (size_t)i * entry_size;
         memcpy(ix[i].code_hash, e, 32);
-        ix[i].stage = pb_u32(e + 32);
-        ix[i].payload_flags = pb_u32(e + 36);
-        ix[i].offset = pb_u64(e + 40);
-        ix[i].comp_size = pb_u32(e + 48);
-        ix[i].raw_size = pb_u32(e + 52);
-        ix[i].spv_size = pb_u32(e + 56);
-        ix[i].res_size = pb_u32(e + 60);
+        if (ver == 2) {
+            memcpy(ix[i].input_id, e + 32, 32);
+            ix[i].has_iid = 1;
+            ix[i].stage = pb_u32(e + 64);
+            ix[i].payload_flags = pb_u32(e + 68);
+            ix[i].offset = pb_u64(e + 72);
+            ix[i].comp_size = pb_u32(e + 80);
+            ix[i].raw_size = pb_u32(e + 84);
+            ix[i].spv_size = pb_u32(e + 88);
+            ix[i].res_size = pb_u32(e + 92);
+        } else {
+            ix[i].has_iid = 0;
+            ix[i].stage = pb_u32(e + 32);
+            ix[i].payload_flags = pb_u32(e + 36);
+            ix[i].offset = pb_u64(e + 40);
+            ix[i].comp_size = pb_u32(e + 48);
+            ix[i].raw_size = pb_u32(e + 52);
+            ix[i].spv_size = pb_u32(e + 56);
+            ix[i].res_size = pb_u32(e + 60);
+        }
         if (ix[i].stage > GFX_STAGE_CS) { why = "entry stage"; break; }
         if (ix[i].payload_flags != 1) { why = "entry payload flags"; break; }
         if (ix[i].comp_size == 0 || ix[i].comp_size > (64u << 20) || ix[i].raw_size > (128u << 20) ||
@@ -328,38 +359,81 @@ static void prebuilt_open(void) {
             ix[i].offset + ix[i].comp_size < ix[i].offset) { why = "entry out of bounds"; break; }
         if (i) {
             int c = memcmp(ix[i - 1].code_hash, ix[i].code_hash, 32);
-            if (c > 0 || (c == 0 && ix[i - 1].stage >= ix[i].stage)) { why = "index order"; break; }
+            if (c > 0) { why = "index order"; break; }
+            if (c == 0) {
+                if (ix[i - 1].stage > ix[i].stage) { why = "index order"; break; }
+                if (ix[i - 1].stage == ix[i].stage) {
+                    if (ver == 1 || memcmp(ix[i - 1].input_id, ix[i].input_id, 32) >= 0) {
+                        why = "index order";
+                        break;
+                    }
+                }
+            }
         }
     }
     free(rawix);
     if (why) {
-        rt_log("gfx_shader: %s is not a usable prebuilt pack (%s); translating on demand", p, why);
+        rt_log("shader: prebuilt pack ignored: %s (%s); translating on demand", why, p);
         free(ix);
         plat_file_close(h);
         return;
     }
     pb_file = h;
-    pb_ix = ix, pb_n = n, pb_flags = pb_u32(hdr + 16);
+    pb_ix = ix, pb_n = n, pb_flags = flags, pb_reserved = reserved, pb_version = ver;
     pb_state = PB_INDEX;
-    rt_log("gfx_shader: prebuilt pack %s: %u shaders indexed (%.2f MB index)", p, pb_n,
+    rt_log("gfx_shader: prebuilt pack v%u %s: %u entries indexed (%.2f MB index)", ver, p, pb_n,
            (double)pb_n * sizeof(PrebuiltEnt) / 1e6);
+}
+
+static void prebuilt_disable(void) {
+    free(pb_ix);
+    pb_ix = NULL, pb_n = 0, pb_flags = 0, pb_reserved = 0, pb_version = 0;
+    if (pb_file) plat_file_close(pb_file);
+    pb_file = NULL;
+    pb_state = PB_OFF;
 }
 
 static void prebuilt_validate(void) {
     if (pb_state != PB_INDEX) return;
-    uint64_t want = (uint64_t)(host_reduced ? 1u : 0u) | ((uint64_t)host_sbuf << 8);
-    if (want > 0xffffffffull || pb_flags != (uint32_t)want) {
-        rt_log("gfx_shader: prebuilt pack is not usable for this host (flags %#x, wanted %#llx: reduced=%d, "
-               "sbuf_align=%u); translating on demand", pb_flags, (unsigned long long)want, host_reduced, host_sbuf);
-        free(pb_ix);
-        pb_ix = NULL, pb_n = 0;
-        if (pb_file) plat_file_close(pb_file);
-        pb_file = NULL;
-        pb_state = PB_OFF;
+    int pack_reduced = (pb_flags & SHADER_PREBUILT_FLAG_REDUCED) != 0;
+    uint32_t pack_sbuf = (pb_flags >> 8) & 0xffu;
+    int pack_f64 = 1, pack_zero_locals = 0;
+    uint32_t pack_gather = 0;
+    uint32_t pack_sg[3] = {32, 32, 32};
+    if (pb_version == 2 && (pb_flags & SHADER_PREBUILT_FLAG_HOST_EXT)) {
+        pack_f64 = (pb_flags & SHADER_PREBUILT_FLAG_SOFTFLOAT64) == 0;
+        pack_zero_locals = (pb_flags & SHADER_PREBUILT_FLAG_ZERO_LOCALS) != 0;
+        pack_gather = (pb_flags >> 16) & 0xffu;
+        pack_sg[0] = pb_reserved & 0xffu;
+        pack_sg[1] = (pb_reserved >> 8) & 0xffu;
+        pack_sg[2] = (pb_reserved >> 16) & 0xffu;
+        for (int i = 0; i < 3; i++)
+            if (!pack_sg[i]) pack_sg[i] = 32;
+    } else {
+        rt_log("gfx_shader: prebuilt pack v1 lacks stored host flags; assuming defaults "
+               "(float64=1, subgroup=32,32,32, gather=0, zero_locals=0)");
+    }
+    const char *why = NULL;
+    if (pack_reduced != (host_reduced != 0)) why = "reduced precision mismatch";
+    else if (pack_sbuf != host_sbuf) why = "sbuf_align mismatch";
+    else if (pack_f64 != (host_f64 != 0)) why = "float64 mismatch";
+    else if (pack_sg[0] != host_sg[0] || pack_sg[1] != host_sg[1] || pack_sg[2] != host_sg[2]) why = "subgroup mismatch";
+    else if (pack_gather != host_gather) why = "gather_bias mismatch";
+    else if (pack_zero_locals != (host_zero_locals != 0)) why = "zero_locals mismatch";
+    if (why) {
+        rt_log("shader: prebuilt pack ignored: %s (pack vs host: reduced=%d/%d sbuf=%u/%u float64=%d/%d "
+               "sg=%u,%u,%u/%u,%u,%u gather=%u/%u zero_locals=%d/%d); translating on demand",
+               why, pack_reduced, host_reduced != 0, pack_sbuf, host_sbuf, pack_f64, host_f64 != 0,
+               pack_sg[0], pack_sg[1], pack_sg[2], host_sg[0], host_sg[1], host_sg[2],
+               pack_gather, host_gather, pack_zero_locals, host_zero_locals != 0);
+        prebuilt_disable();
         return;
     }
     pb_state = PB_ACTIVE;
-    rt_log("gfx_shader: prebuilt pack active: %u shaders (reduced=%d, sbuf_align=%u)", pb_n, host_reduced, host_sbuf);
+    rt_log("gfx_shader: prebuilt pack active (v%u): %u entries (reduced=%d, sbuf_align=%u, float64=%d, "
+           "sg=%u,%u,%u, gather=%u, zero_locals=%d)",
+           pb_version, pb_n, pack_reduced, pack_sbuf, pack_f64, pack_sg[0], pack_sg[1], pack_sg[2],
+           pack_gather, pack_zero_locals);
 }
 
 // Appends a UTF-8 string as a JSON string body: ASCII as is, quotes and backslashes escaped, the rest as \uXXXX
@@ -1542,7 +1616,7 @@ static int req_init(Req *r, int stage, const uint8_t *control, const uint8_t *co
     return 1;
 }
 
-// ---- prebuilt pack lookup (strict .use equivalence)
+// ---- prebuilt pack lookup (strict .use equivalence, multi-variant)
 
 static int pb_cmp_ent(const PrebuiltEnt *e, const uint8_t code_hash[32], uint32_t stage) {
     int c = memcmp(e->code_hash, code_hash, 32);
@@ -1550,23 +1624,11 @@ static int pb_cmp_ent(const PrebuiltEnt *e, const uint8_t code_hash[32], uint32_
     return e->stage < stage ? -1 : e->stage > stage ? 1 : 0;
 }
 
-// Returns the shader when a prebuilt entry exists for (code_hash, stage) and its answers agree with the live answers
-// under the pack's .use mask. out_key/out_iid receive the final cache key and input id. NULL with *status 0 for no
-// entry, 1 for an answers/.use mismatch, -1 for a malformed entry.
-static GfxShader *prebuilt_get(const Req *r, int stage, const GfxShaderAnswers *a, uint8_t out_key[32],
-                               uint8_t out_iid[32], int *status) {
+// Validates and loads one prebuilt entry under strict .use equivalence (and input_id equality for v2).
+// Returns the shader on a verified hit; NULL with *status 1 on mismatch or -1 on malformed entry.
+static GfxShader *prebuilt_try_entry(const PrebuiltEnt *e, const Req *r, int stage, const GfxShaderAnswers *a,
+                                     uint8_t out_key[32], uint8_t out_iid[32], int *status) {
     *status = 0;
-    if (pb_state != PB_ACTIVE || !pb_n) return NULL;
-    size_t lo = 0, hi = pb_n;
-    const PrebuiltEnt *e = NULL;
-    while (lo < hi) {
-        size_t mid = lo + (hi - lo) / 2;
-        int c = pb_cmp_ent(&pb_ix[mid], r->code_hash, (uint32_t)stage);
-        if (!c) { e = &pb_ix[mid]; break; }
-        if (c < 0) lo = mid + 1;
-        else hi = mid;
-    }
-    if (!e) return NULL;
     if (e->payload_flags != 1 || !e->comp_size || e->comp_size > (64u << 20) || e->raw_size > (128u << 20) ||
         e->raw_size < 8u + (uint32_t)sizeof(GfxShaderAnswers) + PB_USE_SIZE) {
         *status = -1;
@@ -1614,6 +1676,13 @@ static GfxShader *prebuilt_get(const Req *r, int stage, const GfxShaderAnswers *
         *status = 1;
         return NULL;
     }
+    uint8_t cand_key[32], cand_iid[32];
+    build_key(r->code_hash, &live, &pm, cand_key, cand_iid);
+    if (e->has_iid && memcmp(cand_iid, e->input_id, 32)) {
+        free(raw);
+        *status = 1;
+        return NULL;
+    }
     const uint8_t *spv = ub + us;
     const char *res = (const char *)(spv + e->spv_size);
     uint32_t magic;
@@ -1624,7 +1693,6 @@ static GfxShader *prebuilt_get(const Req *r, int stage, const GfxShaderAnswers *
         *status = -1;
         return NULL;
     }
-    build_key(r->code_hash, &live, &pm, out_key, out_iid);
     GfxShader *s = calloc(1, sizeof *s);
     uint32_t *spvcopy = malloc(e->spv_size);
     char *rescopy = malloc((size_t)e->res_size + 1);
@@ -1635,8 +1703,8 @@ static GfxShader *prebuilt_get(const Req *r, int stage, const GfxShaderAnswers *
     memcpy(spvcopy, spv, e->spv_size);
     memcpy(rescopy, res, e->res_size);
     rescopy[e->res_size] = 0;
-    memcpy(s->key, out_key, 32);
-    memcpy(s->iid, out_iid, 32);
+    memcpy(s->key, cand_key, 32);
+    memcpy(s->iid, cand_iid, 32);
     s->spirv = spvcopy;
     s->words = e->spv_size / 4;
     s->reflection = rescopy;
@@ -1648,10 +1716,55 @@ static GfxShader *prebuilt_get(const Req *r, int stage, const GfxShaderAnswers *
         *status = -1;
         return NULL;
     }
+    memcpy(out_key, cand_key, 32);
+    memcpy(out_iid, cand_iid, 32);
     plat_mutex_lock(&cache_lock);   // remember the verified use mask for later lookups of this code hash
     use_put(r->code_hash, 1, &pm);
     plat_mutex_unlock(&cache_lock);
     return s;
+}
+
+// Returns the shader when a prebuilt entry exists for (code_hash, stage) (matching input_id for v2) and its answers
+// agree with the live answers under the pack's .use mask. out_key/out_iid receive the final cache key and input id.
+// NULL with *status 0 for no entry, 1 for an answers/.use/input_id mismatch, -1 for a malformed entry.
+static GfxShader *prebuilt_get(const Req *r, int stage, const GfxShaderAnswers *a, uint8_t out_key[32],
+                               uint8_t out_iid[32], int *status) {
+    *status = 0;
+    if (pb_state != PB_ACTIVE || !pb_n) return NULL;
+    // Lower bound of (code_hash, stage) range.
+    size_t lo = 0, hi = pb_n;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (pb_cmp_ent(&pb_ix[mid], r->code_hash, (uint32_t)stage) < 0) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo >= pb_n || pb_cmp_ent(&pb_ix[lo], r->code_hash, (uint32_t)stage) != 0) return NULL;
+    // Upper bound of (code_hash, stage) range.
+    size_t end = lo + 1;
+    while (end < pb_n && pb_cmp_ent(&pb_ix[end], r->code_hash, (uint32_t)stage) == 0) end++;
+    if (r->final && pb_version == 2) {
+        // Binary search by input_id inside [lo, end), still verifying .use strictly in prebuilt_try_entry.
+        size_t ilo = lo, ihi = end;
+        while (ilo < ihi) {
+            size_t mid = ilo + (ihi - ilo) / 2;
+            int c = memcmp(pb_ix[mid].input_id, r->iid, 32);
+            if (!c) return prebuilt_try_entry(&pb_ix[mid], r, stage, a, out_key, out_iid, status);
+            if (c < 0) ilo = mid + 1;
+            else ihi = mid;
+        }
+        *status = 1;
+        return NULL;
+    }
+    int saw_mismatch = 0, saw_bad = 0;
+    for (size_t i = lo; i < end; i++) {
+        int est = 0;
+        GfxShader *s = prebuilt_try_entry(&pb_ix[i], r, stage, a, out_key, out_iid, &est);
+        if (s) return s;
+        if (est > 0) saw_mismatch = 1;
+        else if (est < 0) saw_bad = 1;
+    }
+    *status = saw_mismatch ? 1 : saw_bad ? -1 : 0;
+    return NULL;
 }
 
 static const GfxShader *translate(const Req *r, int stage, const uint8_t *control, const uint8_t *code,

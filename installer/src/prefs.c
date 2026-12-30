@@ -248,8 +248,15 @@ void prefs_position(int t, int r, int *i, int *n) {
 
 static int refresh_rate(void) {
     const SDL_DisplayMode *m = SDL_GetCurrentDisplayMode(SDL_GetPrimaryDisplay());
-    int hz = m && m->refresh_rate > 0 ? (int)(m->refresh_rate + 0.5f) : 60;
-    return hz > 240 ? 240 : hz;
+    double hz = 0.0;
+    if (m && m->refresh_rate_denominator > 0)
+        hz = (double)m->refresh_rate_numerator / m->refresh_rate_denominator;
+    else if (m)
+        hz = m->refresh_rate;
+    if (!(hz > 0.0)) hz = 60.0;
+    if (hz > 1000.0) hz = 1000.0;
+    int rounded = (int)(hz + 0.5);
+    return rounded > 0 ? rounded : 60;
 }
 
 const char *prefs_value(int t, int r, char *buf, size_t cap) {
