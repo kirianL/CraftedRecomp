@@ -158,6 +158,33 @@ static int button(SDL_FRect r, const char *label, int icon, int style, int enabl
     return pressed;
 }
 
+// Compact secondary pill button sized to fit localized labels cleanly at 13 px without crowding progress bars.
+static float compact_button_width(const char *label) {
+    float w = text_width(13, label) + 28.0f;
+    return w < 96.0f ? 96.0f : w > 280.0f ? 280.0f : w;
+}
+
+static int compact_button(SDL_FRect r, const char *label, int enabled) {
+    int id = focus_id(r);
+    int focused = id == g_focus, hover = enabled && hit(r);
+    float rad = r.h * 0.5f;
+    draw_shadow(r, rad, 14, 5, (SDL_Color){0, 0, 0, 88});
+    SDL_Color fill = hover ? (SDL_Color){28, 36, 48, 224} : (SDL_Color){12, 16, 24, 196};
+    if (!enabled) fill = (SDL_Color){255, 255, 255, 14};
+    draw_rrect(r, rad, fill);
+    draw_rrect_line(r, rad, 1, (SDL_Color){255, 255, 255, (Uint8)(enabled ? (hover ? 72 : 28) : 16)});
+    if (focused && g_kb && enabled) focus_ring(r, rad);
+    SDL_Color ink = !enabled ? alpha(C_FAINT, 200) : hover ? C_TEXT : (SDL_Color){226, 232, 240, 238};
+    char fit[128];
+    const char *shown = text_fit(13, label, r.w - 20.0f, 0, fit, sizeof fit);
+    float tw = text_width(13, shown);
+    text_draw(r.x + (r.w - tw) * 0.5f, text_base(r.y + r.h * 0.5f, 13), 13, ink, shown);
+    int pressed = enabled && ((g_click && hover) || (focused && g_activate));
+    if (hover) g_pointer = 1;
+    if (pressed && focused) g_activate = 0;
+    return pressed;
+}
+
 // ---- file choices
 
 typedef enum { PICK_BASE, PICK_UPDATE, PICK_KEYS } Pick;
@@ -505,11 +532,15 @@ static float status_block(SDL_FRect r, const Status *st, int measure_only, int s
     if (st->step_n > 1) snprintf(head, sizeof head, ui_text(UI_STEP_OF), st->step_i, st->step_n);
     else snprintf(head, sizeof head, "%s", ui_text(st->running == TASK_PLAY ? UI_GAME_RUNNING : UI_WORKING));
     text_draw(r.x, text_base(y + 12, 14), 14, C_LEAF, head);
+    const char *skip_lbl = ui_text(UI_PRECOMPILE_SKIP);
+    int can_skip = tasks_precompile_active();
+    float skip_w = can_skip ? compact_button_width(skip_lbl) : 0.0f;
     char fit[256];
-    text_draw(r.x, text_base(y + 38, 22), 22, C_TEXT, text_fit(22, st->step, r.w - 80, 0, fit, sizeof fit));
-    if (tasks_precompile_active()) {
-        SDL_FRect sk = {r.x + r.w - 210, y - 4, 210, 30};
-        if (button(sk, ui_text(UI_PRECOMPILE_SKIP), -1, BTN_GLASS, 1)) tasks_skip_precompile();
+    text_draw(r.x, text_base(y + 38, 22), 22, C_TEXT,
+              text_fit(22, st->step, r.w - 84 - (can_skip ? skip_w + 16.0f : 0.0f), 0, fit, sizeof fit));
+    if (can_skip) {
+        SDL_FRect sk = {r.x + r.w - skip_w, y - 4, skip_w, 30};
+        if (compact_button(sk, skip_lbl, 1)) tasks_skip_precompile();
     }
     if (st->frac >= 0) {
         char pc[16];
@@ -670,28 +701,31 @@ static void page_home(const Status *st, const Settings *se) {
         status_block(inner, st, 0, 0);
     } else if (busy && st->running != TASK_PLAY) {
         int can_skip = tasks_precompile_active();
-        const float x = 114, w = can_skip ? 620 : 440, h = 50;
-        SDL_FRect c = {x, 646, w, h};
-        pill(c, 25);
+        const float x = 114, w = 440, h = 44;
+        SDL_FRect c = {x, 650, w, h};
+        pill(c, 22);
         char fit[128];
-        text_draw(c.x + 20, text_base(c.y + 19, 13), 13, C_TEXT,
-                  text_fit(13, st->step, w - 96 - (can_skip ? 190 : 0), 0, fit, sizeof fit));
+        float pct_w = st->frac >= 0 ? 48.0f : 0.0f;
+        text_draw(c.x + 18, text_base(c.y + 17, 13), 13, C_TEXT,
+                  text_fit(13, st->step, w - 36 - pct_w, 0, fit, sizeof fit));
         if (st->frac >= 0) {
             char pc[16];
             snprintf(pc, sizeof pc, "%d%%", (int)(st->frac * 100 + 0.5f));
-            text_right(c.x + w - (can_skip ? 208 : 20), c.y + 19, 12, C_GOLD, pc);
+            text_right(c.x + w - 18, c.y + 17, 12, C_GOLD, pc);
+        }
+        SDL_FRect bar = {c.x + 18, c.y + 31, w - 36, 3};
+        draw_rrect(bar, 1.5f, (SDL_Color){255, 255, 255, 28});
+        if (st->frac < 0) {
+            float t = (float)(SDL_GetTicks() % 1400) / 1400.0f, sw = 84;
+            draw_rrect((SDL_FRect){bar.x + t * (bar.w - sw), bar.y, sw, bar.h}, 1.5f, C_LEAF);
+        } else if (st->frac > 0) {
+            draw_rrect((SDL_FRect){bar.x, bar.y, fmaxf(bar.w * st->frac, 3), bar.h}, 1.5f, C_LEAF);
         }
         if (can_skip) {
-            SDL_FRect sk = {c.x + w - 196, c.y + 9, 180, 32};
-            if (button(sk, ui_text(UI_PRECOMPILE_SKIP), -1, BTN_GLASS, 1)) tasks_skip_precompile();
-        }
-        SDL_FRect bar = {c.x + 20, c.y + 34, w - 40, 5};
-        draw_rrect(bar, 2.5f, (SDL_Color){255, 255, 255, 36});
-        if (st->frac < 0) {
-            float t = (float)(SDL_GetTicks() % 1400) / 1400.0f, sw = 96;
-            draw_rrect((SDL_FRect){bar.x + t * (bar.w - sw), bar.y, sw, bar.h}, 2.5f, C_LEAF);
-        } else if (st->frac > 0) {
-            draw_rrect((SDL_FRect){bar.x, bar.y, fmaxf(bar.w * st->frac, 5), bar.h}, 2.5f, C_LEAF);
+            const char *skip_lbl = ui_text(UI_PRECOMPILE_SKIP);
+            float skip_w = compact_button_width(skip_lbl);
+            SDL_FRect sk = {c.x + c.w + 10, c.y + 4, skip_w, 36};
+            if (compact_button(sk, skip_lbl, 1)) tasks_skip_precompile();
         }
     } else if (st->notice[0]) {
         const float x = 114, w = 520, h = 42;
@@ -979,8 +1013,11 @@ static void page_settings(const Status *st) {
     // Restore defaults, Discard, Apply.
     float by = c.y + c.h - 64;
     if (tasks_precompile_active()) {
-        SDL_FRect sk = {x + 430, by, 210, 44};
-        if (button(sk, ui_text(UI_PRECOMPILE_SKIP), -1, BTN_GLASS, 1)) tasks_skip_precompile();
+        const char *skip_lbl = ui_text(UI_PRECOMPILE_SKIP);
+        float skip_w = compact_button_width(skip_lbl);
+        float sx = g_tab != TAB_LAUNCHER ? x + 224.0f : x;
+        SDL_FRect sk = {sx, by + 4, skip_w, 36};
+        if (compact_button(sk, skip_lbl, 1)) tasks_skip_precompile();
     }
     if (g_tab != TAB_LAUNCHER) {
         if (button((SDL_FRect){x, by, 210, 44}, ui_text(UI_RESTORE_DEFAULTS), ICON_REFRESH, BTN_GHOST, !locked)) {
