@@ -5,7 +5,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Windows%20x64-0078D4" alt="Platform: Windows x64">
   <img src="https://img.shields.io/badge/renderer-Vulkan%201.3%2B-AC162C" alt="Backend: Vulkan 1.3+">
-  <img src="https://img.shields.io/badge/release-v0.4.3-E69F00" alt="Release: v0.4.3">
+  <img src="https://img.shields.io/badge/release-v0.4.4-E69F00" alt="Release: v0.4.4">
   <img src="https://img.shields.io/badge/license-MIT-3DA639" alt="License: MIT">
   <a href="https://github.com/sponsors/kirianL"><img src="https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-EA4AAA" alt="Sponsor CraftedRecomp on GitHub Sponsors"></a>
 </p>
@@ -57,8 +57,8 @@ Screenshots captured from the standalone SDL3 launcher (`CraftedRecomp.exe`) wit
 
 ## Quick Start and Upgrading
 
-### Fresh Install (`v0.4.3`)
-1. Download `CraftedRecomp-0.4.3-windows-x64.zip` from [GitHub Releases](https://github.com/kirianL/CraftedRecomp/releases/latest) and extract it to a short path such as `C:\CraftedRecomp`.
+### Fresh Install (`v0.4.4`)
+1. Download `CraftedRecomp-0.4.4-windows-x64.zip` from [GitHub Releases](https://github.com/kirianL/CraftedRecomp/releases/latest) and extract it to a short path such as `C:\CraftedRecomp`.
 2. Run `CraftedRecomp.exe`.
 3. Open **Game files**, select your base NSP/XCI, **Update 1.0.1** NSP (optional if merged), and `prod.keys`.
 4. Click **Install**. The launcher downloads the pinned toolchain archive directly from GitHub Releases, verifies its SHA-256, extracts your dump, lifts ARM64 code to C, and builds `game/yoshi_game.exe`.
