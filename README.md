@@ -212,9 +212,9 @@ Released under the MIT License ([`LICENSE`](LICENSE)). Upstream credits include 
 
 CraftedRecomp would not be where it is without players who filed real issues and took the time to test builds, capture logs, and share hardware details. Thank you to everyone who helped track down crashes, stalls, and rendering bugs:
 
-- **[@Jusabi](https://github.com/Jusabi)** - reported the level 1 and level 3 crashes (#3, #4), tested multiple releases, and provided detailed logs and screenshots.
-- **[@Grownmanting](https://github.com/Grownmanting)** - reported the Windows 10 crash on a 3 GB GTX 1060 (#2), ran diagnostic builds, and shared launcher logs.
-- **[@kostipero6-ops](https://github.com/kostipero6-ops)** - opened the first community issue with support and feedback (#1).
+- **[@Jusabi](https://github.com/Jusabi)** - [#3](https://github.com/kirianL/CraftedRecomp/issues/3), [#4](https://github.com/kirianL/CraftedRecomp/issues/4)
+- **[@Grownmanting](https://github.com/Grownmanting)** - [#2](https://github.com/kirianL/CraftedRecomp/issues/2)
+- **[@kostipero6-ops](https://github.com/kostipero6-ops)** - [#1](https://github.com/kirianL/CraftedRecomp/issues/1)
 
 Want to help? Bug reports with logs from `F1 -> General -> Report a problem`, hardware details, and repro steps are the most useful contributions. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for guidelines.
 
