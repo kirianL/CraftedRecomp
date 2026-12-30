@@ -5,7 +5,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Windows%20x64-0078D4" alt="Platform: Windows x64">
   <img src="https://img.shields.io/badge/renderer-Vulkan%201.3%2B-AC162C" alt="Backend: Vulkan 1.3+">
-  <img src="https://img.shields.io/badge/release-v0.4.4-E69F00" alt="Release: v0.4.4">
+  <img src="https://img.shields.io/badge/release-v0.4.5-E69F00" alt="Release: v0.4.5">
   <img src="https://img.shields.io/badge/license-MIT-3DA639" alt="License: MIT">
   <a href="https://github.com/sponsors/kirianL"><img src="https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-EA4AAA" alt="Sponsor CraftedRecomp on GitHub Sponsors"></a>
 </p>
@@ -67,7 +67,7 @@ Screenshots captured from the standalone SDL3 launcher (`CraftedRecomp.exe`) wit
 ### Controls, Localization, Launcher, and Mods
 - Local 2-player co-op (`CRAFTED_P2_INPUT`: `auto`, `gamepad`, `keyboard`, `off`) with clean Player 2 reconnect state resets, configurable `CRAFTED_HID_LOG` (`0`, `1`, `2`), independent per-player SDL rumble, and optional DualSense HD Rumble (`CRAFTED_HD_RUMBLE`: `auto`, `off`) powered by upstream **RenHDrum** (`trzz1214/RenHDrum`, MIT) over USB 4-channel haptics and Bluetooth HID `0x32` with automatic SDL fallback.
 - Clean-room procedural controller button glyphs with automatic SDL detection (`Xbox`, `DualSense`, `Switch`, `Steam Deck`, `Legion Go`, `Generic`), manual override via `CRAFTED_GLYPHS`, and full mouse navigation inside the `F1` overlay. Native `Switch` mode adds zero GPU overhead.
-- Unified 6-language UI string tables (`English`, `Spanish`, `French`, `German`, `Italian`, `Brazilian Portuguese`) across both the `F1` overlay (`234` keys with real Latin-1 diacritics) and the Windows launcher (`388` keys) with OS locale auto-detection, live `CRAFTED_UI_LANG` switching, and all 14 NACP `0x7bff` game languages (`CRAFTED_LANG`).
+- Unified 6-language UI string tables (`English`, `Spanish`, `French`, `German`, `Italian`, `Brazilian Portuguese`) across both the `F1` overlay (`234` keys with real Latin-1 diacritics) and the Windows launcher (`390` keys) with OS locale auto-detection, live `CRAFTED_UI_LANG` switching, and all 14 NACP `0x7bff` game languages (`CRAFTED_LANG`).
 - Standalone Windows launcher (`CraftedRecomp.exe`) with direct GitHub Releases toolchain downloads, SHA-256 verification, automatic retries, `Safe Display` (`60 FPS` windowed) recovery, minimalist non-overlapping shader precompilation progress bar (`44 px` tall, `3 px` track) with a compact dynamic-width skip button, top-bar **Star on GitHub** link, hand pointer cursor, and full RecompLauncher Easy Setup support (`recomplauncher.json` at repository root and release zip root, `--prepare` / `--play`, `.nup` and extracted `1.0.1` folder support without keys, and self-updates disabled under `RECOMPLAUNCHER=1`).
 - Optional opt-in RomFS mod loader (`CRAFTED_MODS`, disabled by default) scanning `profile/mods/<name>/romfs/` in alphabetical order with strict path traversal and symlink protection.
 - Build ID profile detection across the launcher, tooling, and runtime: Update `1.0.1` (`44ae9fd12897c7028bdc393bb0d833d3`) is active and verified; base `1.0.0` (`7253a3bbe715d0922d83a27f62b9e065`) is catalogued and blocked with a localized error until its offsets are mapped.
@@ -75,7 +75,7 @@ Screenshots captured from the standalone SDL3 launcher (`CraftedRecomp.exe`) wit
 
 ## Runtime Environment Switches (`CRAFTED_*`)
 
-All fixes introduced in `v0.4.2` through `v0.4.4` expose reversible environment switches (most users can leave defaults as-is):
+All fixes introduced in `v0.4.2` through `v0.4.5` expose reversible environment switches (most users can leave defaults as-is):
 
 | Switch | Default | Purpose |
 | :--- | :---: | :--- |
@@ -92,8 +92,8 @@ All fixes introduced in `v0.4.2` through `v0.4.4` expose reversible environment 
 
 ## Quick Start and Upgrading
 
-### Fresh Install (`v0.4.4`)
-1. Download `CraftedRecomp-0.4.4-windows-x64.zip` from [GitHub Releases](https://github.com/kirianL/CraftedRecomp/releases/latest) and extract it to a short path such as `C:\CraftedRecomp`.
+### Fresh Install (`v0.4.5`)
+1. Download `CraftedRecomp-0.4.5-windows-x64.zip` from [GitHub Releases](https://github.com/kirianL/CraftedRecomp/releases/latest) and extract it to a short path such as `C:\CraftedRecomp`.
 2. Run `CraftedRecomp.exe`.
 3. Open **Game files**, select your game (`.nup` package, extracted `1.0.1` folder with `exefs/main` and `romfs/`, or base NSP/XCI plus optional **Update 1.0.1** NSP and `prod.keys`).
 4. Click **Install**. The launcher downloads the pinned toolchain archive directly from GitHub Releases, verifies its SHA-256, extracts your dump, lifts ARM64 code to C, and builds `game/yoshi_game.exe`.
@@ -101,7 +101,7 @@ All fixes introduced in `v0.4.2` through `v0.4.4` expose reversible environment 
 
 You can also install and launch CraftedRecomp directly through [RecompLauncher](https://recomplauncher.com/game/craftedrecomp): Easy Setup runs `CraftedRecomp.exe --prepare`, Play launches straight into the game with `CraftedRecomp.exe --play`, game settings sync with `profile/settings.ini`, saves (`profile/save`, `profile/settings.ini`, `profile/account.uid`) are backed up automatically, and self-updates stay disabled when `RECOMPLAUNCHER=1` is set.
 
-### Upgrading from `0.1.2` through `0.4.3`
+### Upgrading from `0.1.2` through `0.4.4`
 - Open your existing `CraftedRecomp.exe`: it checks GitHub Releases quietly on startup and offers **Update Available** / **Install Update** in place.
 - Existing installs keep their saves, extracted game files, `settings.ini`, pinned toolchain archive, and shader caches. `TKSPB001` shader packs remain readable.
 
@@ -128,6 +128,11 @@ All numbers below were measured on real hardware (AMD Ryzen 5 4600H, 16 GB RAM, 
 - **Live swapchain hot-switch (`G3`):** `F1` `mailbox -> immediate` (`gen=3`, `old=destroyed-first`) plus `5` complete `borderless 2560x1440 <-> fullscreen 1920x1080 @ 180 Hz` cycles and a `90 s` soak with `0` hangs and `0` `VK_ERROR`.
 - **180 Hz focus and `interval=2` (`G4`):** `6` real focus-loss cycles with `CRAFTED_ASSUME_FOCUS=1`, `interval=2` enforced at `30 Hz`, no reset storm, game clock `98.86%` of real time.
 - **Live `22 s` stall watchdog (`G5`):** full untruncated `23/23` thread dump (`focus_paused`, `owners`, `ideal`, `mask`, `pre`, `ap`, `dis`, separate `pc`/`lr`), continuous WASAPI callbacks (`1109 -> 1578 -> 2517`, `reopens=0 errs=0`), and clean recovery.
+
+**`v0.4.5` validation (`GTX 1650 4 GiB`, `1920x1080 @ 180 Hz` fullscreen, `CRAFTED_ASYNC_PREEMPT=2`, `CRAFTED_CORE_STALL_MS=16`):**
+- **Build and unit tests (`G0`):** `0` compiler warnings on runtime and launcher; `kernel_stall_test.py` `5/5 PASS` with `-Werror`; `recomplauncher_test.py` `7/7 PASS`; `extract_test.py` `16/16 PASS`; `prefs_test.py` `390/234` keys with `0/0/0/0` errors; `build_id_consistency_test.py`, `game_profile_test.py`, `check_content.py`, and `check_content_test.py` pass. `git diff --check` clean and `0` `U+00B7`.
+- **Live P0 fix (`G5`):** `70 s` live run with `0` stalls, `0` `VK_ERROR`, `0` `FATAL`, game clock `100.00%`, `refused: 0 in a host call`, continuous WASAPI callbacks (`cb 5420`, `reopens=0 errs=0`), clean recovery. Live thread dump confirms `hd=0` on all `22` guest threads (`hd=1` only on `h=0x1012` inside `NVN_BLOCKING()`).
+- **RecompLauncher Easy Setup (local):** `CraftedRecomp.exe --prepare` / `--play` / `--game` / `--base` / `--update` / `--keys` exercised through tests A-E; `wrong-input game` classification, `Already built` fast path, exit code `20`, and GUI `--shot` all pass. RecompLauncher Developer tab inspection, a live retail `.nup`/extracted folder prepare, and native Linux runtime validation remain pending.
 
 Install-time shader precompilation (`TKSPB001`) extracts all **23,497** unique Maxwell shader stages from `PJ033-Switch.pak` into a **196.5 MiB** per-entry zlib-compressed pack in **211.6 s** on Ryzen 5 4600H (8 workers), cutting cold-run shader prewarm from `17.9 s` to `1.6 s` on GTX 1650 while keeping exact `.use` mask equivalence.
 
@@ -163,7 +168,7 @@ If the game fails to start after a display change, use **Safe Display** in the l
 - **Japanese / CJK interface:** Deferred to avoid bundling multi-megabyte CJK fonts into the launcher archive.
 - **Low VRAM hardware confirmation:** Automatic `< 4 GB` detection and preventive scaling were verified on a 4 GB GTX 1650 and simulated cap; physical 2 to 3 GB GPU confirmation is pending in [Issue #2](https://github.com/kirianL/CraftedRecomp/issues/2).
 - **Focus-loss and ultrawide 240 Hz confirmation:** Verified across live `mailbox -> immediate` and `borderless <-> fullscreen` switches on GTX 1650 (`1920x1080 @ 180 Hz`); RTX 4070 Ti (`3440x1440 @ 240 Hz`) confirmation is pending in [Issue #4](https://github.com/kirianL/CraftedRecomp/issues/4).
-- **Bluetooth audio endpoint check in `v0.4.4`:** The `G1` 5-minute soak passed on `Realtek(R) Audio` speakers (`reopens=0 errs=0`); confirmation with `Redmi Buds 5` connected is still pending.
+- **Bluetooth audio endpoint check in `v0.4.5`:** The `G1` 5-minute soak passed on `Realtek(R) Audio` speakers (`reopens=0 errs=0`); confirmation with `Redmi Buds 5` connected is still pending.
 - **DLSS on RTX hardware:** DLSS execution on RTX Tensor cores has not been tested on the local GTX 1650; fallback to FSR 1 and the game upscaler at 1440p and 2160p is verified with 0 errors.
 - **Controller glyph coverage:** Observed prompt cells (A/B 56 and 32, Plus 42 and 36, X/Y 42) are replaced; shoulder, trigger, Minus, D-pad, and stick cells remain native Switch icons until additional atlas probes are captured.
 - **Cutscene pillarboxing:** Cutscenes currently render at full width with Hor+ on ultrawide displays; no zero-false-positive cutscene-only flag was isolated in `1.0.1` within the research time-box.
@@ -193,7 +198,8 @@ See [`docs/building.md`](docs/building.md) for full prerequisites (MSYS2 CLANG64
 
 ## Documentation and Credits
 
-- [`docs/releases/0.4.4.md`](docs/releases/0.4.4.md): `v0.4.4` release notes and asset checksums.
+- [`docs/releases/0.4.5.md`](docs/releases/0.4.5.md): `v0.4.5` release notes and asset checksums.
+- [`docs/releases/0.4.4.md`](docs/releases/0.4.4.md): `v0.4.4` release notes and asset checksums (preserved).
 - [`docs/building.md`](docs/building.md): source build prerequisites and flags.
 - [`docs/linux-handheld.md`](docs/linux-handheld.md): Steam Deck, Bazzite, Proton, and Linux packaging status.
 - [`docs/yoshi-port.md`](docs/yoshi-port.md): architecture, independent 1.0.1 discovery notes, and phase benchmarks.
