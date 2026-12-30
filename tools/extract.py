@@ -1,6 +1,8 @@
-"""Unpack ExeFS and RomFS from the user's own NSP / XCI files into the work folder.
+"""Unpack ExeFS and RomFS from the user's own NSP / XCI / NUP files or extracted folder into the work folder.
 
-Reads the inputs and the keys path from config.local.toml. For every Application or Patch title found it writes
+Reads the inputs and the keys path from config.local.toml (keys are only needed for encrypted NSP / XCI inputs;
+unencrypted .nup packages and extracted exefs/romfs folders need no keys). For every Application or Patch title found
+it writes
 
     <work>/extract/<title id>/v<version>/exefs/    main, main.npdm, rtld, sdk, subsdk*
     <work>/extract/<title id>/v<version>/romfs/    the RomFS tree (base game only; see below)
@@ -11,7 +13,7 @@ differences stop it).
 
 The RomFS is extracted for the newest version of each game only, since each copy is the full game data (11 GB for
 the game). An update's RomFS is a BKTR patch, rebuilt on top of the base game's RomFS, so the base game must be among
-the inputs. --verify checks the RomFS against its IVFC hash tree before extracting.
+the inputs. --verify checks the RomFS against its IVFC hash tree (or NUP per-file SHA-256) before extracting.
 
 --dest DIR also places the newest version's exefs/ and romfs/ in DIR (hard links when the volume allows it, else
 copies), the layout the runtime's --exefs/--romfs expect: e.g. --dest ../game_files gives game_files/exefs and
@@ -29,10 +31,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+import game_profile
 from nx import FormatError
 from nx.cnmt import CONTENT_PROGRAM, ContentMeta, read_cnmt
 from nx.keys import Keys
 from nx.nca import ENC_BKTR, FS_PFS0, FS_ROMFS, Nca
+from nx.nup import KIND_BASE, KIND_UPDATE, NO_DIR, NupArchive, NupPackage, is_nup_path, open_nup
 from nx.pfs import read_partition
 from nx.romfs import iter_files
 from nx.storage import FileStorage, Storage
@@ -219,12 +223,226 @@ def check_hashes(meta: ContentMeta, exefs: dict[str, str], known: dict, built: b
     return ok
 
 
+def input_kind(path: Path) -> str:
+    if path.is_dir():
+        return "folder"
+    if is_nup_path(path):
+        return "nup"
+    return "encrypted"
+
+
+def _copy_file_sha256(src: Path, dst: Path) -> str:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dst)
+    h = hashlib.sha256()
+    with src.open("rb") as f:
+        while chunk := f.read(8 << 20):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def extract_nup_inputs(nup_entries: list[tuple[Path, NupArchive]], work: Path, known: dict, args) -> tuple[bool, list[tuple[int, int]]]:
+    """Extract base + newest update from one or more unencrypted NUP v1 archives."""
+    bases: list[tuple[Path, NupArchive, NupPackage]] = []
+    updates: list[tuple[Path, NupArchive, NupPackage]] = []
+    for path, arc in nup_entries:
+        for pkg in arc.packages:
+            if pkg.kind == KIND_BASE:
+                bases.append((path, arc, pkg))
+            elif pkg.kind == KIND_UPDATE:
+                updates.append((path, arc, pkg))
+    if not bases and not updates:
+        print("  error: NUP archive contains no base or update package")
+        return False, []
+
+    newest_by_game: dict[int, tuple[Path, NupArchive, NupPackage]] = {}
+    base_by_game: dict[int, tuple[Path, NupArchive, NupPackage]] = {}
+    for entry in bases:
+        gid = entry[2].title_id & ~PATCH_BIT
+        base_by_game[gid] = entry
+        cur = newest_by_game.get(gid)
+        if cur is None or entry[2].version >= cur[2].version:
+            newest_by_game[gid] = entry
+    for entry in updates:
+        gid = entry[2].title_id & ~PATCH_BIT
+        cur = newest_by_game.get(gid)
+        if cur is None or entry[2].version > cur[2].version or (
+            entry[2].version == cur[2].version and cur[2].kind == KIND_BASE
+        ):
+            newest_by_game[gid] = entry
+
+    ok = True
+    produced: list[tuple[int, int]] = []
+    for gid, (src_path, arc, pkg) in sorted(newest_by_game.items()):
+        is_patch = pkg.kind == KIND_UPDATE or pkg.version > 0
+        out_tid = (pkg.title_id | PATCH_BIT) if is_patch else (pkg.title_id & ~PATCH_BIT)
+        out_ver = pkg.version
+        pkg_type = "Patch" if is_patch else "Application"
+        print(f"{pkg_type} {out_tid:016X} v{out_ver} ({src_path.name})")
+        out = work / "extract" / f"{out_tid:016X}" / f"v{out_ver}"
+        manifest_path = out / "manifest.json"
+        skip = "--no-romfs" if args.no_romfs else None
+        if manifest_path.is_file() and not args.force:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if skip is not None or isinstance(manifest.get("romfs"), dict):
+                print(f"  already extracted to {out}")
+                meta = ContentMeta(out_tid, out_ver, 0x81 if is_patch else 0x80, {})
+                ok &= check_hashes(meta, manifest["exefs"], known, True)
+                produced.append((out_tid, out_ver))
+                continue
+
+        if pkg.exefs_dir == NO_DIR:
+            print(f"  error: {src_path.name}: package {out_tid:016X} v{out_ver} has no ExeFS directory")
+            ok = False
+            continue
+        base_entry = base_by_game.get(gid)
+        if skip is None:
+            has_update_romfs = pkg.romfs_dir != NO_DIR
+            has_base_romfs = base_entry is not None and base_entry[2].romfs_dir != NO_DIR
+            if not has_update_romfs and not has_base_romfs:
+                print(f"  error: {src_path.name}: package {out_tid:016X} v{out_ver} has no RomFS directory")
+                ok = False
+                continue
+
+        try:
+            partial = out.with_name(out.name + ".partial")
+            shutil.rmtree(partial, ignore_errors=True)
+            report: dict = {"exefs": {}, "romfs": f"skipped ({skip})" if skip else "absent"}
+
+            for rel, node in arc.iter_files(pkg.exefs_dir):
+                data = arc.read_file(node, verify=True)
+                target = partial / "exefs" / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+                report["exefs"][rel] = hashlib.sha256(data).hexdigest()
+            if not report["exefs"]:
+                raise FormatError(f"{src_path.name}: ExeFS directory is empty")
+
+            if skip is None:
+                # Layer base RomFS first, then overlay update RomFS entries (update shadows base).
+                layered: dict[str, tuple[NupArchive, object]] = {}
+                if base_entry is not None and base_entry[2].romfs_dir != NO_DIR and (
+                    base_entry[1] is not arc or base_entry[2].romfs_dir != pkg.romfs_dir
+                ):
+                    for rel, node in base_entry[1].iter_files(base_entry[2].romfs_dir):
+                        layered[rel] = (base_entry[1], node)
+                if pkg.romfs_dir != NO_DIR:
+                    for rel, node in arc.iter_files(pkg.romfs_dir):
+                        layered[rel] = (arc, node)
+                count = total = 0
+                for rel, (node_arc, node) in sorted(layered.items()):
+                    data = node_arc.read_file(node, verify=args.verify)
+                    target = partial / "romfs" / rel
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(data)
+                    count += 1
+                    total += len(data)
+                    if count % 500 == 0:
+                        print(f"    {count} files, {total / 2**30:.2f} GiB")
+                report["romfs"] = {"files": count, "bytes": total, "verified": args.verify}
+
+            manifest = {
+                "title_id": f"{out_tid:016X}",
+                "version": out_ver,
+                "type": pkg_type,
+                "source": src_path.name,
+                **report,
+            }
+            (partial / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+            shutil.rmtree(out, ignore_errors=True)
+            partial.rename(out)
+        except (FormatError, OSError) as e:
+            print(f"  error: {e}")
+            ok = False
+            continue
+
+        print(f"  extracted to {out}")
+        meta = ContentMeta(out_tid, out_ver, 0x81 if is_patch else 0x80, {})
+        ok &= check_hashes(meta, report["exefs"], known, True)
+        produced.append((out_tid, out_ver))
+    return ok, produced
+
+
+def extract_folder_input(path: Path, work: Path, known: dict, args) -> tuple[bool, list[tuple[int, int]]]:
+    """Copy an extracted exefs/romfs folder into work/extract/<title_id>/v<version>/ (independent copy)."""
+    main_nso = path / "exefs" / "main"
+    if not main_nso.is_file():
+        print(f"  error: folder does not contain exefs/main: {path}")
+        return False, []
+    try:
+        build_id = game_profile.read_build_id(main_nso)
+        prof = game_profile.profile_info(build_id)
+    except ValueError as e:
+        print(f"  error: unsupported Build ID: {e}")
+        return False, []
+
+    out_tid = int(prof["title_id"], 16)
+    out_ver = int(prof["package_version"])
+    is_patch = out_ver > 0
+    pkg_type = "Patch" if is_patch else "Application"
+    print(f"{pkg_type} {out_tid:016X} v{out_ver} ({path.name})")
+    out = work / "extract" / f"{out_tid:016X}" / f"v{out_ver}"
+    manifest_path = out / "manifest.json"
+    skip = "--no-romfs" if args.no_romfs else None
+    if manifest_path.is_file() and not args.force:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if skip is not None or isinstance(manifest.get("romfs"), dict):
+            print(f"  already extracted to {out}")
+            meta = ContentMeta(out_tid, out_ver, 0x81 if is_patch else 0x80, {})
+            return check_hashes(meta, manifest["exefs"], known, True), [(out_tid, out_ver)]
+
+    exefs_dir = path / "exefs"
+    romfs_dir = path / "romfs"
+    if skip is None and not romfs_dir.is_dir():
+        print(f"  error: folder does not contain romfs/: {path}")
+        return False, []
+
+    try:
+        partial = out.with_name(out.name + ".partial")
+        shutil.rmtree(partial, ignore_errors=True)
+        report: dict = {"exefs": {}, "romfs": f"skipped ({skip})" if skip else "absent"}
+        for p in sorted(exefs_dir.iterdir()):
+            if p.is_file():
+                report["exefs"][p.name] = _copy_file_sha256(p, partial / "exefs" / p.name)
+        if skip is None:
+            count = total = 0
+            for p in sorted(romfs_dir.rglob("*")):
+                if not p.is_file():
+                    continue
+                rel = p.relative_to(romfs_dir)
+                target = partial / "romfs" / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(p, target)
+                count += 1
+                total += p.stat().st_size
+                if count % 500 == 0:
+                    print(f"    {count} files, {total / 2**30:.2f} GiB")
+            report["romfs"] = {"files": count, "bytes": total, "verified": False}
+        manifest = {
+            "title_id": f"{out_tid:016X}",
+            "version": out_ver,
+            "type": pkg_type,
+            "source": path.name,
+            **report,
+        }
+        (partial / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        shutil.rmtree(out, ignore_errors=True)
+        partial.rename(out)
+    except OSError as e:
+        print(f"  error: {e}")
+        return False, []
+
+    print(f"  extracted to {out}")
+    meta = ContentMeta(out_tid, out_ver, 0x81 if is_patch else 0x80, {})
+    return check_hashes(meta, report["exefs"], known, True), [(out_tid, out_ver)]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--config", type=Path, default=ROOT / "config.local.toml")
     parser.add_argument("--no-romfs", action="store_true", help="extract ExeFS only")
     parser.add_argument("--force", action="store_true", help="extract again over a finished extraction")
-    parser.add_argument("--verify", action="store_true", help="check the RomFS against its IVFC hashes first")
+    parser.add_argument("--verify", action="store_true", help="check the RomFS against its hashes first")
     parser.add_argument("--dest", type=Path,
                         help="also place the newest version's exefs/ and romfs/ in DIR (e.g. ../game_files)")
     args = parser.parse_args()
@@ -236,20 +454,48 @@ def main() -> int:
     # Relative paths in the config are relative to the repository root, wherever the tool is run from.
     inputs = [ROOT / config["input"]["base"]] + [ROOT / p for p in config["input"].get("updates", [])]
     work = ROOT / config.get("work", {}).get("dir", "build")
-    try:
-        keys = Keys.load(ROOT / config["input"]["keys"])
-    except (FormatError, OSError) as e:
-        print(f"error: the keys file is not usable: {e}")
-        return 2
+    kinds = [(path, input_kind(path)) for path in inputs]
+    need_keys = any(k == "encrypted" for _, k in kinds)
+    keys: Keys | None = None
+    if need_keys:
+        keys_raw = str(config["input"].get("keys", "")).strip()
+        if not keys_raw:
+            print("error: the keys file is not usable: no keys path given")
+            return 2
+        try:
+            keys = Keys.load(ROOT / keys_raw)
+        except (FormatError, OSError) as e:
+            print(f"error: the keys file is not usable: {e}")
+            return 2
     known = json.loads(HASHES.read_text(encoding="utf-8"))
 
     ok = True
     opened: list[FileStorage] = []
     titles: list[Title] = []
+    nup_entries: list[tuple[Path, NupArchive]] = []
+    produced: list[tuple[int, int]] = []
     try:
         # Open every input first: an update's RomFS is rebuilt from the base game in another file.
-        for path in inputs:
+        for path, kind in kinds:
             print(f"{path.name}")
+            if kind == "folder":
+                f_ok, f_out = extract_folder_input(path, work, known, args)
+                ok &= f_ok
+                produced.extend(f_out)
+                continue
+            if kind == "nup":
+                try:
+                    storage, arc = open_nup(path)
+                    opened.append(storage)
+                    for pkg in arc.packages:
+                        kind_name = "Base" if pkg.kind == KIND_BASE else "Update" if pkg.kind == KIND_UPDATE else f"Kind{pkg.kind}"
+                        print(f"  NUP {kind_name} {pkg.title_id:016X} v{pkg.version}")
+                    nup_entries.append((path, arc))
+                except (FormatError, OSError) as e:
+                    print(f"  error: {e}")
+                    ok = False
+                continue
+            assert keys is not None
             try:
                 storage = FileStorage(path)
                 opened.append(storage)
@@ -263,22 +509,30 @@ def main() -> int:
                 print(f"  error: {e}")
                 ok = False
 
-        newest: dict[int, int] = {}
-        for t in titles:
-            newest[t.game_id] = max(newest.get(t.game_id, -1), t.meta.version)
-        for t in titles:
-            ok &= extract_title(t, titles, newest[t.game_id], keys, work, known, args)
+        if nup_entries:
+            n_ok, n_out = extract_nup_inputs(nup_entries, work, known, args)
+            ok &= n_ok
+            produced.extend(n_out)
+
+        if titles:
+            assert keys is not None
+            newest: dict[int, int] = {}
+            for t in titles:
+                newest[t.game_id] = max(newest.get(t.game_id, -1), t.meta.version)
+            for t in titles:
+                ok &= extract_title(t, titles, newest[t.game_id], keys, work, known, args)
+            for g in sorted({t.game_id for t in titles}):
+                best = next(t for t in titles if t.game_id == g and t.meta.version == newest[g])
+                produced.append((best.meta.title_id, newest[g]))
+
         if args.dest:
-            games = {t.game_id for t in titles}
+            games = {tid & ~PATCH_BIT for tid, _ in produced}
             if len(games) != 1:
                 print("  error: --dest needs exactly one game among the inputs")
                 ok = False
             elif ok:
-                g = games.pop()
-                # The newest version may be the patch title (base title id | 0x800); its extraction lives under
-                # that title id.
-                best = next(t for t in titles if t.game_id == g and t.meta.version == newest[g])
-                ok = place_newest(best.meta.title_id, newest[g], work, args.dest)
+                tid, ver = max(produced, key=lambda tv: tv[1])
+                ok = place_newest(tid, ver, work, args.dest)
     finally:
         for storage in opened:
             storage.close()

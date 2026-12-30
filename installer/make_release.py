@@ -116,7 +116,7 @@ def linux_toolchain_zip(made: Path, out: Path) -> tuple[str, Path]:
     return tc_id, path
 
 
-RECOMPLAUNCHER_SRC = ROOT / "docs" / "recomp-launcher" / "recomplauncher.json"
+RECOMPLAUNCHER_SRC = ROOT / "recomplauncher.json"
 RECOMPLAUNCHER_KEYS = {
     "$schema", "format", "name", "repo", "game", "inputs", "start", "prepare", "config", "folders",
     "exit_codes", "handles_discord_presence", "settings", "groups", "saves", "android_saves",
@@ -245,9 +245,17 @@ def validate_recomplauncher(data: bytes, zip_names: set[str], plat: str) -> None
     start = doc.get("start")
     if not isinstance(start, dict) or not isinstance(start.get("program"), list) or not start["program"]:
         sys.exit("recomplauncher.json: start.program must be a non-empty list")
+    if "opens" in start and start["opens"] not in ("game", "launcher"):
+        sys.exit(f"recomplauncher.json: start.opens must be 'game' or 'launcher', got {start['opens']!r}")
+    prepare = doc.get("prepare")
+    if prepare is not None:
+        if not isinstance(prepare, dict) or not isinstance(prepare.get("program"), list) or not prepare["program"]:
+            sys.exit("recomplauncher.json: prepare.program must be a non-empty list")
     if plat == "windows":
         if start["program"][0] not in zip_names:
             sys.exit(f"recomplauncher.json: start.program[0] ({start['program'][0]!r}) not found at zip root")
+        if prepare is not None and prepare["program"][0] not in zip_names:
+            sys.exit(f"recomplauncher.json: prepare.program[0] ({prepare['program'][0]!r}) not found at zip root")
     raw = data.decode("utf-8")
     for bad in ("C:\\", "C:/", "/Users/", "/home/", "\u2014", "\u2013", "\u00b7"):
         if bad in raw:

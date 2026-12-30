@@ -138,6 +138,10 @@ typedef int (*HttpSink)(void *ctx, const void *p, size_t n, uint64_t total);
 int plat_http_get(const char *url, const char *accept, HttpSink sink, void *ctx, char *err, size_t errcap);
 // Starts a program outside our job (it outlives the launcher). wait: block and return its exit code.
 int plat_spawn_detached(const char *exe, const char *const *args, const char *cwd, int wait, long long *exit_code);
+// Starts a program inside the caller's job / process group and waits for it to exit.
+int plat_spawn_attached(const char *exe, const char *const *args, const char *cwd, long long *exit_code);
+// Writes UTF-8 text to stdout even for a Windows GUI (-mwindows) process with a redirected pipe.
+void plat_write_stdout(const char *s, size_t n);
 // Starts a console program inside our job (Linux: its own process group, ended with us) with no console window (its own children share that hidden console), stdin
 // empty and stdout and stderr together on a pipe. env: "NAME=value" entries that replace ours, NULL-ended. NULL on
 // failure, with err set.
@@ -181,6 +185,11 @@ extern const char *g_game_args[32];   // extra arguments for the game (after -- 
 
 void tasks_startup(void);           // finish a journal, clean up, read current.txt
 int tasks_installed(void);          // game/GAME_EXE is there
+int is_recomp_launcher(void);       // RECOMPLAUNCHER=1 in the environment
+int input_needs_keys(const char *path);   // 0 for empty, directory, or .nup; 1 for encrypted Switch containers
+void prepare_set_overrides(const char *game, const char *const *updates, int update_count, const char *keys);
+int task_prepare(void);             // windowless RecompLauncher Easy Setup step
+int task_play_direct(void);         // windowless direct launch (returns game exit code, or 20 if not built)
 int dlss_wanted(void);              // the player said yes to DLSS and the driver can run it
 int task_start(TaskKind kind);      // on a thread; 0 when started
 int task_run(TaskKind kind);        // on this thread; 0 on success

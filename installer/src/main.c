@@ -205,7 +205,7 @@ static void SDLCALL picked(void *ud, const char *const *files, int filter) {
 }
 
 static void choose(Pick what) {
-    SDL_DialogFileFilter game[] = {{ui_text(UI_FILTER_GAME), "nsp;xci"}, {ui_text(UI_FILTER_ALL_FILES), "*"}};
+    SDL_DialogFileFilter game[] = {{ui_text(UI_FILTER_GAME), "nup;nsp;xci"}, {ui_text(UI_FILTER_ALL_FILES), "*"}};
     SDL_DialogFileFilter upd[] = {{ui_text(UI_FILTER_UPDATE), "nsp"}, {ui_text(UI_FILTER_ALL_FILES), "*"}};
     SDL_DialogFileFilter keys[] = {{ui_text(UI_FILTER_KEYS), "keys;txt"}, {ui_text(UI_FILTER_ALL_FILES), "*"}};
     const SDL_DialogFileFilter *f = what == PICK_BASE ? game : what == PICK_UPDATE ? upd : keys;
@@ -421,7 +421,9 @@ static int rail_icon(float cx, float cy, int icon, int selected, int enabled, in
     return chosen;
 }
 
-static int files_chosen(const Settings *se) { return se->base[0] && se->keys[0]; }
+static int files_chosen(const Settings *se) {
+    return se->base[0] && (!input_needs_keys(se->base) || se->keys[0]);
+}
 
 static void sidebar(const Status *st, const Settings *se) {
     int busy = st->running != TASK_NONE, installed = tasks_installed();
@@ -444,7 +446,8 @@ static void sidebar(const Status *st, const Settings *se) {
     ry += 56;
     if (rail_icon(cx, ry, ICON_GEAR, g_page == PAGE_SETTINGS, 1, 0)) go(PAGE_SETTINGS);
     ry += 56;
-    if (rail_icon(cx, ry, st->update_available ? ICON_DOWNLOAD : ICON_REFRESH, 0, !busy, st->update_available))
+    if (rail_icon(cx, ry, st->update_available ? ICON_DOWNLOAD : ICON_REFRESH, 0, !busy && !is_recomp_launcher(),
+                  st->update_available && !is_recomp_launcher()))
         task_start(st->update_available ? TASK_UPDATE : TASK_CHECK);
     ry += 56;
     if (rail_icon(cx, ry, ICON_FOLDER, 0, 1, 0)) plat_open_folder(g_dir);
@@ -678,9 +681,12 @@ static void page_home(const Status *st, const Settings *se) {
     if (quick_card((SDL_FRect){rx, ry, rw, 64}, ui_text(UI_PC_OPTIONS), ui_text(UI_GRAPHICS_AUDIO), ICON_GEAR, g_ic_settings, C_BLUE, 1))
         go(PAGE_SETTINGS);
     ry += 72;
-    if (quick_card((SDL_FRect){rx, ry, rw, 64}, st->update_available ? st->latest : ui_text(UI_RELEASES),
-                   ui_text(st->update_available ? UI_INSTALL_UPDATE : UI_CHECK_UPDATES),
-                   st->update_available ? ICON_DOWNLOAD : ICON_REFRESH, g_ic_updates, C_GOLD, !busy))
+    if (is_recomp_launcher()) {
+        quick_card((SDL_FRect){rx, ry, rw, 64}, ui_text(UI_BADGE_RECOMPLAUNCHER),
+                   ui_text(UI_UPDATES_BY_RECOMPLAUNCHER), ICON_CHECK, g_ic_updates, C_FAINT, 0);
+    } else if (quick_card((SDL_FRect){rx, ry, rw, 64}, st->update_available ? st->latest : ui_text(UI_RELEASES),
+                          ui_text(st->update_available ? UI_INSTALL_UPDATE : UI_CHECK_UPDATES),
+                          st->update_available ? ICON_DOWNLOAD : ICON_REFRESH, g_ic_updates, C_GOLD, !busy))
         task_start(st->update_available ? TASK_UPDATE : TASK_CHECK);
     ry += 72;
     if (quick_card((SDL_FRect){rx, ry, rw, 64}, ui_text(UI_LOCAL_FOLDER), ui_text(UI_SAVES_LOGS), ICON_FOLDER, g_ic_folder, C_LEAF, 1))
@@ -938,7 +944,8 @@ static void launcher_rows(SDL_FRect area, const Status *st, int locked, char *he
                 draw_rrect(b, 14, (SDL_Color){0, 0, 0, 120});
                 draw_icon(ICON_CHECK, b.x + 30, b.y + 21, 16, C_FAINT);
                 text_draw(b.x + 44, text_base(b.y + 21, 16), 16, C_FAINT, ui_text(UI_INSTALLED));
-            } else if (button((SDL_FRect){bx - 270, by, 150, 42}, ui_text(UI_DOWNLOAD), ICON_DOWNLOAD, BTN_PRIMARY, g_ngx && !busy))
+            } else if (button((SDL_FRect){bx - 270, by, 150, 42}, ui_text(UI_DOWNLOAD), ICON_DOWNLOAD, BTN_PRIMARY,
+                              g_ngx && !busy && !is_recomp_launcher()))
                 ask_dlss();
         } else if (i == 1) {
             int on = safe_display_on();
@@ -1384,16 +1391,35 @@ static void pad_button(Uint8 b) {
     }
 }
 
+static const char *match_opt(int argc, char **argv, int *i, const char *flag) {
+    const char *a = argv[*i];
+    size_t fl = strlen(flag);
+    if (!strcmp(a, flag) && *i + 1 < argc) return argv[++(*i)];
+    if (!strncmp(a, flag, fl) && a[fl] == '=') return a + fl + 1;
+    return NULL;
+}
+
 int main(int argc, char **argv) {
-    int headless = 0, page = PAGE_HOME, tab = 0;
+    int headless = 0, prepare = 0, play_direct = 0, page = PAGE_HOME, tab = 0;
     unsigned long after = 0;
+    const char *cli_game = NULL, *cli_keys = NULL;
+    const char *cli_updates[MAX_UPDATES];
+    int cli_update_count = 0;
     TaskKind first = TASK_NONE;
     for (int i = 1, n = 0; i < argc; i++) {
+        const char *v;
         if (!strcmp(argv[i], "--")) {
             for (i++; i < argc && n < 31; i++) g_game_args[n++] = argv[i];
             break;
         }
         if (!strcmp(argv[i], "--headless")) headless = 1;
+        else if (!strcmp(argv[i], "--prepare")) prepare = 1;
+        else if (!strcmp(argv[i], "--play")) play_direct = 1;
+        else if ((v = match_opt(argc, argv, &i, "--game")) != NULL) cli_game = v;
+        else if ((v = match_opt(argc, argv, &i, "--base")) != NULL) cli_game = v;
+        else if ((v = match_opt(argc, argv, &i, "--update")) != NULL) {
+            if (cli_update_count < MAX_UPDATES && *v) cli_updates[cli_update_count++] = v;
+        } else if ((v = match_opt(argc, argv, &i, "--keys")) != NULL) cli_keys = v;
         else if (!strcmp(argv[i], "--do") && i + 1 < argc) first = parse_task(argv[++i]);
         else if (!strcmp(argv[i], "--shot") && i + 1 < argc) g_shot = argv[++i];
         else if (!strcmp(argv[i], "--shot-after") && i + 1 < argc) g_shot_at = (Uint64)atoll(argv[++i]);
@@ -1419,12 +1445,17 @@ int main(int argc, char **argv) {
     tasks_startup();
     if (after_rc) launcher_log("the launcher that started this one (process %lu) is still running", after);
     settings_load(&g_settings, g_settings_path);
-    if (!file_exists(g_settings_path)) settings_save(&g_settings, g_settings_path);
-    if (g_status.restart && !headless) {   // a journal replaced the launcher: the new one takes over
+    if (!prepare && !play_direct && !file_exists(g_settings_path)) settings_save(&g_settings, g_settings_path);
+    if (g_status.restart && !headless && !prepare && !play_direct) {   // a journal replaced the launcher: the new one takes over
         relaunch();
         return 0;
     }
     g_status.restart = 0;
+    if (prepare) {
+        prepare_set_overrides(cli_game, cli_updates, cli_update_count, cli_keys);
+        return task_prepare();
+    }
+    if (play_direct) return task_play_direct();
     prefs_load();
     if (headless) return first == TASK_NONE ? 2 : task_run(first) ? 1 : 0;
 
@@ -1450,7 +1481,7 @@ int main(int argc, char **argv) {
     SDL_ShowWindow(g_win);
     g_preview_t0 = SDL_GetTicks();
     if (first != TASK_NONE) task_start(first);
-    if (first == TASK_NONE && !g_preview && !g_shot) task_check_auto();
+    if (first == TASK_NONE && !g_preview && !g_shot && !is_recomp_launcher()) task_check_auto();
     TaskKind was_running = TASK_NONE;
     float stick[2] = {0, 0};
     while (!g_quit) {

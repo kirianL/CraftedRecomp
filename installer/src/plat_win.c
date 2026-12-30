@@ -221,6 +221,46 @@ int plat_spawn_detached(const char *exe, const char *const *args, const char *cw
     return 0;
 }
 
+int plat_spawn_attached(const char *exe, const char *const *args, const char *cwd, long long *exit_code) {
+    static wchar_t cmd[32768];
+    cmd[0] = 0;
+    quote_arg(cmd, 32768, exe);
+    for (int i = 0; args && args[i]; i++) quote_arg(cmd, 32768, args[i]);
+    wchar_t *wexe = wide(exe), *wcwd = cwd ? wide(cwd) : NULL;
+    STARTUPINFOW si = {.cb = sizeof si};
+    PROCESS_INFORMATION pi;
+    // Stay inside the parent job object so RecompLauncher's Close Game terminates the game process tree.
+    BOOL ok = CreateProcessW(wexe, cmd, NULL, NULL, FALSE, CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW, NULL, wcwd,
+                             &si, &pi);
+    SDL_free(wexe);
+    SDL_free(wcwd);
+    if (!ok) return -1;
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 0;
+    GetExitCodeProcess(pi.hProcess, &code);
+    if (exit_code) *exit_code = (long long)code;
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return 0;
+}
+
+void plat_write_stdout(const char *s, size_t n) {
+    if (!s || !n) return;
+    HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (h && h != INVALID_HANDLE_VALUE) {
+        size_t off = 0;
+        while (off < n) {
+            DWORD chunk = (n - off) > 65536u ? 65536u : (DWORD)(n - off);
+            DWORD wrote = 0;
+            if (!WriteFile(h, s + off, chunk, &wrote, NULL) || wrote == 0) break;
+            off += wrote;
+        }
+        return;
+    }
+    fwrite(s, 1, n, stdout);
+    fflush(stdout);
+}
+
 struct PlatProc {
     HANDLE proc, out;
 };

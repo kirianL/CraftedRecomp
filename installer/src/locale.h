@@ -424,6 +424,8 @@ typedef enum {
     UI_ITALIANO,
     UI_PORTUGUES_BR,
     UI_STAR_GITHUB,
+    UI_UPDATES_BY_RECOMPLAUNCHER,
+    UI_BADGE_RECOMPLAUNCHER,
     UI_KEY_COUNT
 } UiKey;
 
@@ -822,6 +824,8 @@ static inline const char *ui_key_name(UiKey k) {
         "common.italiano",   // UI_ITALIANO
         "common.portugues_br",   // UI_PORTUGUES_BR
         "github.star",   // UI_STAR_GITHUB
+        "ui.updates_by_recomplauncher",   // UI_UPDATES_BY_RECOMPLAUNCHER
+        "ui.badge_recomplauncher",   // UI_BADGE_RECOMPLAUNCHER
     };
     return (unsigned)k < UI_KEY_COUNT ? keys[k] : "";
 }
@@ -1216,6 +1220,8 @@ static inline const char *ui_en_text(UiKey k) {
         "Italiano",
         "Português (BR)",
         "Star on GitHub",
+        "RecompLauncher keeps this up to date",
+        "Managed",
     };
     return (unsigned)k < UI_KEY_COUNT ? en[k] : NULL;
 }
@@ -1610,6 +1616,8 @@ static inline const char *ui_es_text(UiKey k) {
         "Italiano",
         "Portugués (BR)",
         "Estrella en GitHub",
+        "RecompLauncher lo mantiene al día",
+        "Gestionado",
     };
     return (unsigned)k < UI_KEY_COUNT ? es[k] : NULL;
 }
@@ -2004,6 +2012,8 @@ static inline const char *ui_fr_text(UiKey k) {
         "Italien",
         "Portugais (BR)",
         "Étoile sur GitHub",
+        "RecompLauncher le maintient à jour",
+        "Géré",
     };
     return (unsigned)k < UI_KEY_COUNT ? fr[k] : NULL;
 }
@@ -2398,6 +2408,8 @@ static inline const char *ui_de_text(UiKey k) {
         "Italienisch",
         "Portugiesisch (BR)",
         "Stern auf GitHub",
+        "RecompLauncher hält dies aktuell",
+        "Verwaltet",
     };
     return (unsigned)k < UI_KEY_COUNT ? de[k] : NULL;
 }
@@ -2792,6 +2804,8 @@ static inline const char *ui_it_text(UiKey k) {
         "Italiano",
         "Portoghese (BR)",
         "Stella su GitHub",
+        "RecompLauncher lo mantiene aggiornato",
+        "Gestito",
     };
     return (unsigned)k < UI_KEY_COUNT ? it[k] : NULL;
 }
@@ -3186,6 +3200,8 @@ static inline const char *ui_pt_br_text(UiKey k) {
         "Italiano",
         "Português (BR)",
         "Estrela no GitHub",
+        "O RecompLauncher mantém isto atualizado",
+        "Gerenciado",
     };
     return (unsigned)k < UI_KEY_COUNT ? pt_br[k] : NULL;
 }

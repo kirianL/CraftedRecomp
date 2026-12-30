@@ -272,6 +272,85 @@ void ui_log(const char *fmt, ...) {
     launcher_log("%s", line);
 }
 
+// ---- RecompLauncher integration state
+
+enum { FK_NONE = 0, FK_GAME = 1, FK_UPDATE = 2, FK_KEYS = 3 };
+static int g_prepare_mode;
+static int g_fail_kind;
+static char g_fail_reason[1024];
+static float g_prepare_last_p = -1.0f;
+static int g_prepare_last_step = -1;
+static char g_cli_game[PATH_CAP];
+static char g_cli_updates[MAX_UPDATES][PATH_CAP];
+static int g_cli_update_count;
+static char g_cli_keys[PATH_CAP];
+static int g_cli_has_game, g_cli_has_keys, g_cli_has_updates;
+
+int is_recomp_launcher(void) {
+    const char *v = SDL_getenv("RECOMPLAUNCHER");
+    return v && *v && strcmp(v, "0") != 0;
+}
+
+int input_needs_keys(const char *path) {
+    if (!path || !*path) return 0;
+    if (dir_exists(path)) return 0;
+    size_t n = strlen(path);
+    if (n >= 4 && SDL_strcasecmp(path + n - 4, ".nup") == 0) return 0;
+    return 1;
+}
+
+void prepare_set_overrides(const char *game, const char *const *updates, int update_count, const char *keys) {
+    g_cli_has_game = g_cli_has_keys = g_cli_has_updates = 0;
+    g_cli_game[0] = g_cli_keys[0] = 0;
+    g_cli_update_count = 0;
+    if (game && *game) {
+        str_copy(g_cli_game, sizeof g_cli_game, game);
+        g_cli_has_game = 1;
+    }
+    if (updates && update_count > 0) {
+        g_cli_has_updates = 1;
+        for (int i = 0; i < update_count && i < MAX_UPDATES; i++) {
+            if (updates[i] && updates[i][0])
+                str_copy(g_cli_updates[g_cli_update_count++], PATH_CAP, updates[i]);
+        }
+    }
+    if (keys && *keys) {
+        str_copy(g_cli_keys, sizeof g_cli_keys, keys);
+        g_cli_has_keys = 1;
+    }
+}
+
+static void prepare_write_line(const char *line) {
+    char buf[2200];
+    int n = snprintf(buf, sizeof buf, "%s\n", line);
+    if (n > 0) plat_write_stdout(buf, (size_t)n < sizeof buf ? (size_t)n : sizeof buf - 1);
+}
+
+static void prepare_progress(float p, const char *text) {
+    if (!g_prepare_mode) return;
+    if (p < 0.0f) p = 0.0f;
+    if (p > 1.0f) p = 1.0f;
+    if (p < g_prepare_last_p) p = g_prepare_last_p;
+    int step_now = g_status.step_i;
+    if (g_prepare_last_p >= 0.0f && p < 1.0f && step_now == g_prepare_last_step && (p - g_prepare_last_p) < 0.005f)
+        return;
+    g_prepare_last_p = p;
+    g_prepare_last_step = step_now;
+    char line[320];
+    if (p >= 1.0f) snprintf(line, sizeof line, "progress 1 %s", text ? text : "Done");
+    else snprintf(line, sizeof line, "progress %.3f %s", p, text ? text : "Working");
+    prepare_write_line(line);
+}
+
+static void prepare_step_progress(int i, int n, float frac, const char *text) {
+    if (!g_prepare_mode || n <= 0) return;
+    if (frac < 0.0f) frac = 0.0f;
+    if (frac > 1.0f) frac = 1.0f;
+    float p = 0.02f + 0.96f * (((float)(i - 1) + frac) / (float)n);
+    if (p > 0.98f) p = 0.98f;
+    prepare_progress(p, text);
+}
+
 static void step(int i, int n, const char *name) {
     SDL_LockMutex(g_status.mu);
     g_status.step_i = i;
@@ -280,12 +359,18 @@ static void step(int i, int n, const char *name) {
     g_status.frac = -1;
     SDL_UnlockMutex(g_status.mu);
     ui_log("== %s", name);
+    prepare_step_progress(i, n, 0.0f, name);
 }
 
 static void set_frac(float f) {
+    float c = f < 0 ? 0 : f > 1 ? 1 : f;
     SDL_LockMutex(g_status.mu);
-    g_status.frac = f < 0 ? 0 : f > 1 ? 1 : f;
+    g_status.frac = c;
+    int si = g_status.step_i, sn = g_status.step_n;
+    char stext[160];
+    str_copy(stext, sizeof stext, g_status.step);
     SDL_UnlockMutex(g_status.mu);
+    if (g_prepare_mode && sn > 0 && si >= 1) prepare_step_progress(si, sn, c, stext);
 }
 
 static int fail(const char *fmt, ...) {
@@ -297,11 +382,34 @@ static int fail(const char *fmt, ...) {
     SDL_LockMutex(g_status.mu);
     if (!g_status.failed) {
         g_status.failed = 1;
+        str_copy(g_fail_reason, sizeof g_fail_reason, msg);
         snprintf(g_status.error, sizeof g_status.error, "%s: %s", g_status.step[0] ? g_status.step : ui_text(UI_LAUNCHER), msg);
     }
     SDL_UnlockMutex(g_status.mu);
     ui_log("error: %s", msg);
     return -1;
+}
+
+static int fail_kind(int kind, const char *en_reason, const char *fmt, ...) {
+    char msg[2048];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof msg, fmt, ap);
+    va_end(ap);
+    if (g_fail_kind == FK_NONE) g_fail_kind = kind;
+    if (g_prepare_mode && en_reason && *en_reason) {
+        SDL_LockMutex(g_status.mu);
+        if (!g_status.failed) {
+            g_status.failed = 1;
+            str_copy(g_fail_reason, sizeof g_fail_reason, en_reason);
+            snprintf(g_status.error, sizeof g_status.error, "%s: %s",
+                     g_status.step[0] ? g_status.step : "Setup", en_reason);
+        }
+        SDL_UnlockMutex(g_status.mu);
+        ui_log("error: %s", en_reason);
+        return -1;
+    }
+    return fail("%s", msg);
 }
 
 // CRAFTED_LAUNCHER_KILL=<point> (debug): end the process at once at that point, as a kill would. Points: step:<name>
@@ -512,7 +620,9 @@ void tasks_startup(void) {
     int replaced = apply_journal();
     char cur[64];
     read_current(cur, sizeof cur, NULL, 0);
-    if (cur[0] && dir_exists(P("versions/%s", cur))) str_copy(g_version, sizeof g_version, cur);
+    if (is_recomp_launcher() && dir_exists(P("versions/%s", CRAFTED_VERSION)))
+        str_copy(g_version, sizeof g_version, CRAFTED_VERSION);
+    else if (cur[0] && dir_exists(P("versions/%s", cur))) str_copy(g_version, sizeof g_version, cur);
     else {
         str_copy(g_version, sizeof g_version, CRAFTED_VERSION);
         if (dir_exists(P("versions/%s", g_version))) write_current(g_version, NULL);
@@ -898,15 +1008,26 @@ static int explain(const char *what, long long code, const Tail *t) {
         has(t, "winerror 112") || has(t, "disk full"))
         return fail(ui_text(UI_ERR_NO_DISK_EXPLAIN), (double)plat_free_disk(g_dir) / GIB);
     if ((i = has(t, "keys file is not usable")))
-        return fail("%s", strstr(t->tail[i - 1], "the keys") ? strstr(t->tail[i - 1], "the keys") : t->tail[i - 1]);
+        return fail_kind(FK_KEYS, "The selected keys file is not usable. Choose a valid prod.keys dumped from your Switch.",
+                         "%s", strstr(t->tail[i - 1], "the keys") ? strstr(t->tail[i - 1], "the keys") : t->tail[i - 1]);
     if ((i = has(t, "keys file")) || (i = has(t, "expected 'name = hex'")) || (i = has(t, "is not hex")))
-        return fail(ui_text(UI_ERR_KEYS_UNUSABLE), t->tail[i - 1]);
+        return fail_kind(FK_KEYS, "The selected keys file could not be read. Choose a valid prod.keys dumped from your Switch.",
+                         ui_text(UI_ERR_KEYS_UNUSABLE), t->tail[i - 1]);
     if ((i = has(t, "title key")) || (i = has(t, "rights id")))
-        return fail(ui_text(UI_ERR_TITLE_KEY), t->tail[i - 1]);
+        return fail_kind(FK_KEYS, "The keys file is missing a required title key. Re-dump prod.keys from your Switch or use a .nup package.",
+                         ui_text(UI_ERR_TITLE_KEY), t->tail[i - 1]);
+    if (has(t, "expected nca3"))
+        return fail_kind(FK_KEYS, "Could not decrypt the game file with the selected prod.keys. Re-dump prod.keys from your Switch.",
+                         ui_text(UI_ERR_TOOL_FAILED), what, code, t->tail[has(t, "expected nca3") - 1]);
     if ((i = has(t, "decompress")))
-        return fail("%s", t->tail[i - 1]);
+        return fail_kind(FK_GAME, t->tail[i - 1], "%s", t->tail[i - 1]);
     if (has_build_id_error(t))
-        return fail(ui_text(UI_ERR_UNSUPPORTED_BUILD));
+        return fail_kind(FK_GAME, "Unsupported game build. CraftedRecomp requires Yoshi's Crafted World Update 1.0.1 (v65536).",
+                         ui_text(UI_ERR_UNSUPPORTED_BUILD));
+    if (has(t, "does not contain exefs/main") || has(t, "does not contain romfs/") ||
+        has(t, "nup:") || has(t, "base game"))
+        return fail_kind(FK_GAME, t->n ? t->tail[t->n - 1] : "The selected game copy is invalid or incomplete.",
+                         ui_text(UI_ERR_TOOL_FAILED), what, code, t->n ? t->tail[t->n - 1] : ui_text(UI_NO_OUTPUT));
     if ((i = has(t, "mismatch")))
         return fail(ui_text(UI_ERR_DUMP_MISMATCH), t->tail[i - 1]);
     if ((i = has(t, "error:")))
@@ -1134,7 +1255,22 @@ static void prewarm_pipelines(const char *exefs, const char *romfs) {
 
 // ---- install
 
-static int preflight(const Game *g) {
+static int have_extracted_101(const Game *g) {
+    return file_exists(P("work/extract/%s/v%ld/exefs/main", g->update_id, g->version)) &&
+           dir_exists(P("work/extract/%s/v%ld/romfs", g->update_id, g->version)) &&
+           file_exists(P("work/extract/%s/v%ld/manifest.json", g->update_id, g->version));
+}
+
+static void read_build_version(char *out, size_t cap) {
+    out[0] = 0;
+    char *text = read_file(P("game/build.version"), NULL);
+    if (!text) return;
+    str_copy(out, cap, text);
+    out[strcspn(out, "\r\n")] = 0;
+    free(text);
+}
+
+static int preflight(const Game *g, int skip_extract) {
     const Settings *s = &g_settings;
 #ifndef _WIN32
     // The toolchain's programs are Ubuntu 24.04's and run on the host's glibc. The newest symbol version they and
@@ -1144,17 +1280,37 @@ static int preflight(const Game *g) {
 #endif
 #ifdef _WIN32
     size_t dir_len = utf16_len(g_dir);
-    if (dir_len > INSTALL_DIR_MAX)
-        return fail(ui_text(UI_ERR_PATH_LONG), dir_len, INSTALL_DIR_MAX, WIN_PATH_MAX);
+    if (dir_len > INSTALL_DIR_MAX) {
+        char long_msg[256];
+        snprintf(long_msg, sizeof long_msg,
+                 "The filename or extension is too long: install folder path is %zu characters (maximum %d).",
+                 dir_len, INSTALL_DIR_MAX);
+        return fail_kind(FK_NONE, long_msg, ui_text(UI_ERR_PATH_LONG), dir_len, INSTALL_DIR_MAX, WIN_PATH_MAX);
+    }
 #endif
-    if (!s->base[0]) return fail(ui_text(UI_ERR_CHOOSE_BASE));
-    if (!s->keys[0]) return fail(ui_text(UI_ERR_CHOOSE_KEYS));
-    if (!file_exists(s->base)) return fail(ui_text(UI_ERR_BASE_MISSING), s->base);
-    if (!file_exists(s->keys)) return fail(ui_text(UI_ERR_KEYS_MISSING), s->keys);
-    // No update file is allowed: a base game XCI or NSP with the update merged in holds the update's title, and
-    // check_version says what is missing after the files are read.
-    for (int i = 0; i < s->update_count; i++)
-        if (!file_exists(s->updates[i])) return fail(ui_text(UI_ERR_UPDATE_MISSING), s->updates[i]);
+    if (!skip_extract) {
+        if (!s->base[0])
+            return fail_kind(FK_GAME, "No game file or extracted copy was selected. Choose Yoshi's Crafted World (.nup, extracted folder, or .xci/.nsp).",
+                             ui_text(UI_ERR_CHOOSE_BASE));
+        if (!file_exists(s->base) && !dir_exists(s->base))
+            return fail_kind(FK_GAME, "The selected game file or folder does not exist. Choose it again.",
+                             ui_text(UI_ERR_BASE_MISSING), s->base);
+        int need_keys = input_needs_keys(s->base);
+        for (int i = 0; i < s->update_count; i++) {
+            if (!file_exists(s->updates[i]))
+                return fail_kind(FK_UPDATE, "The selected update file does not exist. Choose Update 1.0.1 (.nsp) again.",
+                                 ui_text(UI_ERR_UPDATE_MISSING), s->updates[i]);
+            if (input_needs_keys(s->updates[i])) need_keys = 1;
+        }
+        if (need_keys) {
+            if (!s->keys[0])
+                return fail_kind(FK_KEYS, "prod.keys is required for encrypted .xci or .nsp files. Choose your prod.keys or use a .nup package.",
+                                 ui_text(UI_ERR_CHOOSE_KEYS));
+            if (!file_exists(s->keys))
+                return fail_kind(FK_KEYS, "The selected prod.keys file does not exist. Choose it again.",
+                                 ui_text(UI_ERR_KEYS_MISSING), s->keys);
+        }
+    }
     // 20 GB on a first install (RomFS, generated C, objects, game, toolchain), less once the RomFS is out.
     int romfs = dir_exists(P("work/extract/%s/v%ld/romfs", g->update_id, g->version));
     double need = romfs ? 6.0 : 20.0, free_gb = (double)plat_free_disk(g_dir) / GIB;
@@ -1213,11 +1369,21 @@ static int check_version(const Game *g) {
         // Another update version was extracted: the build is not the one this release supports. The log keeps the
         // versions found for diagnostics; the player gets the localized unsupported build message.
         ui_log("unsupported update version(s) extracted: %s (need %s, v%ld)", found, g->display, g->version);
-        return fail(ui_text(UI_ERR_UNSUPPORTED_BUILD));
+        return fail_kind(FK_GAME,
+                         "Unsupported update version found. CraftedRecomp requires Yoshi's Crafted World Update 1.0.1 (v65536).",
+                         ui_text(UI_ERR_UNSUPPORTED_BUILD));
     }
     if (!dir_exists(P("work/extract/%s", g->base_id)))
-        return fail(ui_text(UI_ERR_BASE_NO_GAME), g->base_id);
-    return fail(ui_text(UI_ERR_NO_UPDATE_FOUND), g->display, g->version);
+        return fail_kind(FK_GAME,
+                         "This copy does not contain Yoshi's Crafted World (01006000040C2000). Choose the correct game file.",
+                         ui_text(UI_ERR_BASE_NO_GAME), g->base_id);
+    if (!input_needs_keys(g_settings.base))
+        return fail_kind(FK_GAME,
+                         "Update 1.0.1 (v65536) was not found in this package or folder. Include Update 1.0.1 and try again.",
+                         ui_text(UI_ERR_NO_UPDATE_FOUND), g->display, g->version);
+    return fail_kind(FK_UPDATE,
+                     "Update 1.0.1 (01006000040C2800, v65536) was not found. Select your Update 1.0.1 NSP or a merged dump.",
+                     ui_text(UI_ERR_NO_UPDATE_FOUND), g->display, g->version);
 }
 
 // NSO Build ID (header offset 0x40) of main for Yoshi's Crafted World 1.0.1 (v65536), the only build the generated
@@ -1240,7 +1406,9 @@ static int check_build_id(const Game *g) {
     if (got == sizeof head)
         for (int i = 0; i < 16; i++) snprintf(hex + i * 2, 3, "%02x", head[0x40 + i]);
     ui_log("exefs/main Build ID %s is not supported", hex[0] ? hex : "(unreadable)");
-    return fail(ui_text(UI_ERR_UNSUPPORTED_BUILD));
+    return fail_kind(FK_GAME,
+                     "Unsupported game build ID. CraftedRecomp requires Yoshi's Crafted World Update 1.0.1 (v65536).",
+                     ui_text(UI_ERR_UNSUPPORTED_BUILD));
 }
 
 // What an install puts into game/ from the build, and what an update takes of the new launcher. On Linux the game
@@ -1281,13 +1449,19 @@ static const char *build_arch(void) {
 
 // Builds the game from versions/<ver>/ into work/, then commits it into game/ (and, with stage, a new launcher).
 static int build_and_install(const char *ver, int first, int total, const char *launcher_stage, const char *prev,
-                             int *precompile_out) {
+                             int *precompile_out, int skip_extract) {
     Game g;
     if (read_game(ver, &g)) return -1;
+    // Clean up leftovers from a previously cancelled run before starting.
+    remove_tree(P("game/.stage"));
+    remove_tree(P(".stage"));
+    remove_tree(P("work/extract/%s/v%ld.partial", g.update_id, g.version));
     int i = first;
     step(i++, total, ui_text(UI_STEP_CHECK_SPACE));
     kill_point("step:check");
-    if (preflight(&g)) return -1;
+    if (preflight(&g, skip_extract)) return -1;
+    // Remove build.version only once preflight passes so a cancelled build never looks complete.
+    SDL_RemovePath(P("game/build.version"));
 
     step(i++, total, ui_text(UI_STEP_TOOLCHAIN));
     kill_point("step:toolchain");
@@ -1297,7 +1471,7 @@ static int build_and_install(const char *ver, int first, int total, const char *
     mkdirs(P("work"));
     if (sync_tree(P("versions/%s", ver), P("work/src"), &changed)) return fail(ui_text(UI_ERR_SYNC), SDL_GetError());
     ui_log("work/src synced from versions/%s: %d files changed", ver, changed);
-    if (write_extract_config()) return -1;
+    if (!skip_extract && write_extract_config()) return -1;
 
     char exefs[PATH_CAP], romfs[PATH_CAP], gen[PATH_CAP], out[PATH_CAP], cfg[PATH_CAP];
     str_copy(exefs, sizeof exefs, P("work/extract/%s/v%ld/exefs", g.update_id, g.version));
@@ -1309,28 +1483,37 @@ static int build_and_install(const char *ver, int first, int total, const char *
 
     step(i++, total, ui_text(UI_STEP_CHECK_FILES));
     kill_point("step:exefs");
-    int failed = run_py(tc, ui_text(UI_WHAT_CHECK_FILES), "tools/extract.py",
-                        (const char *[]){"--config", cfg, "--no-romfs", NULL}, PK_NONE, g.romfs_bytes, &t, NULL);
-    if (failed && !dir_exists(P("work/extract/%s/v%ld", g.update_id, g.version)) &&
-        dir_exists(P("work/extract/%s", g.update_id))) {
-        // Another version of the update also fails the hash check; the version is what the player needs to hear.
-        SDL_LockMutex(g_status.mu);
-        g_status.failed = 0;
-        SDL_UnlockMutex(g_status.mu);
-        return check_version(&g);
+    if (!skip_extract) {
+        int failed = run_py(tc, ui_text(UI_WHAT_CHECK_FILES), "tools/extract.py",
+                            (const char *[]){"--config", cfg, "--no-romfs", NULL}, PK_NONE, g.romfs_bytes, &t, NULL);
+        if (failed && !dir_exists(P("work/extract/%s/v%ld", g.update_id, g.version)) &&
+            dir_exists(P("work/extract/%s", g.update_id))) {
+            // Another version of the update also fails the hash check; the version is what the player needs to hear.
+            SDL_LockMutex(g_status.mu);
+            g_status.failed = 0;
+            SDL_UnlockMutex(g_status.mu);
+            g_fail_kind = FK_NONE;
+            return check_version(&g);
+        }
+        if (failed) return -1;
+    } else {
+        ui_log("reusing extracted 1.0.1 files in work/extract/%s/v%ld", g.update_id, g.version);
     }
-    if (failed) return -1;
     if (check_version(&g)) return -1;
     if (check_build_id(&g)) return -1;
 
     step(i++, total, ui_text(UI_STEP_EXTRACT));
     kill_point("step:extract");
-    t.n = 0;
-    char partial[PATH_CAP];
-    str_copy(partial, sizeof partial, P("work/extract/%s/v%ld.partial/romfs", g.update_id, g.version));
-    if (run_py(tc, ui_text(UI_WHAT_EXTRACT), "tools/extract.py", (const char *[]){"--config", cfg, NULL}, PK_EXTRACT,
-               g.romfs_bytes, &t, partial))
-        return -1;
+    if (!skip_extract) {
+        t.n = 0;
+        char partial[PATH_CAP];
+        str_copy(partial, sizeof partial, P("work/extract/%s/v%ld.partial/romfs", g.update_id, g.version));
+        if (run_py(tc, ui_text(UI_WHAT_EXTRACT), "tools/extract.py", (const char *[]){"--config", cfg, NULL}, PK_EXTRACT,
+                   g.romfs_bytes, &t, partial))
+            return -1;
+    } else {
+        ui_log("extraction skipped: using existing RomFS");
+    }
 
     step(i++, total, ui_text(UI_STEP_GENERATE));
     kill_point("step:generate");
@@ -1429,6 +1612,10 @@ static int build_and_install(const char *ver, int first, int total, const char *
         prewarm_pipelines(exefs, romfs);
     else
         ui_log("pipeline prewarm skipped: no pipeline-keys.bin yet");
+    char bv[80];
+    int bvn = snprintf(bv, sizeof bv, "%s\n", ver);
+    if (bvn > 0 && write_file_atomic(P("game/build.version"), bv, (size_t)bvn))
+        return fail("cannot write game/build.version");
     return 0;
 }
 
@@ -1438,8 +1625,8 @@ static int do_install(void) {
     if (!dir_exists(P("versions/%s", g_version)))
         return fail(ui_text(UI_ERR_NO_VERSIONS), g_version);
     int pre = PRECOMPILE_FAILED;
-    if (build_and_install(g_version, 1, 10, NULL, NULL, &pre)) return -1;
-    int dlss = ensure_dlss();
+    if (build_and_install(g_version, 1, 10, NULL, NULL, &pre, 0)) return -1;
+    int dlss = is_recomp_launcher() ? 0 : ensure_dlss();
     SDL_LockMutex(g_status.mu);
     snprintf(g_status.notice, sizeof g_status.notice, "%s",
              ui_text(pre == PRECOMPILE_SKIPPED ? UI_NOTICE_INSTALLED_SKIPPED
@@ -1505,6 +1692,10 @@ void task_check_auto(void) {
     static int started;
     if (started) return;
     started = 1;
+    if (is_recomp_launcher()) {
+        launcher_log("update check: disabled under RecompLauncher");
+        return;
+    }
     char url[1024];
     repo_url(url, sizeof url, "releases/latest%s", "");
     char *arg = SDL_strdup(url);
@@ -1520,6 +1711,13 @@ void task_check_auto(void) {
 
 static int do_check(void) {
     step(1, 1, ui_text(UI_STEP_CHECK_UPDATES));
+    if (is_recomp_launcher()) {
+        launcher_log("self-update disabled under RecompLauncher");
+        SDL_LockMutex(g_status.mu);
+        snprintf(g_status.notice, sizeof g_status.notice, "%s", ui_text(UI_UPDATES_BY_RECOMPLAUNCHER));
+        SDL_UnlockMutex(g_status.mu);
+        return 0;
+    }
     char ver[64];
     Json *rel = NULL;
     if (check_latest(ver, sizeof ver, &rel)) return -1;
@@ -1582,6 +1780,13 @@ static int install_launcher_only(const char *ver, const char *stage) {
 }
 
 static int do_update(void) {
+    if (is_recomp_launcher()) {
+        launcher_log("self-update disabled under RecompLauncher");
+        SDL_LockMutex(g_status.mu);
+        snprintf(g_status.notice, sizeof g_status.notice, "%s", ui_text(UI_UPDATES_BY_RECOMPLAUNCHER));
+        SDL_UnlockMutex(g_status.mu);
+        return 0;
+    }
     const int total = 13;
     step(1, total, ui_text(UI_STEP_CHECK_UPDATES));
     kill_point("step:update-check");
@@ -1662,7 +1867,7 @@ static int do_update(void) {
     char prev[64];
     str_copy(prev, sizeof prev, g_version);
     int pre = PRECOMPILE_FAILED;
-    if (build_and_install(ver, 4, total, stage, prev, &pre)) return -1;
+    if (build_and_install(ver, 4, total, stage, prev, &pre, 0)) return -1;
     remove_tree(stage);
     SDL_RemovePath(zip);
     int dlss = ensure_dlss();
@@ -1686,7 +1891,7 @@ static int do_play(void) {
     char latest[64];
     str_copy(latest, sizeof latest, g_status.latest);
     SDL_UnlockMutex(g_status.mu);
-    if (pending) {
+    if (pending && !is_recomp_launcher()) {
         if (latest[0]) return fail(ui_text(UI_ERR_NO_UPDATE_BEFORE_PLAY_VER), latest);
         return fail(ui_text(UI_ERR_NO_UPDATE_BEFORE_PLAY));
     }
@@ -1704,7 +1909,7 @@ static int do_play(void) {
     args[n++] = "--profile", args[n++] = profile;
     for (int i = 0; g_game_args[i] && n < 47; i++) args[n++] = g_game_args[i];
     args[n] = NULL;
-    if (ensure_dlss()) {
+    if (!is_recomp_launcher() && ensure_dlss()) {
         SDL_LockMutex(g_status.mu);
         snprintf(g_status.notice, sizeof g_status.notice, "%s", ui_text(UI_NOTICE_DLSS_DL_FAILED));
         SDL_UnlockMutex(g_status.mu);
@@ -1713,7 +1918,9 @@ static int do_play(void) {
     str_copy(exe, sizeof exe, P("game/" GAME_EXE));
     ui_log("starting %s", exe);
     long long code = 0;
-    if (plat_spawn_detached(exe, args, P("game"), 1, &code)) return fail(ui_text(UI_ERR_START_GAME), exe);
+    int spawn_rc = is_recomp_launcher() ? plat_spawn_attached(exe, args, P("game"), &code)
+                                        : plat_spawn_detached(exe, args, P("game"), 1, &code);
+    if (spawn_rc) return fail(ui_text(UI_ERR_START_GAME), exe);
     ui_log("the game exited with code %lld", code);
     if (code == 0) return 0;
     // The game's own log says why; show its last lines.
@@ -1728,6 +1935,124 @@ static int do_play(void) {
              from ? from : ui_text(UI_NO_LOG));
     free(log);
     return fail("%s", msg);
+}
+
+int task_prepare(void) {
+    g_prepare_mode = 1;
+    g_fail_kind = FK_NONE;
+    g_fail_reason[0] = 0;
+    g_prepare_last_p = -1.0f;
+    g_prepare_last_step = -1;
+    settings_load(&g_settings, g_settings_path);
+    if (g_cli_has_game) str_copy(g_settings.base, sizeof g_settings.base, g_cli_game);
+    if (g_cli_has_updates) {
+        g_settings.update_count = g_cli_update_count;
+        for (int i = 0; i < g_cli_update_count; i++)
+            str_copy(g_settings.updates[i], PATH_CAP, g_cli_updates[i]);
+    }
+    if (g_cli_has_keys) str_copy(g_settings.keys, sizeof g_settings.keys, g_cli_keys);
+    mkdirs(P("logs"));
+    g_task_log = plat_fopen_shared(P("logs/task.log"), "w");
+    launcher_log("task prepare started (version %s)", g_version);
+    prepare_progress(0.01f, "Checking installation");
+
+    Game g;
+    if (read_game(g_version, &g)) {
+        char line[1200];
+        snprintf(line, sizeof line, "Missing or unreadable game metadata for version %s.", g_version);
+        prepare_write_line(line);
+        if (g_task_log) fclose(g_task_log);
+        g_task_log = NULL;
+        g_prepare_mode = 0;
+        return 1;
+    }
+
+    char built_ver[64];
+    read_build_version(built_ver, sizeof built_ver);
+    int have_ext = have_extracted_101(&g);
+    if (file_exists(P("game/" GAME_EXE)) && file_exists(P("game/" XLATE_EXE)) && have_ext &&
+        !strcmp(built_ver, g_version)) {
+        ui_log("prepare: version %s is already built", g_version);
+        prepare_progress(1.0f, "Already built");
+        if (g_task_log) fclose(g_task_log);
+        g_task_log = NULL;
+        g_prepare_mode = 0;
+        return 0;
+    }
+
+    int skip_extract = !g_settings.base[0] && have_ext;
+    if (!g_settings.base[0] && !have_ext) {
+        const char *msg = "No game file or extracted copy was provided. Select your copy of Yoshi's Crafted World.";
+        ui_log("wrong-input game %s", msg);
+        char line[512];
+        snprintf(line, sizeof line, "wrong-input game %s", msg);
+        prepare_write_line(line);
+        if (g_task_log) fclose(g_task_log);
+        g_task_log = NULL;
+        g_prepare_mode = 0;
+        return 1;
+    }
+
+    int pre = PRECOMPILE_FAILED;
+    int rc = build_and_install(g_version, 1, 10, NULL, NULL, &pre, skip_extract);
+    if (rc) {
+        const char *reason = g_fail_reason[0] ? g_fail_reason : g_status.error;
+        if (!reason[0]) reason = "Setup failed. Check logs/task.log for details.";
+        char line[1200];
+        if (g_fail_kind == FK_GAME) snprintf(line, sizeof line, "wrong-input game %s", reason);
+        else if (g_fail_kind == FK_UPDATE) snprintf(line, sizeof line, "wrong-input update %s", reason);
+        else if (g_fail_kind == FK_KEYS) snprintf(line, sizeof line, "wrong-input keys %s", reason);
+        else snprintf(line, sizeof line, "%s", reason);
+        prepare_write_line(line);
+        if (g_task_log) fclose(g_task_log);
+        g_task_log = NULL;
+        g_prepare_mode = 0;
+        return 1;
+    }
+    prepare_progress(1.0f, "Ready to play");
+    launcher_log("task prepare done");
+    if (g_task_log) fclose(g_task_log);
+    g_task_log = NULL;
+    g_prepare_mode = 0;
+    return 0;
+}
+
+int task_play_direct(void) {
+    if (!tasks_installed()) {
+        const char *msg = "The game has not been built yet. Run Easy Setup first.";
+        launcher_log("play direct: %s", msg);
+        prepare_write_line(msg);
+        return 20;
+    }
+    Game g;
+    if (read_game(g_version, &g)) {
+        prepare_write_line("Missing or unreadable versions/<version>/game.json.");
+        return 1;
+    }
+    char exefs[PATH_CAP], romfs[PATH_CAP], profile[PATH_CAP];
+    str_copy(exefs, sizeof exefs, P("work/extract/%s/v%ld/exefs", g.update_id, g.version));
+    str_copy(romfs, sizeof romfs, P("work/extract/%s/v%ld/romfs", g.update_id, g.version));
+    str_copy(profile, sizeof profile, P("profile"));
+    mkdirs(profile);
+    const char *args[48];
+    int n = 0;
+    args[n++] = "--exefs", args[n++] = exefs;
+    args[n++] = "--romfs", args[n++] = romfs;
+    args[n++] = "--profile", args[n++] = profile;
+    for (int i = 0; g_game_args[i] && n < 47; i++) args[n++] = g_game_args[i];
+    args[n] = NULL;
+    char exe[PATH_CAP];
+    str_copy(exe, sizeof exe, P("game/" GAME_EXE));
+    launcher_log("play direct: starting %s", exe);
+    long long code = 0;
+    int spawn_rc = is_recomp_launcher() ? plat_spawn_attached(exe, args, P("game"), &code)
+                                        : plat_spawn_detached(exe, args, P("game"), 1, &code);
+    if (spawn_rc) {
+        prepare_write_line("Could not start game/yoshi_game.exe.");
+        return 1;
+    }
+    launcher_log("play direct: exited with code %lld", code);
+    return (int)code;
 }
 
 // ---- task plumbing

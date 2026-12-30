@@ -22,6 +22,7 @@ def main() -> int:
     results = [
         check("notes.md", b"# hello\n", False),
         check("game.nsp", b"x", True),
+        check("game.nup", b"x", True),
         check("pakchunk0.pak", b"x", True),
         check("PJ033.utoc", b"x", True),
         check("main", b"x", True),

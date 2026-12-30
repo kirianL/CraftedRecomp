@@ -243,6 +243,10 @@ int gfx_cfg_window_mode(void) {
     static volatile int32_t warned;   // the menu asks on every paint: one line is enough
     if (v && *v && !plat_xchg32(&warned, 1))
         rt_log("gfx: CRAFTED_WINDOW_MODE=%s is not windowed, borderless or fullscreen", v);
+    if (!cfg_explicit("CRAFTED_WINDOW_MODE") && !cfg_explicit("CRAFTED_FULLSCREEN")) {
+        const char *rl_mode = getenv("RECOMPLAUNCHER_MODE");
+        if (rl_mode && !strcasecmp(rl_mode, "bigpicture")) return WINDOW_MODE_BORDERLESS;
+    }
     return cfg_bool("CRAFTED_FULLSCREEN") ? WINDOW_MODE_BORDERLESS : WINDOW_MODE_WINDOWED;
 }
 

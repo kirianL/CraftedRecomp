@@ -10,6 +10,10 @@
   <a href="https://github.com/sponsors/kirianL"><img src="https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-EA4AAA" alt="Sponsor CraftedRecomp on GitHub Sponsors"></a>
 </p>
 
+<p align="center">
+  <a href="https://recomplauncher.com/game/craftedrecomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+</p>
+
 CraftedRecomp is a native Windows x86-64 static recompilation of *Yoshi's Crafted World* (Nintendo Switch, ARM64, Unreal Engine 4.18.3, NintendoSDK 4.4.1, Title ID `01006000040C2000`, Update `1.0.1` / `01006000040C2800` v65536) built on a Vulkan 1.3 renderer and released under the MIT License.
 
 > **Legal Disclaimer:** CraftedRecomp is an independent, fan-made software project. It is not affiliated with, authorized, sponsored, or endorsed by Nintendo Co., Ltd. or Good-Feel Co., Ltd. This repository and its release archives contain no game files, ROMs, dumps, Nintendo or Good-Feel assets, firmware, cryptographic keys, save files, or generated game code. You must supply your own legally dumped copy of *Yoshi's Crafted World* (base NSP/XCI plus Update `1.0.1` NSP) and `prod.keys` extracted from your own console. `tools/check_content.py` and `.githooks/pre-commit` enforce this rule locally.
@@ -64,7 +68,7 @@ Screenshots captured from the standalone SDL3 launcher (`CraftedRecomp.exe`) wit
 - Local 2-player co-op (`CRAFTED_P2_INPUT`: `auto`, `gamepad`, `keyboard`, `off`) with clean Player 2 reconnect state resets, configurable `CRAFTED_HID_LOG` (`0`, `1`, `2`), independent per-player SDL rumble, and optional DualSense HD Rumble (`CRAFTED_HD_RUMBLE`: `auto`, `off`) powered by upstream **RenHDrum** (`trzz1214/RenHDrum`, MIT) over USB 4-channel haptics and Bluetooth HID `0x32` with automatic SDL fallback.
 - Clean-room procedural controller button glyphs with automatic SDL detection (`Xbox`, `DualSense`, `Switch`, `Steam Deck`, `Legion Go`, `Generic`), manual override via `CRAFTED_GLYPHS`, and full mouse navigation inside the `F1` overlay. Native `Switch` mode adds zero GPU overhead.
 - Unified 6-language UI string tables (`English`, `Spanish`, `French`, `German`, `Italian`, `Brazilian Portuguese`) across both the `F1` overlay (`234` keys with real Latin-1 diacritics) and the Windows launcher (`388` keys) with OS locale auto-detection, live `CRAFTED_UI_LANG` switching, and all 14 NACP `0x7bff` game languages (`CRAFTED_LANG`).
-- Standalone Windows launcher (`CraftedRecomp.exe`) with direct GitHub Releases toolchain downloads, SHA-256 verification, automatic retries, `Safe Display` (`60 FPS` windowed) recovery, minimalist non-overlapping shader precompilation progress bar (`44 px` tall, `3 px` track) with a compact dynamic-width skip button, top-bar **Star on GitHub** link, hand pointer cursor, and bundled `recomplauncher.json` manifest.
+- Standalone Windows launcher (`CraftedRecomp.exe`) with direct GitHub Releases toolchain downloads, SHA-256 verification, automatic retries, `Safe Display` (`60 FPS` windowed) recovery, minimalist non-overlapping shader precompilation progress bar (`44 px` tall, `3 px` track) with a compact dynamic-width skip button, top-bar **Star on GitHub** link, hand pointer cursor, and full RecompLauncher Easy Setup support (`recomplauncher.json` at repository root and release zip root, `--prepare` / `--play`, `.nup` and extracted `1.0.1` folder support without keys, and self-updates disabled under `RECOMPLAUNCHER=1`).
 - Optional opt-in RomFS mod loader (`CRAFTED_MODS`, disabled by default) scanning `profile/mods/<name>/romfs/` in alphabetical order with strict path traversal and symlink protection.
 - Build ID profile detection across the launcher, tooling, and runtime: Update `1.0.1` (`44ae9fd12897c7028bdc393bb0d833d3`) is active and verified; base `1.0.0` (`7253a3bbe715d0922d83a27f62b9e065`) is catalogued and blocked with a localized error until its offsets are mapped.
 - Updated Linux and Proton packaging scripts (`installer/src/plat_linux.c`, `tools/package_linux.py`, `tools/setup_linux.sh`) and a dedicated `Steam Deck` (`800p 60`) preset.
@@ -91,9 +95,11 @@ All fixes introduced in `v0.4.2` through `v0.4.4` expose reversible environment 
 ### Fresh Install (`v0.4.4`)
 1. Download `CraftedRecomp-0.4.4-windows-x64.zip` from [GitHub Releases](https://github.com/kirianL/CraftedRecomp/releases/latest) and extract it to a short path such as `C:\CraftedRecomp`.
 2. Run `CraftedRecomp.exe`.
-3. Open **Game files**, select your base NSP/XCI, **Update 1.0.1** NSP (optional if merged), and `prod.keys`.
+3. Open **Game files**, select your game (`.nup` package, extracted `1.0.1` folder with `exefs/main` and `romfs/`, or base NSP/XCI plus optional **Update 1.0.1** NSP and `prod.keys`).
 4. Click **Install**. The launcher downloads the pinned toolchain archive directly from GitHub Releases, verifies its SHA-256, extracts your dump, lifts ARM64 code to C, and builds `game/yoshi_game.exe`.
 5. Click **Play**.
+
+You can also install and launch CraftedRecomp directly through [RecompLauncher](https://recomplauncher.com/game/craftedrecomp): Easy Setup runs `CraftedRecomp.exe --prepare`, Play launches straight into the game with `CraftedRecomp.exe --play`, game settings sync with `profile/settings.ini`, saves (`profile/save`, `profile/settings.ini`, `profile/account.uid`) are backed up automatically, and self-updates stay disabled when `RECOMPLAUNCHER=1` is set.
 
 ### Upgrading from `0.1.2` through `0.4.3`
 - Open your existing `CraftedRecomp.exe`: it checks GitHub Releases quietly on startup and offers **Update Available** / **Install Update** in place.

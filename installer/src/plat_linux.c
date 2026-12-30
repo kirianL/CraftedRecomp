@@ -299,6 +299,31 @@ int plat_spawn_detached(const char *exe, const char *const *args, const char *cw
     return 0;
 }
 
+int plat_spawn_attached(const char *exe, const char *const *args, const char *cwd, long long *exit_code) {
+    const char *argv[64];
+    int n = 0;
+    argv[n++] = exe;
+    for (int i = 0; args && args[i] && n < 63; i++) argv[n++] = args[i];
+    argv[n] = NULL;
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) child_exec(exe, (char *const *)argv, cwd, NULL);   // keep the caller's process group
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {
+    }
+    long long code = WIFEXITED(st) ? WEXITSTATUS(st) : WIFSIGNALED(st) ? 128 + WTERMSIG(st) : -1;
+    if (WIFEXITED(st) && WEXITSTATUS(st) == 127 && access(exe, X_OK)) return -1;
+    if (WIFSIGNALED(st)) launcher_log("%s ended on signal %d", exe, WTERMSIG(st));
+    if (exit_code) *exit_code = code;
+    return 0;
+}
+
+void plat_write_stdout(const char *s, size_t n) {
+    if (!s || !n) return;
+    fwrite(s, 1, n, stdout);
+    fflush(stdout);
+}
+
 struct PlatProc {
     pid_t pid;
     int out;

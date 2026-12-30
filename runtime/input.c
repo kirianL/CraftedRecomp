@@ -233,7 +233,12 @@ int input_glyph_style(void) {
     int style = glyph_style_parse(cfg_value("CRAFTED_GLYPHS"));
     if (style != INPUT_GLYPH_AUTO) return style;   // a manual value wins with or without a gamepad
     int kind = input_pad_kind();
-    if (kind == INPUT_PAD_KIND_NONE) return INPUT_GLYPH_SWITCH;   // no gamepad: the game's own Switch glyphs
+    if (kind == INPUT_PAD_KIND_NONE) {
+        const char *rl_pad = getenv("RECOMPLAUNCHER_PAD");
+        if (rl_pad && !strcasecmp(rl_pad, "xbox")) return INPUT_GLYPH_XBOX;
+        if (rl_pad && !strcasecmp(rl_pad, "playstation")) return INPUT_GLYPH_DUALSENSE;
+        return INPUT_GLYPH_SWITCH;   // no gamepad: the game's own Switch glyphs
+    }
     switch (kind) {
     case INPUT_PAD_KIND_XBOX:
     case INPUT_PAD_KIND_LEGIONGO: return INPUT_GLYPH_XBOX;   // Legion Go's face buttons match the Xbox glyphs

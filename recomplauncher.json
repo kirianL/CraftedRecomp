@@ -1,0 +1,652 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "CraftedRecomp",
+  "repo": "kirianL/CraftedRecomp",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your game (.nup, extracted folder, or .xci/.nsp with keys)",
+      "help": "Unencrypted .nup packages and extracted 1.0.1 folders (exefs/main + romfs/) need no keys. Encrypted .xci/.nsp dumps need prod.keys and Update 1.0.1 unless already merged.",
+      "role": "game",
+      "formats": [
+        { "type": "file", "extensions": ["nup"] },
+        { "type": "folder" },
+        { "type": "file", "extensions": ["xci", "nsp"], "requires": ["keys", "update"] }
+      ],
+      "check": {
+        "nup_build_id": "44ae9fd12897c7028bdc393bb0d833d3",
+        "ids": ["01006000040C2000", "01006000040C2800"]
+      }
+    },
+    {
+      "id": "update",
+      "label": "Update 1.0.1 (.nsp, optional if merged)",
+      "help": "Title ID 01006000040C2800, version 65536 (display version 1.0.1). Skip if your base dump already includes Update 1.0.1.",
+      "role": "update",
+      "optional": true,
+      "formats": [
+        { "type": "file", "extensions": ["nsp"], "requires": ["keys"] }
+      ],
+      "check": {
+        "ids": ["01006000040C2800"]
+      }
+    },
+    {
+      "id": "keys",
+      "label": "Your Switch's prod.keys",
+      "help": "Used only to decrypt encrypted .xci/.nsp files locally. Never copied or uploaded.",
+      "role": "key",
+      "formats": [
+        { "type": "file", "extensions": ["keys"] }
+      ]
+    },
+    {
+      "id": "dlss",
+      "label": "NVIDIA DLSS",
+      "role": "runtime",
+      "shared": "nvidia.dlss",
+      "optional": true,
+      "destination": "game/nvngx_dlss.dll"
+    }
+  ],
+  "prepare": {
+    "program": ["CraftedRecomp.exe"],
+    "args": ["--prepare", "--game={input:game}", "--update={input:update}", "--keys={input:keys}"],
+    "label": "Building Yoshi's Crafted World from your copy (10 to 25 minutes on first setup; fast on updates)",
+    "done": ["{install}/game/yoshi_game.exe", "{install}/game/build.version"],
+    "keeps_copy": true
+  },
+  "start": {
+    "program": ["CraftedRecomp.exe"],
+    "args": ["--play"],
+    "opens": "game"
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [{ "path": "{install}/profile/settings.ini" }]
+    }
+  ],
+  "looks": {
+    "graphics": "vulkan"
+  },
+  "groups": [
+    { "id": "Display" },
+    { "id": "Graphics" },
+    { "id": "Audio" },
+    { "id": "Controls" },
+    { "id": "General" },
+    { "id": "Advanced", "advanced": true }
+  ],
+  "settings": [
+    {
+      "id": "window_mode",
+      "label": "Window mode",
+      "group": "Display",
+      "help": "Borderless covers the whole monitor. Fullscreen runs exclusively at Window size. F11 toggles in game.",
+      "choices": [
+        { "label": "Windowed", "set": { "window_mode": "windowed" } },
+        { "label": "Borderless", "set": { "window_mode": "borderless" } },
+        { "label": "Fullscreen", "set": { "window_mode": "fullscreen" } }
+      ],
+      "defaults": { "window_mode": "windowed" }
+    },
+    {
+      "id": "window_size",
+      "label": "Window size",
+      "group": "Display",
+      "help": "Client size in Windowed mode or nearest display mode in Fullscreen. Borderless uses the desktop size.",
+      "choices": [
+        { "label": "1280 x 720", "set": { "window_size": "1280x720" } },
+        { "label": "1280 x 800", "set": { "window_size": "1280x800" } },
+        { "label": "1366 x 768", "set": { "window_size": "1366x768" } },
+        { "label": "1600 x 900", "set": { "window_size": "1600x900" } },
+        { "label": "1920 x 1080", "set": { "window_size": "1920x1080" } },
+        { "label": "1920 x 1200", "set": { "window_size": "1920x1200" } },
+        { "label": "2560 x 1080", "set": { "window_size": "2560x1080" } },
+        { "label": "2560 x 1440", "set": { "window_size": "2560x1440" } },
+        { "label": "2560 x 1600", "set": { "window_size": "2560x1600" } },
+        { "label": "3200 x 1800", "set": { "window_size": "3200x1800" } },
+        { "label": "3440 x 1440", "set": { "window_size": "3440x1440" } },
+        { "label": "3840 x 2160", "set": { "window_size": "3840x2160" } },
+        { "label": "5120 x 1440", "set": { "window_size": "5120x1440" } }
+      ],
+      "defaults": { "window_size": "1280x720" }
+    },
+    {
+      "id": "aspect",
+      "label": "Picture fit",
+      "group": "Display",
+      "help": "Fit keeps the picture's aspect ratio with black bars when needed. Stretch fills the window.",
+      "choices": [
+        { "label": "Fit", "set": { "aspect": "fit" } },
+        { "label": "Stretch", "set": { "aspect": "stretch" } }
+      ],
+      "defaults": { "aspect": "fit" }
+    },
+    {
+      "id": "game_aspect",
+      "label": "Game aspect",
+      "group": "Display",
+      "help": "Shape of the 3D view and interface. Auto follows the window. Wider ratios show more on the sides.",
+      "choices": [
+        { "label": "Auto", "set": { "game_aspect": "auto" } },
+        { "label": "16:9", "set": { "game_aspect": "16:9" } },
+        { "label": "16:10", "set": { "game_aspect": "16:10" } },
+        { "label": "21:9", "set": { "game_aspect": "21:9" } },
+        { "label": "32:9", "set": { "game_aspect": "32:9" } }
+      ],
+      "defaults": { "game_aspect": "auto" }
+    },
+    {
+      "id": "fps_limit",
+      "label": "Frame limit",
+      "group": "Display",
+      "help": "60 FPS is native. Display follows the monitor refresh rate. Modes above 60 FPS are experimental.",
+      "choices": [
+        { "label": "30 FPS", "set": { "fps_limit": "30" } },
+        { "label": "40 FPS", "set": { "fps_limit": "40" } },
+        { "label": "45 FPS", "set": { "fps_limit": "45" } },
+        { "label": "60 FPS", "set": { "fps_limit": "60" } },
+        { "label": "75 FPS", "set": { "fps_limit": "75" } },
+        { "label": "90 FPS", "set": { "fps_limit": "90" } },
+        { "label": "120 FPS", "set": { "fps_limit": "120" } },
+        { "label": "144 FPS", "set": { "fps_limit": "144" } },
+        { "label": "165 FPS", "set": { "fps_limit": "165" } },
+        { "label": "200 FPS", "set": { "fps_limit": "200" } },
+        { "label": "240 FPS", "set": { "fps_limit": "240" } },
+        { "label": "Display", "set": { "fps_limit": "display" } },
+        { "label": "Unlimited", "set": { "fps_limit": "unlimited" } }
+      ],
+      "defaults": { "fps_limit": "60" }
+    },
+    {
+      "id": "vk_present",
+      "label": "VSync",
+      "group": "Display",
+      "help": "Fast avoids tearing without waiting. On waits for display refresh. Off presents immediately and may tear.",
+      "choices": [
+        { "label": "Fast", "set": { "vk_present": "mailbox" } },
+        { "label": "On", "set": { "vk_present": "fifo" } },
+        { "label": "Off", "set": { "vk_present": "immediate" } }
+      ],
+      "defaults": { "vk_present": "mailbox" }
+    },
+    {
+      "id": "camera_width",
+      "label": "Camera width",
+      "group": "Display",
+      "help": "Horizontal field of view percentage around the 16:9 Hor+ view.",
+      "slider": { "key": "camera_width", "min": 75, "max": 150, "step": 5, "format": "%d" },
+      "defaults": { "camera_width": "100" }
+    },
+    {
+      "id": "upscaler",
+      "label": "Upscaler",
+      "group": "Graphics",
+      "help": "FSR 1 works on any Vulkan 1.3 GPU. FSR 3.1 and DLSS are experimental; DLSS needs an NVIDIA RTX card and falls back to FSR 1 if unavailable.",
+      "choices": [
+        { "label": "FSR 1", "set": { "upscaler": "fsr" } },
+        { "label": "FSR 3.1", "set": { "upscaler": "fsr3" } },
+        { "label": "DLSS", "set": { "upscaler": "dlss" } },
+        { "label": "Bilinear (game)", "set": { "upscaler": "game" } }
+      ],
+      "defaults": { "upscaler": "fsr" }
+    },
+    {
+      "id": "fsr_sharpness",
+      "label": "FSR sharpness",
+      "group": "Graphics",
+      "help": "Sharpness for FSR 1 and FSR 3.1 upscaling. 0 turns sharpening off.",
+      "slider": { "key": "fsr_sharpness", "min": 0, "max": 100, "step": 10, "format": "%d" },
+      "defaults": { "fsr_sharpness": "80" }
+    },
+    {
+      "id": "scene_scale",
+      "label": "3D render scale",
+      "group": "Graphics",
+      "help": "Internal 3D scene resolution percentage (50% to 200%). The interface stays native.",
+      "slider": { "key": "scene_scale", "min": 50, "max": 200, "step": 5, "format": "%d" },
+      "defaults": { "scene_scale": "100" }
+    },
+    {
+      "id": "dynamic_res",
+      "label": "Dynamic resolution",
+      "group": "Graphics",
+      "help": "Off keeps internal 3D resolution fixed. On uses the console's dynamic resolution scaling.",
+      "choices": [
+        { "label": "Off", "set": { "dynamic_res": "0" } },
+        { "label": "On", "set": { "dynamic_res": "1" } }
+      ],
+      "defaults": { "dynamic_res": "0" }
+    },
+    {
+      "id": "aa",
+      "label": "Anti-aliasing",
+      "group": "Graphics",
+      "help": "FXAA is fast and soft. SMAA 1x is sharper with a small GPU cost. Off disables anti-aliasing.",
+      "choices": [
+        { "label": "FXAA", "set": { "aa": "fxaa" } },
+        { "label": "SMAA 1x", "set": { "aa": "smaa" } },
+        { "label": "Off", "set": { "aa": "off" } }
+      ],
+      "defaults": { "aa": "fxaa" }
+    },
+    {
+      "id": "aniso",
+      "label": "Anisotropic filtering",
+      "group": "Graphics",
+      "help": "Improves texture sharpness at shallow angles. Game keeps the original filtering.",
+      "choices": [
+        { "label": "Game", "set": { "aniso": "game" } },
+        { "label": "Off", "set": { "aniso": "off" } },
+        { "label": "2x", "set": { "aniso": "2" } },
+        { "label": "4x", "set": { "aniso": "4" } },
+        { "label": "8x", "set": { "aniso": "8" } },
+        { "label": "16x", "set": { "aniso": "16" } }
+      ],
+      "defaults": { "aniso": "game" }
+    },
+    {
+      "id": "dof",
+      "label": "Depth of field",
+      "group": "Graphics",
+      "help": "Off gives a sharper image and better performance. Native matches the Switch blur scale. Full scales blur with resolution.",
+      "choices": [
+        { "label": "Off", "set": { "dof": "off" } },
+        { "label": "Native", "set": { "dof": "native" } },
+        { "label": "Full", "set": { "dof": "full" } }
+      ],
+      "defaults": { "dof": "off" }
+    },
+    {
+      "id": "shadows",
+      "label": "Shadows",
+      "group": "Graphics",
+      "help": "Turns dynamic scene shadows on or off.",
+      "choices": [
+        { "label": "On", "set": { "shadows": "on" } },
+        { "label": "Off", "set": { "shadows": "off" } }
+      ],
+      "defaults": { "shadows": "on" }
+    },
+    {
+      "id": "bloom",
+      "label": "Bloom",
+      "group": "Graphics",
+      "help": "Turns the soft glow around bright highlights on or off.",
+      "choices": [
+        { "label": "On", "set": { "bloom": "on" } },
+        { "label": "Off", "set": { "bloom": "off" } }
+      ],
+      "defaults": { "bloom": "on" }
+    },
+    {
+      "id": "brightness",
+      "label": "Brightness",
+      "group": "Graphics",
+      "help": "Final picture brightness percentage. 100 is unchanged.",
+      "slider": { "key": "brightness", "min": 50, "max": 150, "step": 5, "format": "%d" },
+      "defaults": { "brightness": "100" }
+    },
+    {
+      "id": "saturation",
+      "label": "Saturation",
+      "group": "Graphics",
+      "help": "Final picture color intensity percentage. 0 is grayscale, 100 is unchanged.",
+      "slider": { "key": "saturation", "min": 0, "max": 150, "step": 5, "format": "%d" },
+      "defaults": { "saturation": "100" }
+    },
+    {
+      "id": "sharpen",
+      "label": "Sharpening",
+      "group": "Graphics",
+      "help": "Final image edge sharpening percentage. 0 turns it off.",
+      "slider": { "key": "sharpen", "min": 0, "max": 100, "step": 25, "format": "%d" },
+      "defaults": { "sharpen": "0" }
+    },
+    {
+      "id": "vignette",
+      "label": "Vignette",
+      "group": "Graphics",
+      "help": "Soft edge darkening around the final picture.",
+      "choices": [
+        { "label": "On", "set": { "vignette": "on" } },
+        { "label": "Off", "set": { "vignette": "off" } }
+      ],
+      "defaults": { "vignette": "on" }
+    },
+    {
+      "id": "volume",
+      "label": "Master volume",
+      "group": "Audio",
+      "help": "Overall game audio volume percentage.",
+      "slider": { "key": "volume", "min": 0, "max": 100, "step": 5, "format": "%d" },
+      "defaults": { "volume": "100" }
+    },
+    {
+      "id": "game_volume",
+      "label": "Game mix",
+      "group": "Audio",
+      "help": "Overall gameplay mix after Music, Voices, and Effects.",
+      "slider": { "key": "game_volume", "min": 0, "max": 100, "step": 5, "format": "%d" },
+      "defaults": { "game_volume": "100" }
+    },
+    {
+      "id": "music_volume",
+      "label": "Music",
+      "group": "Audio",
+      "help": "Music bus volume percentage.",
+      "slider": { "key": "music_volume", "min": 0, "max": 100, "step": 5, "format": "%d" },
+      "defaults": { "music_volume": "100" }
+    },
+    {
+      "id": "voice_volume",
+      "label": "Voices",
+      "group": "Audio",
+      "help": "Character dialogue volume percentage.",
+      "slider": { "key": "voice_volume", "min": 0, "max": 100, "step": 5, "format": "%d" },
+      "defaults": { "voice_volume": "100" }
+    },
+    {
+      "id": "effects_volume",
+      "label": "Effects",
+      "group": "Audio",
+      "help": "Sound effects and interface audio volume percentage.",
+      "slider": { "key": "effects_volume", "min": 0, "max": 100, "step": 5, "format": "%d" },
+      "defaults": { "effects_volume": "100" }
+    },
+    {
+      "id": "movie_volume",
+      "label": "Movie mix",
+      "group": "Audio",
+      "help": "Movie audio track volume percentage.",
+      "slider": { "key": "movie_volume", "min": 0, "max": 100, "step": 5, "format": "%d" },
+      "defaults": { "movie_volume": "100" }
+    },
+    {
+      "id": "background_mute",
+      "label": "Mute in background",
+      "group": "Audio",
+      "help": "Silences game audio while another window has focus.",
+      "choices": [
+        { "label": "Off", "set": { "background_mute": "0" } },
+        { "label": "On", "set": { "background_mute": "1" } }
+      ],
+      "defaults": { "background_mute": "0" }
+    },
+    {
+      "id": "p2_input",
+      "label": "Player 2 input",
+      "group": "Controls",
+      "help": "Auto assigns a second gamepad if connected or the keyboard otherwise.",
+      "choices": [
+        { "label": "Auto", "set": { "p2_input": "auto" } },
+        { "label": "Gamepad", "set": { "p2_input": "gamepad" } },
+        { "label": "Keyboard", "set": { "p2_input": "keyboard" } },
+        { "label": "Off", "set": { "p2_input": "off" } }
+      ],
+      "defaults": { "p2_input": "auto" }
+    },
+    {
+      "id": "rumble",
+      "label": "Rumble",
+      "group": "Controls",
+      "help": "Controller vibration strength.",
+      "choices": [
+        { "label": "Off", "set": { "rumble": "0" } },
+        { "label": "Low", "set": { "rumble": "50" } },
+        { "label": "Normal", "set": { "rumble": "100" } },
+        { "label": "Strong", "set": { "rumble": "150" } }
+      ],
+      "defaults": { "rumble": "100" }
+    },
+    {
+      "id": "hd_rumble",
+      "label": "HD rumble",
+      "group": "Controls",
+      "help": "Uses DualSense HD rumble over USB or Bluetooth when available, with automatic SDL fallback.",
+      "choices": [
+        { "label": "Auto", "set": { "hd_rumble": "auto" } },
+        { "label": "Off", "set": { "hd_rumble": "off" } }
+      ],
+      "defaults": { "hd_rumble": "auto" }
+    },
+    {
+      "id": "glyphs",
+      "label": "Button glyphs",
+      "group": "Controls",
+      "help": "Controller button icons shown on screen. Auto follows the connected controller.",
+      "choices": [
+        { "label": "Auto", "set": { "glyphs": "auto" } },
+        { "label": "Xbox", "set": { "glyphs": "xbox" } },
+        { "label": "DualSense", "set": { "glyphs": "dualsense" } },
+        { "label": "Switch", "set": { "glyphs": "switch" } },
+        { "label": "Steam Deck", "set": { "glyphs": "steamdeck" } },
+        { "label": "Legion Go", "set": { "glyphs": "legiongo" } },
+        { "label": "Generic", "set": { "glyphs": "generic" } }
+      ],
+      "defaults": { "glyphs": "auto" }
+    },
+    {
+      "id": "left_deadzone",
+      "label": "Left stick dead zone",
+      "group": "Controls",
+      "help": "Dead zone percentage for the left analog stick.",
+      "slider": { "key": "left_deadzone", "min": 0, "max": 40, "step": 5, "format": "%d" },
+      "defaults": { "left_deadzone": "10" }
+    },
+    {
+      "id": "right_deadzone",
+      "label": "Right stick dead zone",
+      "group": "Controls",
+      "help": "Dead zone percentage for the right analog stick.",
+      "slider": { "key": "right_deadzone", "min": 0, "max": 40, "step": 5, "format": "%d" },
+      "defaults": { "right_deadzone": "10" }
+    },
+    {
+      "id": "invert_right_x",
+      "label": "Invert right stick X",
+      "group": "Controls",
+      "help": "Reverses horizontal right stick input.",
+      "choices": [
+        { "label": "Off", "set": { "invert_right_x": "0" } },
+        { "label": "On", "set": { "invert_right_x": "1" } }
+      ],
+      "defaults": { "invert_right_x": "0" }
+    },
+    {
+      "id": "invert_right_y",
+      "label": "Invert right stick Y",
+      "group": "Controls",
+      "help": "Reverses vertical right stick input.",
+      "choices": [
+        { "label": "Off", "set": { "invert_right_y": "0" } },
+        { "label": "On", "set": { "invert_right_y": "1" } }
+      ],
+      "defaults": { "invert_right_y": "0" }
+    },
+    {
+      "id": "stick_sensitivity",
+      "label": "Right stick speed",
+      "group": "Controls",
+      "help": "Right stick sensitivity percentage.",
+      "slider": { "key": "stick_sensitivity", "min": 25, "max": 400, "step": 25, "format": "%d" },
+      "defaults": { "stick_sensitivity": "100" }
+    },
+    {
+      "id": "mouse_camera",
+      "label": "Mouse camera",
+      "group": "Controls",
+      "help": "Hold the right mouse button and move the mouse to steer the camera.",
+      "choices": [
+        { "label": "Off", "set": { "mouse_camera": "0" } },
+        { "label": "On", "set": { "mouse_camera": "1" } }
+      ],
+      "defaults": { "mouse_camera": "0" }
+    },
+    {
+      "id": "mouse_sensitivity",
+      "label": "Mouse sensitivity",
+      "group": "Controls",
+      "help": "Camera speed percentage when Mouse camera is On.",
+      "when": { "mouse_camera": "1" },
+      "slider": { "key": "mouse_sensitivity", "min": 25, "max": 400, "step": 25, "format": "%d" },
+      "defaults": { "mouse_sensitivity": "100" }
+    },
+    {
+      "id": "operation_mode",
+      "label": "Console mode",
+      "group": "General",
+      "help": "Runs the game in Docked or Handheld mode on next start.",
+      "choices": [
+        { "label": "Docked", "set": { "operation_mode": "docked" } },
+        { "label": "Handheld", "set": { "operation_mode": "handheld" } }
+      ],
+      "defaults": { "operation_mode": "docked" }
+    },
+    {
+      "id": "lang",
+      "label": "Text language",
+      "group": "General",
+      "help": "Language of the game's text on next start.",
+      "choices": [
+        { "label": "Auto", "set": { "lang": "auto" } },
+        { "label": "English (US)", "set": { "lang": "en-US" } },
+        { "label": "English (UK)", "set": { "lang": "en-GB" } },
+        { "label": "Japanese", "set": { "lang": "ja" } },
+        { "label": "French", "set": { "lang": "fr" } },
+        { "label": "French (Canada)", "set": { "lang": "fr-CA" } },
+        { "label": "German", "set": { "lang": "de" } },
+        { "label": "Spanish", "set": { "lang": "es" } },
+        { "label": "Spanish (Latin America)", "set": { "lang": "es-419" } },
+        { "label": "Italian", "set": { "lang": "it" } },
+        { "label": "Dutch", "set": { "lang": "nl" } },
+        { "label": "Russian", "set": { "lang": "ru" } },
+        { "label": "Korean", "set": { "lang": "ko" } },
+        { "label": "Chinese (simplified)", "set": { "lang": "zh-Hans" } },
+        { "label": "Chinese (traditional)", "set": { "lang": "zh-Hant" } }
+      ],
+      "defaults": { "lang": "auto" }
+    },
+    {
+      "id": "ui_lang",
+      "label": "Interface language",
+      "group": "General",
+      "help": "Language of the CraftedRecomp F1 overlay and launcher.",
+      "choices": [
+        { "label": "Auto", "set": { "ui_lang": "auto" } },
+        { "label": "English", "set": { "ui_lang": "en" } },
+        { "label": "Spanish", "set": { "ui_lang": "es" } },
+        { "label": "French", "set": { "ui_lang": "fr" } },
+        { "label": "German", "set": { "ui_lang": "de" } },
+        { "label": "Italian", "set": { "ui_lang": "it" } },
+        { "label": "Portuguese (BR)", "set": { "ui_lang": "pt-br" } }
+      ],
+      "defaults": { "ui_lang": "auto" }
+    },
+    {
+      "id": "assume_focus",
+      "label": "Run in background",
+      "group": "General",
+      "help": "Keeps the game running when you switch windows.",
+      "choices": [
+        { "label": "On", "set": { "assume_focus": "1" } },
+        { "label": "Off", "set": { "assume_focus": "0" } }
+      ],
+      "defaults": { "assume_focus": "1" }
+    },
+    {
+      "id": "background_input",
+      "label": "Gamepad in background",
+      "group": "General",
+      "help": "Keeps reading gamepad input while another window has focus.",
+      "when": { "assume_focus": "1" },
+      "choices": [
+        { "label": "Off", "set": { "background_input": "0" } },
+        { "label": "On", "set": { "background_input": "1" } }
+      ],
+      "defaults": { "background_input": "0" }
+    },
+    {
+      "id": "fps_overlay",
+      "label": "FPS overlay",
+      "group": "General",
+      "help": "Shows frame rate and frame time in the top left corner.",
+      "choices": [
+        { "label": "Off", "set": { "fps_overlay": "0" } },
+        { "label": "On", "set": { "fps_overlay": "1" } }
+      ],
+      "defaults": { "fps_overlay": "0" }
+    },
+    {
+      "id": "mods",
+      "label": "Mod loader",
+      "group": "Advanced",
+      "help": "Loads optional RomFS overrides from profile/mods/<name>/romfs/ in alphabetical order on restart.",
+      "choices": [
+        { "label": "Off", "set": { "mods": "off" } },
+        { "label": "On", "set": { "mods": "on" } }
+      ],
+      "defaults": { "mods": "off" }
+    }
+  ],
+  "saves": [
+    "{install}/profile/save",
+    "{install}/profile/settings.ini",
+    "{install}/profile/account.uid"
+  ],
+  "folders": {
+    "game": [
+      { "path": "{install}/work/extract/01006000040C2800/v65536", "if": "{install}/work/extract/01006000040C2800/v65536" },
+      { "path": "{install}/game" }
+    ],
+    "saves": [
+      { "path": "{install}/profile/save" }
+    ],
+    "profile": [
+      { "path": "{install}/profile" }
+    ],
+    "logs": [
+      { "path": "{install}/game/logs", "if": "{install}/game/logs" },
+      { "path": "{install}/logs" }
+    ],
+    "mods": [
+      { "path": "{install}/profile/mods" }
+    ]
+  },
+  "actions": [
+    { "id": "mods", "label": "Open Mods Folder", "help": "Place each mod in its own subfolder with a romfs/ directory.", "open": "mods" },
+    { "id": "saves", "label": "Open Saves Folder", "help": "Your local save slots.", "open": "saves" },
+    { "id": "logs", "label": "Open Logs Folder", "help": "Game and launcher logs for bug reports.", "open": "logs" },
+    { "id": "cache", "label": "Clear Shader Cache", "help": "Removes compiled shader and pipeline caches so they rebuild on next launch.", "clear": "profile/shader-cache" }
+  ],
+  "exit_codes": {
+    "20": "The game has not been built yet. Run Easy Setup from the game's page to build it from your copy."
+  },
+  "system": {
+    "windows": {
+      "version": "10",
+      "graphics": {
+        "vulkan": "1.3"
+      },
+      "minimum": {
+        "os": "Windows 10 or 11 (64-bit)",
+        "cpu": "x86-64 CPU (x86-64-v3 default with automatic fallback to x86-64-v2 or baseline x86-64)",
+        "gpu": "Vulkan 1.3 GPU with 4 GiB VRAM (sub-4 GiB GPUs automatically use the Low VRAM profile)",
+        "ram": "8 GB",
+        "storage": "20 GB free"
+      },
+      "recommended": {
+        "os": "Windows 11 (64-bit)",
+        "cpu": "6+ core AVX2 CPU",
+        "cpu_features": ["avx2"],
+        "gpu": "Vulkan 1.3+ GPU with 6 to 8 GiB VRAM",
+        "ram": "16 GB",
+        "storage": "20 GB free"
+      }
+    }
+  }
+}

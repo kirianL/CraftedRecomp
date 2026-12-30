@@ -521,6 +521,231 @@ class ExtractTest(unittest.TestCase):
         with self.assertRaises(FormatError):
             extract.read_partition(container)
 
+    def _build_nup(self, packages: list[tuple[int, int, int, dict[str, bytes], dict[str, bytes]]], codec: int = 0) -> bytes:
+        """Build a minimal valid NUP v1 archive. Each package is (title_id, version, kind, exefs_map, romfs_map)."""
+        strings = bytearray()
+        str_map: dict[str, tuple[int, int]] = {}
+
+        def intern(s: str) -> tuple[int, int]:
+            if s not in str_map:
+                raw = s.encode("utf-8")
+                str_map[s] = (len(strings), len(raw))
+                strings.extend(raw)
+            return str_map[s]
+
+        dirs: list[tuple[str, list[int]]] = []
+        files: list[tuple[str, int, bytes, bytes, int]] = []  # (name, size, stored_bytes, sha256, codec)
+        zstd_mod = None
+        if codec == 1:
+            from compression import zstd as zstd_mod  # type: ignore[import-not-found]
+
+        def add_file(name: str, data: bytes) -> int:
+            digest = hashlib.sha256(data).digest()
+            if not data:
+                stored, c = b"", 0
+            elif codec == 1 and zstd_mod is not None:
+                comp = zstd_mod.compress(data)
+                if len(comp) < len(data):
+                    stored, c = comp, 1
+                else:
+                    stored, c = data, 0
+            else:
+                stored, c = data, 0
+            idx = len(files)
+            files.append((name, len(data), stored, digest, c))
+            return idx
+
+        def add_tree(name: str, mapping: dict[str, bytes]) -> int:
+            tree: dict[str, object] = {}
+            for rel, content in sorted(mapping.items()):
+                parts = rel.split("/")
+                cur = tree
+                for part in parts[:-1]:
+                    nxt = cur.setdefault(part, {})
+                    assert isinstance(nxt, dict)
+                    cur = nxt
+                cur[parts[-1]] = content
+
+            def emit_dir(dname: str, node: dict[str, object]) -> int:
+                d_idx = len(dirs)
+                dirs.append((dname, []))
+                entries: list[tuple[str, int]] = []
+                for k, v in sorted(node.items()):
+                    if isinstance(v, dict):
+                        cid = emit_dir(k, v)
+                        entries.append((k, cid))  # patched to dir idx
+                    else:
+                        fid = add_file(k, v)
+                        entries.append((k, -1 - fid))
+                dirs[d_idx] = (dname, [cid for _, cid in entries])
+                return d_idx
+
+            return emit_dir(name, tree)
+
+        pkg_specs = []
+        for title_id, version, kind, exefs_map, romfs_map in packages:
+            root_idx = len(dirs)
+            dirs.append(("", []))
+            root_children = []
+            ex_idx = 0xFFFFFFFF
+            rm_idx = 0xFFFFFFFF
+            if exefs_map:
+                ex_idx = add_tree("exefs", exefs_map)
+                root_children.append(ex_idx)
+            if romfs_map:
+                rm_idx = add_tree("romfs", romfs_map)
+                root_children.append(rm_idx)
+            dirs[root_idx] = ("", root_children)
+            pkg_specs.append((title_id, root_idx, ex_idx, rm_idx, version, kind))
+
+        dir_count = len(dirs)
+        file_count = len(files)
+        children: list[int] = []
+        dir_records = bytearray()
+        for dname, raw_children in dirs:
+            noff, nlen = intern(dname)
+            first = len(children)
+            for ref in raw_children:
+                children.append(ref if ref >= 0 else dir_count + (-1 - ref))
+            dir_records.extend(struct.pack("<IIIIQ", noff, nlen, first, len(raw_children), 0))
+
+        # Intern all file names before computing TOC layout.
+        file_name_refs = [intern(fname) for fname, *_ in files]
+        pkg_records = bytearray()
+        for tid, rdir, edir, rmdir, ver, kind in pkg_specs:
+            pkg_records.extend(struct.pack("<QIIIIBBHIQI20s", tid, rdir, edir, rmdir, ver, kind, 0, 0, 0, 0, 0, b"\0" * 20))
+
+        toc_hdr_size = 0x30
+        children_bytes = struct.pack(f"<{len(children)}I", *children) if children else b""
+        str_off = toc_hdr_size + len(pkg_records) + dir_count * 0x18 + file_count * 0x50 + len(children_bytes)
+        toc_size = str_off + len(strings)
+        blob_off = align(0x80 + toc_size, 16)
+
+        blob = bytearray()
+        file_records = bytearray()
+        for (fname, size, stored, digest, c), (noff, nlen) in zip(files, file_name_refs):
+            if size == 0:
+                ext_off = ext_size = 0
+            else:
+                pad = (-len(blob)) % 16
+                blob.extend(bytes(pad))
+                ext_off = blob_off + len(blob)
+                ext_size = len(stored)
+                blob.extend(stored)
+            file_records.extend(struct.pack("<IIQQQ32sBBH12s", noff, nlen, size, ext_off, ext_size, digest, c, 0, 0, b"\0" * 12))
+
+        toc_hdr = struct.pack("<4sIQQQQQ", b"TOC\x01", len(pkg_specs), dir_count, file_count, str_off, len(strings), 0)
+        toc = toc_hdr + bytes(pkg_records) + bytes(dir_records) + bytes(file_records) + children_bytes + bytes(strings)
+        toc_sha = hashlib.sha256(toc).digest()
+        file_size = blob_off + len(blob)
+        sb = struct.pack("<4sHHQQ32sQQII16s32s", b"NUP\x01", 0x80, 1, 0x80, len(toc), toc_sha, blob_off, file_size,
+                         len(pkg_specs), 0, b"\0" * 16, b"\0" * 32)
+        return sb + toc + bytes(blob_off - (0x80 + len(toc))) + bytes(blob)
+
+    def run_extract_no_keys(self, game: Path, *flags: str) -> tuple[int, str]:
+        config = self.dir / "config_nokeys.toml"
+        work = (self.dir / "work").as_posix()
+        config.write_text(f"[input]\nbase = '{game.as_posix()}'\nupdates = []\nkeys = ''\n[work]\ndir = '{work}'\n")
+        out = io.StringIO()
+        argv = sys.argv
+        sys.argv = ["extract.py", "--config", str(config), *flags]
+        try:
+            with contextlib.redirect_stdout(out):
+                code = extract.main()
+        finally:
+            sys.argv = argv
+        return code, out.getvalue()
+
+    def test_nup_base_and_update_overlay_no_keys(self):
+        # Update overlays one file and adds one while keeping base's big file.
+        upd_romfs = {
+            "PJ033/Content/Paks/global.utoc": ROMFS_V2["PJ033/Content/Paks/global.utoc"],
+            "PJ033/Content/Paks/pakchunk1.pak": ROMFS_V2["PJ033/Content/Paks/pakchunk1.pak"],
+            "Engine/x.txt": ROMFS_V2["Engine/x.txt"],
+        }
+        data = self._build_nup([
+            (TITLE_ID, VERSION, 0, EXEFS, ROMFS),
+            (PATCH_ID, PATCH_VERSION, 1, EXEFS_V2, upd_romfs),
+        ], codec=0)
+        nup_path = self.dir / "game.nup"
+        nup_path.write_bytes(data)
+
+        code, log = self.run_extract_no_keys(nup_path, "--verify")
+        self.assertEqual(code, 0, log)
+        out = self.out_dir(PATCH_ID, PATCH_VERSION)
+        for name, content in EXEFS_V2.items():
+            self.assertEqual((out / "exefs" / name).read_bytes(), content, name)
+        for path, content in ROMFS_V2.items():
+            self.assertEqual((out / "romfs" / path).read_bytes(), content, path)
+        manifest = json.loads((out / "manifest.json").read_text())
+        self.assertTrue(manifest["romfs"]["verified"])
+        # NUP v1 overlays update paths onto base paths without deletions, so base-only a.bin remains.
+        self.assertEqual(manifest["romfs"]["files"], len(ROMFS | upd_romfs))
+        self.assertEqual((out / "romfs" / "PJ033" / "Content" / "Movies" / "a.bin").read_bytes(), b"")
+
+        code, log = self.run_extract_no_keys(nup_path, "--no-romfs", "--force")
+        self.assertEqual(code, 0, log)
+        manifest = json.loads((out / "manifest.json").read_text())
+        self.assertEqual(manifest["romfs"], "skipped (--no-romfs)")
+
+    def test_nup_zstd_when_available(self):
+        try:
+            from compression import zstd as _zstd  # noqa: F401
+        except ImportError:
+            self.skipTest("compression.zstd requires Python 3.14+")
+        big_txt = b"CraftedRecomp-ZSTD-" * 200
+        data = self._build_nup([(TITLE_ID, VERSION, 0, EXEFS, {"Engine/z.txt": big_txt})], codec=1)
+        nup_path = self.dir / "game_zstd.nup"
+        nup_path.write_bytes(data)
+        code, log = self.run_extract_no_keys(nup_path, "--verify")
+        self.assertEqual(code, 0, log)
+        self.assertEqual((self.out_dir() / "romfs" / "Engine" / "z.txt").read_bytes(), big_txt)
+
+    def test_nup_bad_toc_sha256_rejected(self):
+        raw = bytearray(self._build_nup([(TITLE_ID, VERSION, 0, EXEFS, ROMFS)], codec=0))
+        raw[0x80] ^= 0xFF
+        nup_path = self.dir / "corrupt.nup"
+        nup_path.write_bytes(bytes(raw))
+        code, log = self.run_extract_no_keys(nup_path)
+        self.assertEqual(code, 1, log)
+        self.assertIn("TOC SHA-256", log)
+
+    def test_extracted_folder_valid_and_rejected(self):
+        # Valid 1.0.1 Build ID header (NSO0 + Build ID at 0x40).
+        folder = self.dir / "extracted_101"
+        (folder / "exefs").mkdir(parents=True)
+        (folder / "romfs" / "Engine").mkdir(parents=True)
+        hdr = bytearray(0x100)
+        hdr[0:4] = b"NSO0"
+        hdr[0x40:0x50] = bytes.fromhex("44ae9fd12897c7028bdc393bb0d833d3")
+        (folder / "exefs" / "main").write_bytes(bytes(hdr))
+        (folder / "romfs" / "Engine" / "ok.txt").write_bytes(b"ok")
+        code, log = self.run_extract_no_keys(folder)
+        self.assertEqual(code, 0, log)
+        out = self.out_dir(0x01006000040C2800, 65536)
+        self.assertEqual((out / "romfs" / "Engine" / "ok.txt").read_bytes(), b"ok")
+        manifest = json.loads((out / "manifest.json").read_text())
+        self.assertEqual(manifest["romfs"]["files"], 1)
+
+        # Missing exefs/main is rejected.
+        empty_dir = self.dir / "empty_folder"
+        empty_dir.mkdir()
+        code, log = self.run_extract_no_keys(empty_dir)
+        self.assertEqual(code, 1, log)
+        self.assertIn("does not contain exefs/main", log)
+
+        # Unknown Build ID is rejected with clear Build ID error message.
+        bad_dir = self.dir / "bad_build_id"
+        (bad_dir / "exefs").mkdir(parents=True)
+        (bad_dir / "romfs").mkdir()
+        bad_hdr = bytearray(0x100)
+        bad_hdr[0:4] = b"NSO0"
+        bad_hdr[0x40:0x50] = b"\x11" * 16
+        (bad_dir / "exefs" / "main").write_bytes(bytes(bad_hdr))
+        code, log = self.run_extract_no_keys(bad_dir)
+        self.assertEqual(code, 1, log)
+        self.assertIn("Build ID", log)
+
     def _write(self, data: bytes) -> Path:
         path = self.dir / f"blob{len(data)}.bin"
         path.write_bytes(data)

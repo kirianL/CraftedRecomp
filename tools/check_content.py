@@ -31,7 +31,7 @@ def size_limit(path: Path) -> int:
 # Switch containers and executables, Unreal Engine content, and audio/movie formats.
 BLOCKED_SUFFIXES = {
     # Switch
-    ".xci", ".xcz", ".nsp", ".nsz", ".nca", ".ncz", ".tik", ".cert",
+    ".xci", ".xcz", ".nsp", ".nsz", ".nup", ".nca", ".ncz", ".tik", ".cert",
     ".nso", ".nro", ".nrr", ".npdm", ".keys",
     ".bfres", ".bntx", ".bnsh", ".sarc", ".szs", ".zs", ".byml", ".msbt",
     ".bfttf", ".bfotf",

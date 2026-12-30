@@ -10,7 +10,7 @@ Base commit: `05cb6dd`. `VERSION` at this commit: `0.3.2`. Next target in develo
 | File | Purpose |
 |---|---|
 | `manifest.json` | Staging metadata: project identity, supported platforms, legal dump requirements, release asset layout, validation state. |
-| `recomplauncher.json` | Minimal RecompLauncher `format: 1` manifest that passes the published JSON Schema. Not yet copied into any release zip. |
+| `../../recomplauncher.json` | Canonical RecompLauncher `format: 1` manifest at the repository root, validated against the published JSON Schema and bundled into every Windows release zip by `installer/make_release.py`. |
 | `DRAFT_SUBMISSION.md` | This checklist and submission draft. |
 
 `recomplauncher.json` follows `https://recomplauncher.com/schema/recomplauncher.json` and was validated locally with
@@ -98,17 +98,10 @@ These items are not done at this commit. Do not submit until the maintainer deci
 
 1. **Linux release asset and hardware validation.** Build the Linux launcher, game, and toolchain on Linux; test on
    SteamOS 3, Bazzite, and a Legion Go; then decide whether to publish a Linux asset. See `docs/linux-handheld.md`.
-2. **Easy Setup command line inputs.** The launcher reads base, update, and keys paths only from `launcher.toml` or its
-   own file picker. It has no documented `--base`, `--update`, `--keys`, or `--game` flags for a launcher driven
-   setup step, and it has no input placeholder support.
-3. **Headless prepare flow.** `CraftedRecomp --headless --do install` exists, but it expects a complete
-   `launcher.toml`, downloads its own toolchain from GitHub, and builds the game in place. It is not wired to
-   RecompLauncher's `prepare` contract, progress lines, `wrong-input` reporting, or `done` files.
-4. **Self updater and data location.** The launcher checks GitHub for updates and can replace itself and its version
-   bundle. RecompLauncher expects the game not to self update when it manages the install, and expects game data under
-   `{install}` and `{data}` (`RECOMPLAUNCHER_DATA`). CraftedRecomp keeps its own layout under its folder and does not
-   read `RECOMPLAUNCHER` or `RECOMPLAUNCHER_DATA` yet.
-5. **Manifest in every release zip.** Done locally on `main` (for the next release after `v0.4.0`): `installer/make_release.py` now validates and bundles `recomplauncher.json` at the root of Windows release zips.
+2. **Easy Setup command line inputs.** Implemented at repository root `recomplauncher.json` and `installer/src/`: `--prepare`, `--play`, `--game`, `--update`, and `--keys` support `.nup`, extracted `1.0.1` folders, and `.xci`/`.nsp` with `prod.keys`.
+3. **Headless prepare flow.** Implemented via `CraftedRecomp.exe --prepare` with UTF-8 `progress <0-1> <text>`, `wrong-input <id> <reason>`, `game/build.version` fast-path, and `keeps_copy: true`.
+4. **Self updater and data location.** Self-updates, startup update checks, and automatic DLSS fetches are disabled whenever `RECOMPLAUNCHER=1` is set. Data remains in `{install}/profile/` (declared in `saves`, `config`, `folders`, and `actions`).
+5. **Manifest in every release zip.** `installer/make_release.py` validates and bundles root `recomplauncher.json` at the root of every Windows release zip.
 6. **RecompLauncher Developer tab check.** The draft manifest has only been validated against the JSON Schema. It has
    not been loaded in RecompLauncher itself.
 7. **Linux manifest fields.** `system.linux`, `start.program` Linux entries, and Linux inputs must be added when a

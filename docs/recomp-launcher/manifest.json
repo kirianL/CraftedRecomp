@@ -191,10 +191,10 @@
   "recomp_launcher": {
     "schema": "https://recomplauncher.com/schema/recomplauncher.json",
     "format": 1,
-    "draft_manifest": "recomplauncher.json",
-    "submission_status": "not_submitted",
-    "easy_setup_supported": false,
-    "notes": "The draft manifest is schema valid and minimal. Easy Setup needs command line inputs and a prepare step, which this base commit does not implement. See DRAFT_SUBMISSION.md."
+    "draft_manifest": "../../recomplauncher.json",
+    "submission_status": "manifest_ready_in_repo",
+    "easy_setup_supported": true,
+    "notes": "Canonical recomplauncher.json lives at the repository root and is bundled at the top of every Windows release zip by installer/make_release.py. Includes Easy Setup (--prepare / --play), .nup and extracted folder support, self-update disable under RECOMPLAUNCHER=1, settings, saves, actions, and NVIDIA DLSS."
   },
   "validation": {
     "json_tool_checked": true,
