@@ -1588,6 +1588,117 @@ uint64_t kern_threads_created(void) {
     return n;
 }
 
+void kern_note_svc(uint32_t imm) {
+    if (tcur) __atomic_store_n(&tcur->dg_svc, imm, __ATOMIC_RELAXED);
+}
+
+// Non-deadlocking multi-thread diagnostic dump for the present stall watchdog.
+// Uses plat_mutex_trylock(&G) with bounded retries so a thread stuck holding G cannot deadlock the dump.
+void kern_dump_threads_trylock(const char *reason) {
+    const char *why = (reason && *reason) ? reason : "manual";
+    int locked = 0;
+    for (int attempt = 0; attempt < 5; attempt++) {
+        if (plat_mutex_trylock(&G)) {
+            locked = 1;
+            break;
+        }
+        plat_sleep_ms(1);
+    }
+    if (!locked) {
+        rt_log("kern: thread dump (%s): kernel lock busy, skipping", why);
+        return;
+    }
+
+    enum { DUMP_MAX = 64, DUMP_BT = 8 };
+    typedef struct {
+        uint32_t handle, tid, waker, svc;
+        int prio, cur_core, st, wkind, host_depth, exited, in_core_wait, started;
+        int has_cpu;
+        uint64_t wobj, pc, lr, fp;
+    } DumpRow;
+
+    DumpRow rows[DUMP_MAX];
+    int n = 0, total = 0;
+    for (RtThread *t = g_all; t; t = t->all) {
+        total++;
+        if (n >= DUMP_MAX) continue;
+        DumpRow *r = &rows[n++];
+        memset(r, 0, sizeof *r);
+        r->handle = t->handle;
+        r->tid = t->tid;
+        r->prio = t->prio;
+        r->cur_core = t->cur_core;
+        r->st = t->st;
+        r->wkind = t->wkind;
+        r->wobj = t->wobj;
+        r->waker = t->waker;
+        r->host_depth = t->host_depth;
+        r->exited = t->exited;
+        r->started = t->started;
+        r->svc = __atomic_load_n(&t->dg_svc, __ATOMIC_RELAXED);
+        for (RtThread *cw = g_core_wait; cw; cw = cw->cnext) {
+            if (cw == t) {
+                r->in_core_wait = 1;
+                break;
+            }
+        }
+        Cpu *c = !t->exited ? (t->cur ? t->cur : t->cpu) : NULL;
+        uint64_t ca = (uint64_t)(uintptr_t)c;
+        if (ca && ca <= UINT64_MAX - sizeof(Cpu) && plat_mem_readable(ca, offsetof(Cpu, nzcv))) {
+            r->has_cpu = 1;
+            r->pc = c->pc;
+            r->lr = c->x[30];
+            r->fp = c->x[29];
+        }
+    }
+    unlock();
+
+    rt_log("kern: thread dump (%s): %d of %d threads", why, n, total);
+    for (int i = 0; i < n; i++) {
+        const DumpRow *r = &rows[i];
+        const char *st = r->exited ? "exit"
+                       : r->wkind == W_LOCK ? "lock"
+                       : r->wkind == W_CONDVAR ? "cv"
+                       : r->wkind == W_ADDRESS ? "addr"
+                       : r->wkind == W_SYNC ? "sync"
+                       : (r->st > S_OFF && r->st < S_N) ? s_name[r->st]
+                       : !r->started ? "init"
+                       : r->in_core_wait ? "core"
+                       : r->cur_core >= 0 ? (r->host_depth > 0 ? "host" : "run")
+                       : "offcore";
+        char svc_str[24];
+        if (r->svc) snprintf(svc_str, sizeof svc_str, "#0x%x", r->svc);
+        else snprintf(svc_str, sizeof svc_str, "none");
+
+        char d_lr[128], d_pc[128];
+        const char *lr_s = r->has_cpu ? ldr_describe(r->lr, d_lr, sizeof d_lr) : "n/a";
+        const char *pc_s = r->has_cpu ? ldr_describe(r->pc, d_pc, sizeof d_pc) : "n/a";
+
+        rt_log("kern:   h=%#x tid=%u prio=%d core=%d st=%s wobj=%#llx waker=%#x hd=%d svc=%s pc=%s lr=%s",
+               r->handle, r->tid, r->prio, r->cur_core, st, (unsigned long long)r->wobj, r->waker,
+               r->host_depth, svc_str, pc_s, lr_s);
+
+        if (!r->has_cpu || r->exited) continue;
+        uint64_t fp = r->fp;
+        char bt[1024];
+        size_t len = 0;
+        int frames = 0;
+        for (; frames < DUMP_BT && fp && !(fp & 7) && fp <= UINT64_MAX - 16 && plat_mem_readable(fp, 16); frames++) {
+            uint64_t next = LD64(fp);
+            uint64_t ret = LD64(fp + 8);
+            char d_f[128];
+            if (len < sizeof bt - 1) {
+                int w = snprintf(bt + len, sizeof bt - len, "%s%s", frames ? " <- " : "",
+                                 ldr_describe(ret, d_f, sizeof d_f));
+                if (w > 0) len += (size_t)w < sizeof bt - len ? (size_t)w : sizeof bt - len - 1;
+            }
+            if (next <= fp || next - fp > (64u << 20)) break;
+            fp = next;
+        }
+        if (frames) rt_log("kern:     bt: %s", bt);
+    }
+}
+
 Cpu *kern_cpu(void) { return tcur ? tcur->cur : NULL; }
 
 void kern_main_thread_params(int prio, int core, uint32_t stack) {
@@ -1736,7 +1847,7 @@ static void cv_hook(void) {
 
 int kern_svc(Cpu *c, uint32_t imm) {
     uint64_t *x = c->x;
-    if (g_diag > 0 && tcur) tcur->dg_svc = imm;
+    kern_note_svc(imm);
     switch (imm) {
     case 0x08: {   // CreateThread(-> w1 handle; x1 entry, x2 arg, x3 stack top, w4 priority, w5 core)
         int prio = (int)x[4], core = (int)x[5];

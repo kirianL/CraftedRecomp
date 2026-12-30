@@ -23,6 +23,7 @@ USER_NAME = "TestUserName"
 USER_PATH = "C:\\Users\\" + USER_NAME
 APP_DATA_PATH = USER_PATH + "\\AppData\\Local\\CraftedRecomp\\logs\\runtime.log"
 SETTINGS_PATH = USER_PATH + "\\Desktop\\secret"
+PREV_LOG_MARKER = "PREV_SESSION_LOG_MARKER_7F3A"
 
 HARNESS = r"""
 #include <stdarg.h>
@@ -37,6 +38,10 @@ HARNESS = r"""
 #include "ov.h"
 #include "platform/platform.h"
 #include "vk.h"
+
+void diag_session_check(const char *profile_dir);
+void diag_session_begin(const char *profile_dir);
+void diag_session_end(void);
 
 static RtConfig g_cfg;
 const RtConfig *rt_config(void) { return &g_cfg; }
@@ -83,6 +88,22 @@ int main(int argc, char **argv) {
     if (argc < 2) return 2;
     g_cfg.profile = argv[1];
     cfg_load(argv[1]);
+    const char *mode = argc >= 3 ? argv[2] : "bundle";
+    if (strcmp(mode, "lifecycle") == 0) {
+        char marker[PLAT_PATH_MAX + 32];
+        snprintf(marker, sizeof marker, "%s/reports/.session", argv[1]);
+        diag_session_check(argv[1]);
+        diag_session_begin(argv[1]);
+        int after_begin = plat_file_exists(marker);
+        diag_session_end();
+        int after_end = plat_file_exists(marker);
+        diag_session_end();
+        printf("SESSION_AFTER_BEGIN=%d\nSESSION_AFTER_END=%d\n", after_begin, after_end);
+        return (after_begin && !after_end) ? 0 : 1;
+    }
+    if (strcmp(mode, "check_and_bundle") == 0) {
+        diag_session_check(argv[1]);
+    }
     char out[1024] = "";
     int rc = diag_create_bundle(out, sizeof out);
     printf("DIAG_RC=%d\nDIAG_PATH=%s\n", rc, out);
@@ -180,6 +201,110 @@ def create_profile(tmp: Path) -> Path:
     return profile
 
 
+def dead_pid() -> int:
+    try:
+        proc = subprocess.Popen([sys.executable, "-c", "pass"])
+        proc.wait(timeout=10)
+        if proc.pid > 0:
+            return proc.pid
+    except OSError:
+        pass
+    return 999999
+
+
+def run_bundle(exe: Path, profile: Path, env: dict[str, str], mode: str,
+               required: set[str], expect_unclean: bool, expected_pid: int | None,
+               failures: list[str], label: str) -> None:
+    res = subprocess.run([str(exe), str(profile.resolve()), mode], env=env, cwd=ROOT,
+                         capture_output=True, text=True, timeout=60)
+    lines = res.stdout.splitlines()
+    rc = next((int(line.split("=", 1)[1]) for line in lines if line.startswith("DIAG_RC=")), None)
+    out_path = next((line.split("=", 1)[1] for line in lines if line.startswith("DIAG_PATH=")), "")
+    if (res.returncode != 0 or rc != 0) and res.stderr.strip():
+        sys.stderr.write(res.stderr)
+    if res.returncode != 0 or rc != 0:
+        failures.append(f"[{label}] harness failed: returncode={res.returncode} rc={rc}")
+        return
+    zip_path = Path(out_path) if out_path else None
+    if zip_path and not zip_path.is_file():
+        alt = profile / zip_path
+        zip_path = alt if alt.is_file() else zip_path
+    if not zip_path or not zip_path.is_file():
+        reports = sorted((profile / "reports").glob("*.zip")) if (profile / "reports").is_dir() else []
+        zip_path = reports[-1] if reports else None
+    if not zip_path or not zip_path.is_file():
+        failures.append(f"[{label}] no diagnostic zip was generated under profile/reports")
+        return
+    with zipfile.ZipFile(zip_path) as zf:
+        bad = zf.testzip()
+        if bad is not None:
+            failures.append(f"[{label}] zip integrity check failed at {bad}")
+        names = zf.namelist()
+        for name in sorted(required):
+            if name not in names:
+                failures.append(f"[{label}] missing required entry: {name}")
+        allowed_exact = {"system_info.txt", "settings.ini", "README_ATTACH.txt"}
+        for name in names:
+            if name not in allowed_exact:
+                if not name.startswith("logs/") or "/" in name[5:] or ".." in name:
+                    failures.append(f"[{label}] entry violates strict whitelist: {name}")
+        forbidden_parts = ("prod.keys", "slot00", "romfs", ".nsp", ".xci", ".session")
+        for name in names:
+            low = name.lower()
+            for part in forbidden_parts:
+                if part in low:
+                    failures.append(f"[{label}] forbidden entry name in zip: {name}")
+        decoy_markers = (
+            "DECOY_KEY_MATERIAL", "DECOY_SAVE_DATA", "DECOY_ROMFS_PAK",
+            "DECOY_NSP_CONTAINER", "DECOY_XCI_CONTAINER",
+        )
+        contents = {}
+        for name in names:
+            data = zf.read(name)
+            contents[name] = data
+            if USER_NAME.encode("utf-8") in data or USER_NAME.lower().encode("utf-8") in data.lower():
+                failures.append(f"[{label}] unredacted user name found in {name}")
+            if USER_NAME.encode("utf-16le") in data:
+                failures.append(f"[{label}] unredacted UTF-16 user name found in {name}")
+            for marker in decoy_markers:
+                if marker.encode("ascii") in data:
+                    failures.append(f"[{label}] decoy content {marker} leaked in {name}")
+        if "settings.ini" in contents:
+            text = contents["settings.ini"].decode("utf-8", "replace")
+            if "%USERPROFILE%" not in text:
+                failures.append(f"[{label}] settings.ini was not redacted to %USERPROFILE%")
+            if "key_path" in text:
+                failures.append(f"[{label}] sensitive settings line key_path was not dropped")
+        if "logs/runtime.log" in contents:
+            text = contents["logs/runtime.log"].decode("utf-8", "replace")
+            if "%USERPROFILE%" not in text:
+                failures.append(f"[{label}] logs/runtime.log was not redacted to %USERPROFILE%")
+        if "system_info.txt" in contents:
+            sys_text = contents["system_info.txt"].decode("utf-8", "replace")
+            if expect_unclean:
+                if "[previous_session]" not in sys_text or "unclean_exit = yes" not in sys_text:
+                    failures.append(f"[{label}] missing [previous_session] / unclean_exit = yes in system_info.txt")
+                if expected_pid is not None and f"previous_pid = {expected_pid}" not in sys_text:
+                    failures.append(f"[{label}] missing previous_pid = {expected_pid} in system_info.txt")
+                if "previous_log = craftedrecomp.1.log" not in sys_text:
+                    failures.append(f"[{label}] missing previous_log = craftedrecomp.1.log in system_info.txt")
+            else:
+                if "unclean_exit" in sys_text:
+                    failures.append(f"[{label}] unexpected unclean_exit flag on clean session")
+        if expect_unclean and "logs/craftedrecomp.1.log" in contents:
+            prev_text = contents["logs/craftedrecomp.1.log"].decode("utf-8", "replace")
+            if PREV_LOG_MARKER not in prev_text:
+                failures.append(f"[{label}] previous session log marker missing from logs/craftedrecomp.1.log")
+            if "%USERPROFILE%" not in prev_text:
+                failures.append(f"[{label}] logs/craftedrecomp.1.log was not redacted to %USERPROFILE%")
+        raw = zip_path.read_bytes()
+        if USER_NAME.encode("utf-8") in raw or USER_NAME.encode("utf-16le") in raw:
+            failures.append(f"[{label}] unredacted user name found in raw zip bytes")
+    zip_path.unlink(missing_ok=True)
+    if not failures:
+        print(f"ok   {label}: {zip_path.name} ({len(names)} entries)")
+
+
 def main() -> int:
     hostenv.ensure()
     prefix = find_toolchain()
@@ -191,77 +316,61 @@ def main() -> int:
         env = os.environ.copy()
         if prefix and os.name == "nt":
             env["PATH"] = str(prefix / "bin") + os.pathsep + env.get("PATH", "")
-        res = subprocess.run([str(exe), str(profile.resolve())], env=env, cwd=ROOT, capture_output=True, text=True,
-                             timeout=60)
-        lines = res.stdout.splitlines()
-        rc = next((int(line.split("=", 1)[1]) for line in lines if line.startswith("DIAG_RC=")), None)
-        out_path = next((line.split("=", 1)[1] for line in lines if line.startswith("DIAG_PATH=")), "")
-        if (res.returncode != 0 or rc != 0) and res.stderr.strip():
-            sys.stderr.write(res.stderr)
-        if res.returncode != 0 or rc != 0:
-            failures.append(f"harness failed: returncode={res.returncode} rc={rc}")
-        zip_path = Path(out_path) if out_path else None
-        if zip_path and not zip_path.is_file():
-            alt = profile / zip_path
-            zip_path = alt if alt.is_file() else zip_path
-        if not zip_path or not zip_path.is_file():
-            reports = sorted((profile / "reports").glob("*.zip")) if (profile / "reports").is_dir() else []
-            zip_path = reports[-1] if reports else None
-        if not zip_path or not zip_path.is_file():
-            failures.append("no diagnostic zip was generated under profile/reports")
+
+        # 1) Clean session (no .session marker)
+        run_bundle(
+            exe, profile, env, "bundle",
+            {"system_info.txt", "settings.ini", "README_ATTACH.txt", "logs/runtime.log"},
+            expect_unclean=False, expected_pid=None, failures=failures, label="clean session",
+        )
+
+        # 2) Previous dead session detected directly by diag_create_bundle()
+        pid = dead_pid()
+        reports_dir = profile / "reports"
+        reports_dir.mkdir(parents=True, exist_ok=True)
+        marker = reports_dir / ".session"
+        prev_log = (
+            f"[host] {PREV_LOG_MARKER}\n"
+            f"path: {APP_DATA_PATH}\n"
+        )
+        (profile / "logs" / "craftedrecomp.1.log").write_text(prev_log, encoding="utf-8", newline="\n")
+        marker.write_text(
+            f"{pid}\n{profile / 'logs' / 'yoshi_game.log'}\n2026-01-01 12:00:00\n",
+            encoding="utf-8", newline="\n",
+        )
+        run_bundle(
+            exe, profile, env, "bundle",
+            {"system_info.txt", "settings.ini", "README_ATTACH.txt", "logs/runtime.log", "logs/craftedrecomp.1.log"},
+            expect_unclean=True, expected_pid=pid, failures=failures, label="unclean session (bundle inspect)",
+        )
+
+        # 3) Previous dead session detected by diag_session_check() (also removes stale .session)
+        marker.write_text(
+            f"{pid}\n{profile / 'logs' / 'yoshi_game.log'}\n2026-01-01 12:00:00\n",
+            encoding="utf-8", newline="\n",
+        )
+        run_bundle(
+            exe, profile, env, "check_and_bundle",
+            {"system_info.txt", "settings.ini", "README_ATTACH.txt", "logs/runtime.log", "logs/craftedrecomp.1.log"},
+            expect_unclean=True, expected_pid=pid, failures=failures, label="unclean session (check_and_bundle)",
+        )
+        if marker.exists():
+            failures.append("[unclean session (check_and_bundle)] stale .session marker was not removed")
+
+        # 4) Clean exit lifecycle removes .session
+        life = subprocess.run([str(exe), str(profile.resolve()), "lifecycle"], env=env, cwd=ROOT,
+                              capture_output=True, text=True, timeout=60)
+        if life.returncode != 0:
+            failures.append(f"[lifecycle] failed: rc={life.returncode} stdout={life.stdout!r} stderr={life.stderr!r}")
+        elif marker.exists():
+            failures.append("[lifecycle] .session still exists after diag_session_end()")
         else:
-            with zipfile.ZipFile(zip_path) as zf:
-                bad = zf.testzip()
-                if bad is not None:
-                    failures.append(f"zip integrity check failed at {bad}")
-                names = zf.namelist()
-                required = {"system_info.txt", "settings.ini", "README_ATTACH.txt", "logs/runtime.log"}
-                for name in sorted(required):
-                    if name not in names:
-                        failures.append(f"missing required entry: {name}")
-                forbidden_parts = ("prod.keys", "slot00", "romfs", ".nsp", ".xci")
-                for name in names:
-                    low = name.lower()
-                    for part in forbidden_parts:
-                        if part in low:
-                            failures.append(f"forbidden entry name in zip: {name}")
-                decoy_markers = (
-                    "DECOY_KEY_MATERIAL", "DECOY_SAVE_DATA", "DECOY_ROMFS_PAK",
-                    "DECOY_NSP_CONTAINER", "DECOY_XCI_CONTAINER",
-                )
-                contents = {}
-                for name in names:
-                    data = zf.read(name)
-                    contents[name] = data
-                    if USER_NAME.encode("utf-8") in data or USER_NAME.lower().encode("utf-8") in data.lower():
-                        failures.append(f"unredacted user name found in {name}")
-                    if USER_NAME.encode("utf-16le") in data:
-                        failures.append(f"unredacted UTF-16 user name found in {name}")
-                    for marker in decoy_markers:
-                        if marker.encode("ascii") in data:
-                            failures.append(f"decoy content {marker} leaked in {name}")
-                if "settings.ini" in contents:
-                    text = contents["settings.ini"].decode("utf-8", "replace")
-                    if "%USERPROFILE%" not in text:
-                        failures.append("settings.ini was not redacted to %USERPROFILE%")
-                    if "key_path" in text:
-                        failures.append("sensitive settings line key_path was not dropped")
-                if "logs/runtime.log" in contents:
-                    text = contents["logs/runtime.log"].decode("utf-8", "replace")
-                    if "%USERPROFILE%" not in text:
-                        failures.append("logs/runtime.log was not redacted to %USERPROFILE%")
-                raw = zip_path.read_bytes()
-                if USER_NAME.encode("utf-8") in raw or USER_NAME.encode("utf-16le") in raw:
-                    failures.append("unredacted user name found in raw zip bytes")
-            if not failures:
-                print(f"ok   diagnostic bundle: {zip_path.name} ({len(names)} entries)")
-                for name in names:
-                    print(f"     {name}")
+            print("ok   session lifecycle: begin creates .session, end removes it idempotently")
     if failures:
         for failure in failures:
             print(f"FAIL {failure}")
         return 1
-    print("Diagnostic bundle privacy and integrity test passed")
+    print("Diagnostic bundle privacy, integrity, and session marker test passed")
     return 0
 
 

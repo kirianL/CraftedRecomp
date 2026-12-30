@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "diag_bundle.h"
 #include "fs.h"
 #include "game_profile.h"
 #include "host.h"
@@ -150,6 +151,7 @@ void rt_svc(Cpu *c, uint32_t imm, uint64_t pc) {
 
 static void svc_body(Cpu *c, uint32_t imm, uint64_t pc) {
     __atomic_fetch_add(&g_svcs, 1, __ATOMIC_RELAXED);
+    kern_note_svc(imm);
     if (rt_trace & (RT_TRACE_SVC | RT_TRACE_PLUGIN)) {
         if ((rt_trace & RT_TRACE_PLUGIN) && rt_plugin_svc && rt_plugin_svc(c, imm, pc)) return;   // refused, x0 set
         char at[160];
@@ -241,6 +243,7 @@ static void svc_body(Cpu *c, uint32_t imm, uint64_t pc) {
         char at[160];
         rt_log("guest ExitProcess at %s; exiting", ldr_describe(pc, at, sizeof at));
         fs_save_flush();
+        diag_session_end();
         fflush(NULL);
         if (svc_test_exit_hook) return svc_test_exit_hook(0);
         plat_exit(0);

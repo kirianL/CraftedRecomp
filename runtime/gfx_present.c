@@ -23,8 +23,10 @@
 #include "color_shader.h"
 #include "fs.h"
 #include "gfx.h"
+#include "diag_bundle.h"
 #include "gfx_wsys.h"
 #include "host.h"
+#include "kernel.h"
 #include "fps_overlay.h"
 #include "menu.h"
 #include "osk.h"
@@ -67,7 +69,95 @@ static volatile int32_t g_focused = 1;
 static volatile int32_t g_focus_msgs;
 static PlatRMutex g_start_lock;       // gfx_window_start / vsync start
 static int g_started;
+static int g_sw_started;
 
+// ---- present stall watchdog (CRAFTED_STALL_WATCH, default 1)
+static const uint64_t k_stall_thresholds_s[4] = {5, 10, 20, 40};
+
+typedef struct {
+    uint64_t last_presents, last_shown, last_progress_ns;
+    uint64_t stall_start_ns;
+    int stage;
+    int dumped;
+    int paused_minimized;
+} StallWatch;
+
+static void stall_watch_init(StallWatch *sw, uint64_t now_ns, uint64_t presents, uint64_t shown) {
+    memset(sw, 0, sizeof *sw);
+    sw->last_presents = presents;
+    sw->last_shown = shown;
+    sw->last_progress_ns = now_ns;
+}
+
+static void stall_watch_tick(StallWatch *sw, uint64_t now_ns, uint64_t presents, uint64_t shown, int minimized) {
+    if (presents != sw->last_presents || shown != sw->last_shown) {
+        if (sw->stage > 0 && sw->stall_start_ns && now_ns >= sw->stall_start_ns) {
+            double stall_s = (now_ns - sw->stall_start_ns) / 1e9;
+            rt_log("watchdog: frames again after %.1f s (present %llu, shown %llu)", stall_s,
+                   (unsigned long long)presents, (unsigned long long)shown);
+        }
+        sw->last_presents = presents;
+        sw->last_shown = shown;
+        sw->last_progress_ns = now_ns;
+        sw->stall_start_ns = 0;
+        sw->stage = 0;
+        sw->dumped = 0;
+        sw->paused_minimized = 0;
+        return;
+    }
+    if (minimized) {
+        sw->paused_minimized = 1;
+        sw->last_progress_ns = now_ns;
+        sw->stall_start_ns = 0;
+        sw->stage = 0;
+        sw->dumped = 0;
+        return;
+    }
+    if (sw->paused_minimized) {
+        sw->paused_minimized = 0;
+        sw->last_progress_ns = now_ns;
+        return;
+    }
+    if (now_ns <= sw->last_progress_ns) return;
+    uint64_t age_ns = now_ns - sw->last_progress_ns;
+    while (sw->stage < 4 && age_ns >= k_stall_thresholds_s[sw->stage] * 1000000000ull) {
+        if (!sw->stall_start_ns) sw->stall_start_ns = sw->last_progress_ns;
+        uint64_t thr = k_stall_thresholds_s[sw->stage];
+        sw->stage++;
+        char abuf[160];
+        abuf[0] = 0;
+        audio_stall_info(abuf, sizeof abuf);
+        rt_log("watchdog: stall %.1f s (present %llu, shown %llu, focus=%d, min=%d, audio: %s)",
+               age_ns / 1e9, (unsigned long long)presents, (unsigned long long)shown,
+               gfx_window_focused(), minimized, abuf[0] ? abuf : "n/a");
+        ov_hid_log_summary("stall");
+        if (thr == 20 && !sw->dumped) {
+            sw->dumped = 1;
+            kern_dump_threads_trylock("stall");
+        }
+    }
+}
+
+#ifdef CRAFTED_STALL_WATCH_TEST
+static StallWatch g_sw_test;
+void stall_watch_test_init(uint64_t now_ns, uint64_t presents, uint64_t shown) {
+    stall_watch_init(&g_sw_test, now_ns, presents, shown);
+}
+void stall_watch_test_tick(uint64_t now_ns, uint64_t presents, uint64_t shown, int minimized) {
+    stall_watch_tick(&g_sw_test, now_ns, presents, shown, minimized);
+}
+#endif
+
+static void stall_watch_main(void *arg) {
+    (void)arg;
+    StallWatch sw;
+    stall_watch_init(&sw, kern_now_ns(), rt_presents(), gfx_presents_shown());
+    for (;;) {
+        plat_sleep_ms(500);
+        if (plat_cas32(&g_closing, 0, 0)) return;
+        stall_watch_tick(&sw, kern_now_ns(), rt_presents(), gfx_presents_shown(), wsys_minimized());
+    }
+}
 
 void gfx_window_mark_dirty(void) { plat_xchg32(&g_dirty, 1); }
 
@@ -114,6 +204,7 @@ void gfx_window_closed(void) {
     fs_save_flush();
     vk_pipeline_save();
     prof_write();   // plat_exit runs no atexit handlers
+    diag_session_end();
     if (restart) {
         plat_setenv("CRAFTED_REEXEC", NULL);   // the new process counts its own address-space retries (memory.c)
         if (!plat_restart()) rt_log("gfx: the restart could not start the game again");
@@ -1470,6 +1561,13 @@ void gfx_window_start(void) {
         wsys_client_size(&cw, &ch);
         rt_log("gfx: window %dx%d at DPI %u, swapchain %ux%u format %d", cw, ch, gfx_window_dpi(), g_sc_ext.width,
                g_sc_ext.height, (int)g_sc_fmt);
+    }
+    if (!g_sw_started && g_started && !plat_cas32(&g_closing, 0, 0)) {
+        g_sw_started = 1;
+        if (rt_knob("STALL_WATCH", "1")) {
+            if (!plat_thread_spawn(stall_watch_main, NULL, "watchdog", 0))
+                rt_log("watchdog: cannot start stall watchdog thread");
+        }
     }
     plat_rmutex_unlock(&g_start_lock);
 }

@@ -22,6 +22,7 @@
 
 #include "audio.h"
 #include "cfg.h"
+#include "diag_bundle.h"
 #include "fs.h"
 #include "game_profile.h"
 #include "gfx_shader.h"
@@ -752,18 +753,25 @@ int main(int argc, char **argv) {
             return usage(argv[0]);
         }
     }
-    log_open(!mode || !strcmp(mode, "--boot") || !strcmp(mode, "--frames"));
+    int game_run = !mode || !strcmp(mode, "--boot") || !strcmp(mode, "--frames");
+    log_open(game_run);
     cfg_load(cfg.profile);
+    if (game_run) {
+        diag_session_check(cfg.profile);
+        diag_session_begin(cfg.profile);
+        atexit(diag_session_end);
+    }
     audio_apply_volume();
     if (script) input_script_load(script);
     if (!mode) {
         rt_boot();
+        diag_session_end();
         return 0;
     }
     if (!strcmp(mode, "--selftest")) return selftest();
     if (!strcmp(mode, "--probe-loader")) return probe_loader();
     if (!strcmp(mode, "--prewarm-pipelines")) return prewarm_pipelines();
-    if (!strcmp(mode, "--boot")) { cfg.boot = 1; rt_boot(); return 0; }
-    if (!strcmp(mode, "--frames")) { rt_boot(); return 0; }
+    if (!strcmp(mode, "--boot")) { cfg.boot = 1; rt_boot(); diag_session_end(); return 0; }
+    if (!strcmp(mode, "--frames")) { rt_boot(); diag_session_end(); return 0; }
     return usage(argv[0]);
 }

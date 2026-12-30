@@ -20,6 +20,20 @@
 #include <time.h>
 #include <zlib.h>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#ifndef LOAD_LIBRARY_SEARCH_SYSTEM32
+#define LOAD_LIBRARY_SEARCH_SYSTEM32 0x00000800
+#endif
+#else
+#include <errno.h>
+#include <signal.h>
+#include <unistd.h>
+#endif
+
 #if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
 #include <cpuid.h>
 #endif
@@ -593,6 +607,483 @@ static const char diag_readme[] =
     "   files\" y seleccionalo.\n"
     "4) Escribe el titulo del issue y envialo.\n";
 
+// ---------------------------------------------------------------- session marker & Windows event log
+
+#define DIAG_WEVT_MAX_EVENTS 6
+#define DIAG_WEVT_MAX_SCAN 400
+#define DIAG_WEVT_WINDOW_MS "604800000"   // 7 days
+
+static char g_session_marker[PLAT_PATH_MAX + 32];
+static volatile int32_t g_session_active;
+
+typedef struct {
+    int unclean;
+    unsigned long pid;
+    char log_path[PLAT_PATH_MAX * 2];
+    char start_ts[64];
+} PrevSession;
+
+static PrevSession g_prev_session;
+
+static const char *path_basename(const char *path) {
+    if (!path) return "";
+    const char *sep = plat_last_sep(path);
+    return sep ? sep + 1 : path;
+}
+
+static int ci_contains(const char *hay, const char *needle) {
+    if (!hay || !needle || !*needle) return 0;
+    size_t nlen = strlen(needle);
+    for (const char *p = hay; *p; p++) {
+        size_t i = 0;
+        while (i < nlen && p[i] &&
+               ascii_lower((unsigned char)p[i]) == ascii_lower((unsigned char)needle[i]))
+            i++;
+        if (i == nlen) return 1;
+    }
+    return 0;
+}
+
+#ifdef _WIN32
+static int utf8_to_wide(const char *s, wchar_t *out, size_t cap) {
+    if (!s || !out || !cap) return 0;
+    int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, out, (int)cap);
+    return n > 0 && (size_t)n <= cap;
+}
+
+static void win_set_file_attr(const char *path, DWORD attr) {
+    wchar_t w[PLAT_PATH_MAX * 2];
+    if (utf8_to_wide(path, w, sizeof w / sizeof *w))
+        SetFileAttributesW(w, attr);
+}
+
+static void session_remove_file(const char *path) {
+    if (!path || !*path) return;
+    wchar_t w[PLAT_PATH_MAX * 2];
+    if (utf8_to_wide(path, w, sizeof w / sizeof *w)) {
+        SetFileAttributesW(w, FILE_ATTRIBUTE_NORMAL);
+        if (!DeleteFileW(w) && GetLastError() != ERROR_FILE_NOT_FOUND)
+            plat_file_delete(path);
+    } else {
+        plat_file_delete(path);
+    }
+}
+#else
+static void session_remove_file(const char *path) {
+    if (!path || !*path) return;
+    remove(path);
+}
+#endif
+
+static int session_marker_path(const char *profile, char *out, size_t cap) {
+    if (!profile || !*profile || !out || !cap) return 0;
+    int k = snprintf(out, cap, "%s/reports/.session", profile);
+    return k > 0 && (size_t)k < cap;
+}
+
+static int session_pid_alive_same_exe(unsigned long pid) {
+    if (pid == 0) return 0;
+#ifdef _WIN32
+    if (pid == (unsigned long)GetCurrentProcessId()) return 1;
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
+    if (!h) {
+        // Access denied means a real process exists under another token; do not falsely flag unclean exit.
+        return GetLastError() == ERROR_ACCESS_DENIED;
+    }
+    DWORD code = 0;
+    int alive = GetExitCodeProcess(h, &code) && code == STILL_ACTIVE;
+    if (alive) {
+        char my_exe[PLAT_PATH_MAX] = "";
+        wchar_t other_w[PLAT_PATH_MAX] = {0};
+        DWORD sz = (DWORD)(sizeof other_w / sizeof *other_w);
+        if (plat_exe_path(my_exe, sizeof my_exe) && my_exe[0] &&
+            QueryFullProcessImageNameW(h, 0, other_w, &sz)) {
+            char other_exe[PLAT_PATH_MAX * 2] = "";
+            int n = WideCharToMultiByte(CP_UTF8, 0, other_w, -1, other_exe, (int)sizeof other_exe, NULL, NULL);
+            if (n > 0 && !ci_eq(path_basename(my_exe), path_basename(other_exe)))
+                alive = 0;   // PID was recycled by a different executable
+        }
+    }
+    CloseHandle(h);
+    return alive;
+#else
+    if ((pid_t)pid == getpid()) return 1;
+    return kill((pid_t)pid, 0) == 0 || errno == EPERM;
+#endif
+}
+
+static void session_rotated_in_dir(const char *dir, char *out, size_t cap) {
+    if (!dir || !*dir || !out || !cap) return;
+    char cand[PLAT_PATH_MAX * 2];
+    int k = snprintf(cand, sizeof cand, "%s/craftedrecomp.1.log", dir);
+    if (k > 0 && (size_t)k < sizeof cand && plat_file_exists(cand))
+        snprintf(out, cap, "%s", cand);
+}
+
+static void session_resolve_prev_log(const char *recorded, const char *profile, char *out, size_t cap) {
+    if (!out || !cap) return;
+    out[0] = 0;
+    const char *active = rt_log_path();
+    if (recorded && *recorded) {
+        int is_active = active && *active && ci_eq(recorded, active);
+        const char *sep = plat_last_sep(recorded);
+        if (is_active && sep) {
+            char dir[PLAT_PATH_MAX * 2];
+            size_t dn = (size_t)(sep - recorded);
+            if (dn < sizeof dir) {
+                memcpy(dir, recorded, dn);
+                dir[dn] = 0;
+                session_rotated_in_dir(dir, out, cap);
+                if (out[0]) return;
+            }
+        }
+        if (!is_active && plat_file_exists(recorded)) {
+            snprintf(out, cap, "%s", recorded);
+            return;
+        }
+        if (sep) {
+            char dir[PLAT_PATH_MAX * 2];
+            size_t dn = (size_t)(sep - recorded);
+            if (dn < sizeof dir) {
+                memcpy(dir, recorded, dn);
+                dir[dn] = 0;
+                session_rotated_in_dir(dir, out, cap);
+                if (out[0]) return;
+            }
+        }
+    }
+    if (active && *active) {
+        const char *sep = plat_last_sep(active);
+        if (sep) {
+            char dir[PLAT_PATH_MAX * 2];
+            size_t dn = (size_t)(sep - active);
+            if (dn < sizeof dir) {
+                memcpy(dir, active, dn);
+                dir[dn] = 0;
+                session_rotated_in_dir(dir, out, cap);
+                if (out[0]) return;
+            }
+        }
+    }
+    if (profile && *profile) {
+        char pdir[PLAT_PATH_MAX + 16];
+        int k = snprintf(pdir, sizeof pdir, "%s/logs", profile);
+        if (k > 0 && (size_t)k < sizeof pdir)
+            session_rotated_in_dir(pdir, out, cap);
+    }
+}
+
+static size_t copy_line_trimmed(const uint8_t *p, const uint8_t *end, char *out, size_t cap, const uint8_t **next_out) {
+    const uint8_t *nl = memchr(p, '\n', (size_t)(end - p));
+    const uint8_t *le = nl ? nl : end;
+    *next_out = nl ? nl + 1 : end;
+    while (le > p && (le[-1] == '\r' || le[-1] == ' ' || le[-1] == '\t')) le--;
+    size_t len = (size_t)(le - p);
+    if (out && cap) {
+        if (len >= cap) len = cap - 1;
+        if (len) memcpy(out, p, len);
+        out[len] = 0;
+    }
+    return len;
+}
+
+static int session_parse_marker(const char *marker_path, const char *profile, PrevSession *out) {
+    memset(out, 0, sizeof *out);
+    uint64_t size = 0;
+    uint8_t *data = plat_file_read(marker_path, &size);
+    if (!data || !size) {
+        free(data);
+        return 0;
+    }
+    const uint8_t *p = data, *end = data + size;
+    char pid_str[64] = "", rec_log[PLAT_PATH_MAX * 2] = "", ts[64] = "";
+    copy_line_trimmed(p, end, pid_str, sizeof pid_str, &p);
+    if (p < end) copy_line_trimmed(p, end, rec_log, sizeof rec_log, &p);
+    if (p < end) copy_line_trimmed(p, end, ts, sizeof ts, &p);
+    free(data);
+
+    char *num_end = NULL;
+    unsigned long pid = strtoul(pid_str, &num_end, 10);
+    if (num_end == pid_str || (*num_end != 0) || pid == 0) return 0;
+    if (session_pid_alive_same_exe(pid)) return 0;
+
+    out->unclean = 1;
+    out->pid = pid;
+    snprintf(out->start_ts, sizeof out->start_ts, "%s", ts);
+    session_resolve_prev_log(rec_log, profile, out->log_path, sizeof out->log_path);
+    return 1;
+}
+
+void diag_session_check(const char *profile_dir) {
+    const RtConfig *rc = rt_config();
+    const char *profile = (profile_dir && *profile_dir) ? profile_dir
+                        : (rc && rc->profile && *rc->profile) ? rc->profile : NULL;
+    if (!profile) return;
+    char marker[PLAT_PATH_MAX + 32];
+    if (!session_marker_path(profile, marker, sizeof marker) || !plat_file_exists(marker)) return;
+
+    PrevSession prev;
+    if (session_parse_marker(marker, profile, &prev)) {
+        g_prev_session = prev;
+        rt_log("report: previous session (pid %lu) did not exit cleanly", prev.pid);
+        session_remove_file(marker);
+    }
+}
+
+void diag_session_begin(const char *profile_dir) {
+    const RtConfig *rc = rt_config();
+    const char *profile = (profile_dir && *profile_dir) ? profile_dir
+                        : (rc && rc->profile && *rc->profile) ? rc->profile : NULL;
+    if (!profile) return;
+    char reports[PLAT_PATH_MAX + 32];
+    int k = snprintf(reports, sizeof reports, "%s/reports", profile);
+    if (k < 0 || (size_t)k >= sizeof reports) return;
+    plat_file_mkdir_p(reports);
+    if (!plat_dir_exists(reports)) return;
+
+    char marker[PLAT_PATH_MAX + 32];
+    if (!session_marker_path(profile, marker, sizeof marker)) return;
+
+    unsigned long pid = (unsigned long)plat_process_id();
+    const char *logp = rt_log_path();
+    struct tm tm;
+    plat_local_time(&tm);
+    char ts[32];
+    snprintf(ts, sizeof ts, "%04d-%02d-%02d %02d:%02d:%02d", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+             tm.tm_hour, tm.tm_min, tm.tm_sec);
+    char buf[PLAT_PATH_MAX * 2 + 128];
+    int n = snprintf(buf, sizeof buf, "%lu\n%s\n%s\n", pid, logp ? logp : "", ts);
+    if (n <= 0 || (size_t)n >= sizeof buf) return;
+
+#ifdef _WIN32
+    // Clear HIDDEN before replacing/truncating: CreateFileW(CREATE_ALWAYS) fails with ACCESS_DENIED on hidden files.
+    win_set_file_attr(marker, FILE_ATTRIBUTE_NORMAL);
+#endif
+    if (!plat_file_write_atomic(marker, buf, (size_t)n)) return;
+#ifdef _WIN32
+    win_set_file_attr(marker, FILE_ATTRIBUTE_HIDDEN);
+#endif
+    snprintf(g_session_marker, sizeof g_session_marker, "%s", marker);
+    plat_xchg32(&g_session_active, 1);
+}
+
+void diag_session_end(void) {
+    if (!plat_xchg32(&g_session_active, 0)) return;
+    if (!g_session_marker[0]) return;
+    session_remove_file(g_session_marker);
+    g_session_marker[0] = 0;
+}
+
+#ifdef _WIN32
+typedef HANDLE DIAG_EVT_HANDLE;
+#define DIAG_EVT_QUERY_CHANNEL_PATH      0x1u
+#define DIAG_EVT_QUERY_REVERSE_DIRECTION 0x200u
+#define DIAG_EVT_RENDER_EVENT_XML        1u
+#ifndef ERROR_NO_MORE_ITEMS
+#define ERROR_NO_MORE_ITEMS 259L
+#endif
+#ifndef ERROR_INSUFFICIENT_BUFFER
+#define ERROR_INSUFFICIENT_BUFFER 122L
+#endif
+
+typedef DIAG_EVT_HANDLE (WINAPI *PFN_EvtQuery)(DIAG_EVT_HANDLE, LPCWSTR, LPCWSTR, DWORD);
+typedef BOOL (WINAPI *PFN_EvtNext)(DIAG_EVT_HANDLE, DWORD, DIAG_EVT_HANDLE *, DWORD, DWORD, PDWORD);
+typedef BOOL (WINAPI *PFN_EvtRender)(DIAG_EVT_HANDLE, DIAG_EVT_HANDLE, DWORD, DWORD, PVOID, PDWORD, PDWORD);
+typedef BOOL (WINAPI *PFN_EvtClose)(DIAG_EVT_HANDLE);
+
+static int xml_attr_in_tag(const char *xml, const char *tag, const char *attr, char *out, size_t cap) {
+    if (!out || !cap) return 0;
+    out[0] = 0;
+    const char *t = strstr(xml, tag);
+    if (!t) return 0;
+    const char *gt = strchr(t, '>');
+    if (!gt) return 0;
+    const char *a = strstr(t, attr);
+    if (!a || a >= gt) return 0;
+    a += strlen(attr);
+    char q = *a;
+    if (q != '\'' && q != '"') return 0;
+    a++;
+    const char *e = strchr(a, q);
+    if (!e || e > gt) return 0;
+    size_t len = (size_t)(e - a);
+    if (len >= cap) len = cap - 1;
+    memcpy(out, a, len);
+    out[len] = 0;
+    return len > 0;
+}
+
+static void xml_collect_data(const char *xml, char *out, size_t cap) {
+    if (!out || !cap) return;
+    out[0] = 0;
+    size_t pos = 0;
+    int fields = 0;
+    const char *p = xml;
+    while (fields < 8 && pos + 8 < cap) {
+        const char *tag = strstr(p, "<Data");
+        if (!tag) break;
+        char after = tag[5];
+        if (after != '>' && after != ' ' && after != '\t' && after != '\r' && after != '\n') {
+            p = tag + 5;
+            continue;
+        }
+        const char *gt = strchr(tag, '>');
+        if (!gt) break;
+        if (gt > tag && gt[-1] == '/') {   // self-closing <Data .../>
+            p = gt + 1;
+            continue;
+        }
+        char fname[64] = "";
+        const char *na = strstr(tag, "Name=");
+        if (na && na < gt) {
+            na += 5;
+            char q = *na;
+            if (q == '\'' || q == '"') {
+                na++;
+                const char *ne = strchr(na, q);
+                if (ne && ne < gt) {
+                    size_t nl = (size_t)(ne - na);
+                    if (nl >= sizeof fname) nl = sizeof fname - 1;
+                    memcpy(fname, na, nl);
+                    fname[nl] = 0;
+                }
+            }
+        }
+        const char *val = gt + 1;
+        const char *end = strstr(val, "</Data>");
+        if (!end) break;
+        while (val < end && (*val == ' ' || *val == '\t' || *val == '\r' || *val == '\n')) val++;
+        const char *vend = end;
+        while (vend > val && (vend[-1] == ' ' || vend[-1] == '\t' || vend[-1] == '\r' || vend[-1] == '\n')) vend--;
+        if (vend > val) {
+            char vbuf[128];
+            size_t vl = (size_t)(vend - val);
+            if (vl >= sizeof vbuf) vl = sizeof vbuf - 1;
+            size_t o = 0;
+            for (size_t i = 0; i < vl && o + 1 < sizeof vbuf; i++) {
+                char ch = val[i];
+                vbuf[o++] = (ch == '\r' || ch == '\n' || ch == '\t') ? ' ' : ch;
+            }
+            vbuf[o] = 0;
+            int w = 0;
+            if (fields > 0)
+                w = snprintf(out + pos, cap - pos, "; %s%s%s", fname, fname[0] ? "=" : "", vbuf);
+            else
+                w = snprintf(out + pos, cap - pos, "%s%s%s", fname, fname[0] ? "=" : "", vbuf);
+            if (w <= 0 || (size_t)w >= cap - pos) break;
+            pos += (size_t)w;
+            fields++;
+        }
+        p = end + 7;
+    }
+}
+
+static int append_windows_crash_events(Buf *b) {
+    if (!buf_str(b, "\n[windows_events]\n")) return 0;
+    HMODULE mod = LoadLibraryExA("wevtapi.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!mod) return buf_str(b, "events = not available (wevtapi.dll load failed)\n");
+
+    PFN_EvtQuery pQuery = (PFN_EvtQuery)(void *)GetProcAddress(mod, "EvtQuery");
+    PFN_EvtNext pNext = (PFN_EvtNext)(void *)GetProcAddress(mod, "EvtNext");
+    PFN_EvtRender pRender = (PFN_EvtRender)(void *)GetProcAddress(mod, "EvtRender");
+    PFN_EvtClose pClose = (PFN_EvtClose)(void *)GetProcAddress(mod, "EvtClose");
+    if (!pQuery || !pNext || !pRender || !pClose) {
+        FreeLibrary(mod);
+        return buf_str(b, "events = not available (missing event log exports)\n");
+    }
+
+    static const wchar_t kQuery[] =
+        L"*[System[(Provider[@Name='Application Error'] or Provider[@Name='Application Hang']) "
+        L"and TimeCreated[timediff(@SystemTime) <= " L"" DIAG_WEVT_WINDOW_MS L"]]]";
+    DIAG_EVT_HANDLE results = pQuery(NULL, L"Application", kQuery,
+                                     DIAG_EVT_QUERY_CHANNEL_PATH | DIAG_EVT_QUERY_REVERSE_DIRECTION);
+    if (!results) {
+        DWORD err = GetLastError();
+        FreeLibrary(mod);
+        return buf_fmt(b, "events = not available (query failed, error %lu)\n", (unsigned long)err);
+    }
+
+    char exe_path[PLAT_PATH_MAX] = "";
+    const char *target = NULL;
+    if (plat_exe_path(exe_path, sizeof exe_path) && exe_path[0])
+        target = path_basename(exe_path);
+
+    DWORD xml_cap = 32u * 1024u;
+    wchar_t *xml_w = malloc(xml_cap);
+    int scanned = 0, found = 0;
+    if (xml_w) {
+        while (scanned < DIAG_WEVT_MAX_SCAN && found < DIAG_WEVT_MAX_EVENTS) {
+            DIAG_EVT_HANDLE batch[16];
+            DWORD got = 0;
+            if (!pNext(results, 16, batch, 1000, 0, &got)) {
+                DWORD err = GetLastError();
+                if (err == ERROR_NO_MORE_ITEMS) break;
+                break;
+            }
+            if (!got) break;
+            for (DWORD i = 0; i < got; i++) {
+                if (scanned < DIAG_WEVT_MAX_SCAN && found < DIAG_WEVT_MAX_EVENTS) {
+                    scanned++;
+                    DWORD used = 0, prop_count = 0;
+                    BOOL ok = pRender(NULL, batch[i], DIAG_EVT_RENDER_EVENT_XML, xml_cap, xml_w, &used, &prop_count);
+                    if (!ok && GetLastError() == ERROR_INSUFFICIENT_BUFFER && used <= 256u * 1024u) {
+                        wchar_t *bigger = realloc(xml_w, used);
+                        if (bigger) {
+                            xml_w = bigger;
+                            xml_cap = used;
+                            ok = pRender(NULL, batch[i], DIAG_EVT_RENDER_EVENT_XML, xml_cap, xml_w, &used, &prop_count);
+                        }
+                    }
+                    if (ok && used >= sizeof(wchar_t)) {
+                        int chars = (int)(used / sizeof(wchar_t));
+                        int utf8_n = WideCharToMultiByte(CP_UTF8, 0, xml_w, chars, NULL, 0, NULL, NULL);
+                        if (utf8_n > 0 && utf8_n <= 256 * 1024) {
+                            char *xml = malloc((size_t)utf8_n + 1);
+                            if (xml) {
+                                WideCharToMultiByte(CP_UTF8, 0, xml_w, chars, xml, utf8_n, NULL, NULL);
+                                xml[utf8_n] = 0;
+                                int match = (target && *target)
+                                                ? ci_contains(xml, target)
+                                                : (ci_contains(xml, "yoshi_game.exe") || ci_contains(xml, "CraftedRecomp"));
+                                if (match) {
+                                    char ev_time[64] = "unknown", provider[64] = "unknown", data[512] = "";
+                                    xml_attr_in_tag(xml, "<TimeCreated", "SystemTime=", ev_time, sizeof ev_time);
+                                    xml_attr_in_tag(xml, "<Provider", "Name=", provider, sizeof provider);
+                                    xml_collect_data(xml, data, sizeof data);
+                                    found++;
+                                    if (!buf_fmt(b, "event[%d] = %s | %s | %s\n", found, ev_time, provider,
+                                                 data[0] ? data : "(no data)")) {
+                                        free(xml);
+                                        for (DWORD j = i; j < got; j++) pClose(batch[j]);
+                                        free(xml_w);
+                                        pClose(results);
+                                        FreeLibrary(mod);
+                                        return 0;
+                                    }
+                                }
+                                free(xml);
+                            }
+                        }
+                    }
+                }
+                pClose(batch[i]);
+            }
+        }
+        free(xml_w);
+    }
+
+    pClose(results);
+    FreeLibrary(mod);
+    if (!found) return buf_str(b, "events = none\n");
+    return 1;
+}
+#else
+static int append_windows_crash_events(Buf *b) {
+    (void)b;
+    return 1;
+}
+#endif
+
 // ---------------------------------------------------------------- report assembly
 
 static const char *pick(const char *s, const char *fallback) { return s && *s ? s : fallback; }
@@ -613,7 +1104,7 @@ static int build_mods_line(Buf *b) {
     return buf_str(b, ")\n");
 }
 
-static int build_system_info(Buf *b, const struct tm *tm, const LogItem *logs, int nlogs) {
+static int build_system_info(Buf *b, const struct tm *tm, const LogItem *logs, int nlogs, const PrevSession *prev) {
     char ts[32];
     snprintf(ts, sizeof ts, "%04d-%02d-%02d %02d:%02d:%02d", tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday, tm->tm_hour,
              tm->tm_min, tm->tm_sec);
@@ -802,6 +1293,20 @@ static int build_system_info(Buf *b, const struct tm *tm, const LogItem *logs, i
     if (!buf_fmt(b, "DLSS preset = %s\n", cfg_value("CRAFTED_DLSS_PRESET"))) return 0;
     if (!buf_fmt(b, "Camera width = %s%%\n", cfg_value("CRAFTED_CAMERA_WIDTH"))) return 0;
 
+    if (prev && prev->unclean) {
+        if (!buf_str(b, "\n[previous_session]\n")) return 0;
+        if (!buf_str(b, "unclean_exit = yes\n")) return 0;
+        if (!buf_fmt(b, "previous_pid = %lu\n", prev->pid)) return 0;
+        if (prev->start_ts[0] && !buf_fmt(b, "started = %s\n", prev->start_ts)) return 0;
+        if (prev->log_path[0]) {
+            if (!buf_fmt(b, "previous_log = %s\n", path_basename(prev->log_path))) return 0;
+        } else {
+            if (!buf_str(b, "previous_log = not found\n")) return 0;
+        }
+    }
+
+    if (!append_windows_crash_events(b)) return 0;
+
     if (!buf_str(b, "\n[report]\n")) return 0;
     if (!buf_fmt(b, "Log files included = %d (at most %d, last %u KiB of each)\n", nlogs, DIAG_LOG_MAX_FILES,
                  DIAG_LOG_MAX_BYTES / 1024u))
@@ -838,7 +1343,16 @@ int diag_create_bundle(char *out_path, size_t out_cap) {
         }
     }
 
-    // Log candidates, most relevant first: the active game log, the logs next to it, then profile logs.
+    // Detect a previous unclean session if diag_session_check() has not run yet (e.g., standalone tool/tests).
+    PrevSession prev = g_prev_session;
+    if (!prev.unclean) {
+        char marker[PLAT_PATH_MAX + 32];
+        if (session_marker_path(profile, marker, sizeof marker) && plat_file_exists(marker))
+            session_parse_marker(marker, profile, &prev);
+    }
+
+    // Log candidates, most relevant first: the active game log, the previous unclean session log, the logs next to it,
+    // then profile logs.
     LogList cand = {0};
     const char *active = rt_log_path();
     if (active && *active) {
@@ -850,10 +1364,14 @@ int diag_create_bundle(char *out_path, size_t out_cap) {
                 memcpy(dir, active, dn);
                 dir[dn] = 0;
                 log_add_cand(&cand, active, sep + 1, -1);
+                if (prev.unclean && prev.log_path[0] && plat_file_exists(prev.log_path))
+                    log_add_cand(&cand, prev.log_path, path_basename(prev.log_path), -1);
                 log_scan_dir(&cand, dir);
             }
         }
     }
+    if (prev.unclean && prev.log_path[0] && plat_file_exists(prev.log_path))
+        log_add_cand(&cand, prev.log_path, path_basename(prev.log_path), -1);
     log_scan_dir(&cand, profile);
     char plogs[PLAT_PATH_MAX + 16];
     k = snprintf(plogs, sizeof plogs, "%s/logs", profile);
@@ -881,7 +1399,7 @@ int diag_create_bundle(char *out_path, size_t out_cap) {
     zip.time = dos_time(&tm);
     zip.date = dos_date(&tm);
 
-    if (!build_system_info(&sys, &tm, logs, nlogs)) goto done;
+    if (!build_system_info(&sys, &tm, logs, nlogs, &prev)) goto done;
     if (!redact_add(&sys_red, sys.p, sys.n)) goto done;
     if (!build_settings(&settings, profile)) goto done;
     if (!buf_add(&readme, diag_readme, sizeof diag_readme - 1)) goto done;

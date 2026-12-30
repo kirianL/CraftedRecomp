@@ -17,6 +17,7 @@
 #include <zlib.h>
 
 #include "cfg.h"
+#include "diag_bundle.h"
 #include "fs.h"
 #include "game_profile.h"
 #include "gfx.h"
@@ -125,6 +126,7 @@ static void run_end(void) {
     fs_save_flush();
     if (!rt_config()->null_gfx) vk_pipeline_save();
     prof_write();   // plat_exit runs no atexit handlers
+    diag_session_end();
     plat_exit(0);   // other guest threads are still running; nothing of theirs needs an orderly end
 }
 

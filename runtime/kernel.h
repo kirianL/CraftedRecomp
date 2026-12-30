@@ -28,6 +28,8 @@ uint64_t kern_threads_created(void);
 
 // The guest frame-pointer chain from c->x[29] to stderr.
 void kern_backtrace(const Cpu *c);
+void kern_note_svc(uint32_t imm);
+void kern_dump_threads_trylock(const char *reason);
 
 // ---- probe support
 enum { KERN_WAIT_NONE, KERN_WAIT_LOCK, KERN_WAIT_CONDVAR, KERN_WAIT_ADDRESS, KERN_WAIT_SYNC };
