@@ -28,6 +28,7 @@
 #include "menu.h"
 #include "osk.h"
 #include "nvn_api.h"
+#include "ov.h"
 #include "panel_blend_spv.h"
 #include "ui_paint.h"
 #include "platform/platform.h"
@@ -58,10 +59,14 @@ void vk_queue_unlock(void) {
 static VkSurfaceKHR g_surface;
 static volatile int32_t g_dirty;               // the window was resized; swapchain stale
 static volatile int32_t g_restart;             // gfx_window_request_restart: closing the window starts the game again
+static volatile int32_t g_closing;             // gfx_window_closed: stop enqueueing new acquires/presents
+static volatile int32_t g_present_inflight;    // active present_image / flip_one calls
+static volatile int64_t g_last_present_ns;     // kern_now_ns() of last queued present / submitted blit (or start)
 static volatile int32_t g_focused = 1;
 static volatile int32_t g_focus_msgs;
 static PlatRMutex g_start_lock;       // gfx_window_start / vsync start
 static int g_started;
+
 
 void gfx_window_mark_dirty(void) { plat_xchg32(&g_dirty, 1); }
 
@@ -86,7 +91,24 @@ void gfx_window_focus_changed(int in) {
 // (plat_restart), and the new process waits until this one is gone (main.c) before it moves the log and opens the
 // RomFS and the saves.
 void gfx_window_closed(void) {
+    if (plat_xchg32(&g_closing, 1)) return;   // already closing: avoid duplicate teardown
+    uint64_t close_ns = kern_now_ns();
+    uint64_t last_ns = (uint64_t)plat_cas64(&g_last_present_ns, 0, 0);
+    if (last_ns && close_ns > last_ns) {
+        double age_s = (close_ns - last_ns) / 1e9;
+        if (age_s >= 2.0)
+            rt_log("gfx: window closed while no frame for %.1f s (present %llu)", age_s,
+                   (unsigned long long)gfx_presents_shown());
+    }
+    int32_t inflight = 0;
+    while ((inflight = plat_cas32(&g_present_inflight, 0, 0)) > 0) {
+        if (kern_now_ns() - close_ns >= 2000000000ull) break;
+        plat_sleep_ms(2);
+    }
+    if (inflight > 0)
+        rt_log("gfx: warning: closing with %d present(s) still in flight after 2000 ms", inflight);
     int restart = plat_cas32(&g_restart, 0, 0) != 0;
+    ov_hid_log_summary("close");
     rt_log("gfx: window closed; %s", restart ? "restarting" : "exiting");
     fs_save_flush();
     vk_pipeline_save();
@@ -504,12 +526,23 @@ static void shown_attach(VkSwapchainKHR sc) {
 // Queues the present of the blit vk_present_blit left waiting (g_pl held).
 static void flip_one(void) {
     if (!g_flip_n) return;
+    if (plat_cas32(&g_closing, 0, 0)) {
+        g_flip_n = 0;
+        return;
+    }
+    plat_inc32(&g_present_inflight);
+    if (plat_cas32(&g_closing, 0, 0)) {
+        g_flip_n = 0;
+        plat_dec32(&g_present_inflight);
+        return;
+    }
     uint32_t idx = g_flip_idx;
     g_flip_n = 0;
     // A minimized, occluded or zero-sized window has no surface to present to: drop the pending present and let the
     // rebuild path make a fresh swapchain when the window is visible again.
     if (!g_sc || wsys_minimized()) {
         plat_xchg32(&g_dirty, 1);
+        plat_dec32(&g_present_inflight);
         return;
     }
     VkCtx *c = vk_ctx();
@@ -522,11 +555,15 @@ static void flip_one(void) {
     vk_queue_lock();
     VkResult r = vkQueuePresentKHR(c->gfx_queue, &pi);
     vk_queue_unlock();
-    if (pid && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR)) shown_queued(pid);
+    if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) {
+        if (pid) shown_queued(pid);
+        plat_xchg64(&g_last_present_ns, (int64_t)kern_now_ns());
+    }
     vk_device_fault_report(r);
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR || r == VK_ERROR_SURFACE_LOST_KHR)
         plat_xchg32(&g_dirty, 1);
     __atomic_add_fetch(&g_shown, 1, __ATOMIC_RELAXED);
+    plat_dec32(&g_present_inflight);
 }
 
 uint64_t gfx_presents_shown(void) { return (uint64_t)__atomic_load_n(&g_shown, __ATOMIC_RELAXED); }
@@ -1082,12 +1119,22 @@ static char g_shot_path[1024];
 // present submission (0 before submit; a timeline-only value when the frame is skipped).
 static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4], int defer,
                          uint64_t *out_fence) {
-    int general = layout == VK_IMAGE_LAYOUT_GENERAL, done = 0;
+    int general = layout == VK_IMAGE_LAYOUT_GENERAL, done = 0, do_sync_fence = 0;
     if (out_fence) *out_fence = 0;
+    plat_inc32(&g_present_inflight);
+    if (plat_cas32(&g_closing, 0, 0)) {
+        VkCtx *c0 = vk_ctx();
+        if (out_fence && c0 && c0->device)
+            *out_fence = vk_sync_submit_present(VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, NULL);
+        plat_dec32(&g_present_inflight);
+        return 0;
+    }
     gfx_window_start();
     VkCtx *c = vk_ctx();
     plat_rmutex_lock(&g_pl);
+    if (plat_cas32(&g_closing, 0, 0)) goto out;
     flip_locked();
+    if (plat_cas32(&g_closing, 0, 0)) goto out;
     // No acquire or present while the window has nothing to present into; the dirty mark makes the next visible
     // frame rebuild. Keep the mark so a rebuild failure is retried with the frame pacing, not in a busy loop.
     if (wsys_minimized()) {
@@ -1102,6 +1149,7 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
             goto out;
         }
     }
+    if (plat_cas32(&g_closing, 0, 0)) goto out;
 
     unsigned slot = g_frame % FRAMES;
     if (vkWaitForFences(c->device, 1, &g_fence[slot], VK_TRUE, 5000000000ull) != VK_SUCCESS) {
@@ -1226,6 +1274,7 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
         g_flip_gen[slot] = g_sc_gen;
         g_flip_seq[slot] = ++g_gen_seq;
         done = 1;
+        plat_xchg64(&g_last_present_ns, (int64_t)kern_now_ns());
         if (!defer) flip_locked();
     } else {
         vk_device_fault_report(r);
@@ -1248,9 +1297,11 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
         if (shot) save_capture(shot), g_shot_path[0] = 0;
     }
 out:
+    do_sync_fence = out_fence && !*out_fence && c && c->device && g_started;
     plat_rmutex_unlock(&g_pl);
-    if (out_fence && !*out_fence)
+    if (do_sync_fence)
         *out_fence = vk_sync_submit_present(VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, NULL);
+    plat_dec32(&g_present_inflight);
     return done;
 }
 
@@ -1353,6 +1404,7 @@ void gfx_window_start(void) {
         }
         g_frame = 0;
         g_started = 1;
+        plat_cas64(&g_last_present_ns, (int64_t)kern_now_ns(), 0);
         plat_rmutex_lock(&g_pl);
         create_swapchain();
         plat_rmutex_unlock(&g_pl);

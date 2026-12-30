@@ -12,3 +12,6 @@ int ov_handheld(void);                     // CRAFTED_OPERATION_MODE=handheld (u
 const char *ov_language(void);             // the game's language, a Switch language code ("en-US", "zh-Hans", ...)
 const char *ov_shared_font_dir(char *buf, size_t n);   // CRAFTED_SHARED_FONTS, else <romfs>/../../firmware/shared-fonts
 uint64_t ov_bfttf_size(const uint8_t *p, uint64_t len); // decoded font size of a BFTTF image, 0 if it is not one
+
+// ---- ov_hid.c
+void ov_hid_log_summary(const char *reason);            // lock-free poll/change summary per player slot

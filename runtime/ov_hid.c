@@ -15,8 +15,10 @@
 // handles carry the player's Npad slot, and the newest left and right values of each player go to input.c's
 // input_player_rumble, which routes them to that player's HD rumble or SDL gamepad.
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
+#include "cfg.h"
 #include "host.h"
 #include "input.h"
 #include "ov.h"
@@ -60,7 +62,88 @@ static int64_t sample;
 static int last_live[NPAD_SLOTS];          // lock: the game last saw this player connected
 static int last_input[NPAD_SLOTS];         // lock: the host last reported this player's controller connected
 static uint64_t seen[NPAD_SLOTS];          // buttons last logged per player
-static uint32_t logged[NPAD_SLOTS];        // button-change lines logged per player
+static uint32_t logged[NPAD_SLOTS];        // button-change lines logged per player (mode 1)
+static volatile uint32_t suppressed[NPAD_SLOTS];     // button-change lines rate-limited since last log (mode 2)
+static volatile uint64_t last_log_ns[NPAD_SLOTS];    // last button-change log time per player (mode 2)
+static volatile uint64_t poll_count[NPAD_SLOTS];     // total GetNpadState polls per valid player slot
+static volatile uint64_t live_poll_count[NPAD_SLOTS]; // GetNpadState polls that saw the slot live
+static volatile uint64_t last_poll_ns[NPAD_SLOTS];   // timestamp of last poll per player slot
+static volatile uint64_t last_change_ns[NPAD_SLOTS]; // timestamp of last button change per player slot
+static volatile uint64_t last_buttons[NPAD_SLOTS];   // newest button mask seen on a live poll per player slot
+static volatile uint64_t last_summary_ns;            // timestamp of last periodic summary log
+
+#define HID_DEFAULT_LOG_CAP 64u
+#define HID_RATE_LIMIT_NS 20000000ull           // 20 ms per slot in mode 2 (max 50 lines/s)
+#define HID_SUMMARY_INTERVAL_NS 30000000000ull  // 30 s periodic summary in modes 0 and 1
+#define HID_SUMMARY_VERBOSE_NS 10000000000ull   // 10 s periodic summary in mode 2
+
+// CRAFTED_HID_LOG: 0 = silent (no per-button-change lines), 1 = default cap of 64 lines per slot,
+// 2 = extended rate-limited logging. Invalid or unset values fall back to 1.
+static int hid_log_mode(void) {
+    static volatile int32_t cached = -1;
+    int32_t m = __atomic_load_n(&cached, __ATOMIC_RELAXED);
+    if (m >= 0) return m;
+    const char *v = cfg_get("CRAFTED_HID_LOG");
+    m = 1;
+    if (v && *v) {
+        while (*v == ' ' || *v == '\t') v++;
+        char *end = NULL;
+        long parsed = strtol(v, &end, 10);
+        if (end != v) {
+            while (*end == ' ' || *end == '\t') end++;
+            if (!*end && parsed >= 0 && parsed <= 2) m = (int32_t)parsed;
+        }
+    }
+    __atomic_store_n(&cached, m, __ATOMIC_RELAXED);
+    return m;
+}
+
+// Thread-safe lock-free summary of per-player Npad polling and button state.
+// Safe to call from close hooks or stall watchdogs.
+void ov_hid_log_summary(const char *reason) {
+    uint64_t now_ns = plat_now_ns();
+    char buf[512];
+    size_t len = 0;
+    int any = 0;
+    for (int s = 0; s < NPAD_SLOTS; s++) {
+        uint64_t polls = __atomic_load_n(&poll_count[s], __ATOMIC_RELAXED);
+        if (!polls) continue;
+        uint64_t live_polls = __atomic_load_n(&live_poll_count[s], __ATOMIC_RELAXED);
+        uint64_t lp = __atomic_load_n(&last_poll_ns[s], __ATOMIC_RELAXED);
+        uint64_t lc = __atomic_load_n(&last_change_ns[s], __ATOMIC_RELAXED);
+        uint64_t btns = __atomic_load_n(&last_buttons[s], __ATOMIC_RELAXED);
+        uint32_t sup = __atomic_load_n(&suppressed[s], __ATOMIC_RELAXED);
+        uint64_t poll_age_ms = (lp && now_ns >= lp) ? (now_ns - lp) / 1000000ull : 0;
+        char chg_str[32];
+        if (lc && now_ns >= lc)
+            snprintf(chg_str, sizeof chg_str, "%llums", (unsigned long long)((now_ns - lc) / 1000000ull));
+        else
+            snprintf(chg_str, sizeof chg_str, "never");
+        if (len < sizeof buf - 1) {
+            int w;
+            if (sup)
+                w = snprintf(buf + len, sizeof buf - len,
+                             "%sP%d polls=%llu(live=%llu) poll_age=%llums btns=%#llx chg_age=%s sup=%u",
+                             any ? "; " : "", s + 1, (unsigned long long)polls,
+                             (unsigned long long)live_polls, (unsigned long long)poll_age_ms,
+                             (unsigned long long)btns, chg_str, sup);
+            else
+                w = snprintf(buf + len, sizeof buf - len,
+                             "%sP%d polls=%llu(live=%llu) poll_age=%llums btns=%#llx chg_age=%s",
+                             any ? "; " : "", s + 1, (unsigned long long)polls,
+                             (unsigned long long)live_polls, (unsigned long long)poll_age_ms,
+                             (unsigned long long)btns, chg_str);
+            if (w > 0) len += (size_t)w < sizeof buf - len ? (size_t)w : sizeof buf - len - 1;
+        }
+        any = 1;
+    }
+    const char *r = (reason && *reason) ? reason : "manual";
+    if (!any) {
+        if (strcmp(r, "periodic") != 0) rt_log("hid: summary (%s): no npad polls", r);
+        return;
+    }
+    rt_log("hid: summary (%s): %s", r, buf);
+}
 
 // In handheld mode player 1 is the handheld controller until the applet assigns two or more players: then every
 // player is a full-key controller with Npad ids from 0, as when controllers are detached.
@@ -107,6 +190,10 @@ static void note_live_locked(int slot, uint32_t id, int live) {
         rt_log("hid: player %d connected (NpadId %u, style full-key)", slot + 1, id);
     } else {
         __atomic_store_n(&seen[slot], 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&last_buttons[slot], 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&logged[slot], 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&suppressed[slot], 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&last_log_ns[slot], 0, __ATOMIC_RELAXED);
         rt_log("hid: player %d disconnected (NpadId %u)", slot + 1, id);
     }
 }
@@ -191,17 +278,67 @@ static void npad_state(Cpu *c, uint32_t want) {
                want == slot_style(slot) && (styles & want);
     note_live_locked(slot, id, live);
     plat_mutex_unlock(&lock);
+    uint64_t now_ns = 0;
+    int log_mode = 1;
+    if (slot >= 0 && slot < NPAD_SLOTS) {
+        now_ns = plat_now_ns();
+        log_mode = hid_log_mode();
+        __atomic_fetch_add(&poll_count[slot], 1, __ATOMIC_RELAXED);
+        __atomic_store_n(&last_poll_ns[slot], now_ns, __ATOMIC_RELAXED);
+    }
     if (live) {
         InputState in;
         if (slot == 0) input_poll(&in);
         else input_player_poll(slot, &in);
+        __atomic_fetch_add(&live_poll_count[slot], 1, __ATOMIC_RELAXED);
         s.attributes = ATTR_CONNECTED;
         s.buttons = in.buttons;
         s.lx = in.lx, s.ly = in.ly, s.rx = in.rx, s.ry = in.ry;
         uint64_t prev = __atomic_exchange_n(&seen[slot], in.buttons, __ATOMIC_RELAXED);
-        if (in.buttons != prev && __atomic_fetch_add(&logged[slot], 1, __ATOMIC_RELAXED) < 64) {
-            if (slot == 0) rt_log("hid: buttons %#llx", (unsigned long long)in.buttons);
-            else rt_log("hid: player %d buttons %#llx", slot + 1, (unsigned long long)in.buttons);
+        __atomic_store_n(&last_buttons[slot], in.buttons, __ATOMIC_RELAXED);
+        if (in.buttons != prev) {
+            __atomic_store_n(&last_change_ns[slot], now_ns, __ATOMIC_RELAXED);
+            if (log_mode == 1) {
+                if (__atomic_fetch_add(&logged[slot], 1, __ATOMIC_RELAXED) < HID_DEFAULT_LOG_CAP) {
+                    if (slot == 0) rt_log("hid: buttons %#llx", (unsigned long long)in.buttons);
+                    else rt_log("hid: player %d buttons %#llx", slot + 1, (unsigned long long)in.buttons);
+                }
+            } else if (log_mode == 2) {
+                uint64_t last_log = __atomic_load_n(&last_log_ns[slot], __ATOMIC_RELAXED);
+                if (last_log == 0 || (now_ns >= last_log && now_ns - last_log >= HID_RATE_LIMIT_NS)) {
+                    if (__atomic_compare_exchange_n(&last_log_ns[slot], &last_log, now_ns, 0,
+                                                    __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+                        uint32_t sup = __atomic_exchange_n(&suppressed[slot], 0, __ATOMIC_RELAXED);
+                        if (sup) {
+                            if (slot == 0)
+                                rt_log("hid: buttons %#llx (%u suppressed)", (unsigned long long)in.buttons, sup);
+                            else
+                                rt_log("hid: player %d buttons %#llx (%u suppressed)", slot + 1,
+                                       (unsigned long long)in.buttons, sup);
+                        } else {
+                            if (slot == 0) rt_log("hid: buttons %#llx", (unsigned long long)in.buttons);
+                            else rt_log("hid: player %d buttons %#llx", slot + 1, (unsigned long long)in.buttons);
+                        }
+                    } else {
+                        __atomic_fetch_add(&suppressed[slot], 1, __ATOMIC_RELAXED);
+                    }
+                } else {
+                    __atomic_fetch_add(&suppressed[slot], 1, __ATOMIC_RELAXED);
+                }
+            }
+        }
+    }
+    if (slot >= 0 && slot < NPAD_SLOTS) {
+        uint64_t interval = log_mode == 2 ? HID_SUMMARY_VERBOSE_NS : HID_SUMMARY_INTERVAL_NS;
+        uint64_t prev_sum = __atomic_load_n(&last_summary_ns, __ATOMIC_RELAXED);
+        if (prev_sum == 0) {
+            __atomic_compare_exchange_n(&last_summary_ns, &prev_sum, now_ns, 0,
+                                            __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+        } else if (now_ns >= prev_sum && now_ns - prev_sum >= interval) {
+            if (__atomic_compare_exchange_n(&last_summary_ns, &prev_sum, now_ns, 0,
+                                            __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+                ov_hid_log_summary("periodic");
+            }
         }
     }
     *out = s;

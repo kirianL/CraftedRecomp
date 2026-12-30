@@ -189,6 +189,16 @@ static void density_update(void) {
 }
 
 // ---- the window thread
+static void toggle_fullscreen(void) {
+    if (menu_previewing()) return;
+    // Back to a window, or to the fullscreen kind used last (the setting's, else borderless). Saved as the
+    // setting, so the menu's Display tab and the next start agree with it.
+    int mode = is_fullscreen() ? WINDOW_MODE_WINDOWED : g_fs_mode;
+    // Keep F11 / Alt+Enter available as a way out of fullscreen even with a read-only profile.
+    if (set_mode(mode) && !cfg_from_env("CRAFTED_WINDOW_MODE"))
+        cfg_set("CRAFTED_WINDOW_MODE", gfx_window_mode_name(mode));
+}
+
 static void handle(const SDL_Event *e) {
     if (e->type == g_ev_base + EV_RUN) {
         RunReq *r = e->user.data1;
@@ -207,16 +217,14 @@ static void handle(const SDL_Event *e) {
         (menu_is_open() || osk_is_open())) input_release(0);
     if (!g_win) return;
     switch (e->type) {
-    case SDL_EVENT_KEY_DOWN:
-        if (e->key.scancode == SDL_SCANCODE_F11 && !e->key.repeat && !menu_previewing()) {
-            // Back to a window, or to the fullscreen kind used last (the setting's, else borderless). Saved as the
-            // setting, so the menu's Display tab and the next start agree with it.
-            int mode = is_fullscreen() ? WINDOW_MODE_WINDOWED : g_fs_mode;
-            // Keep F11 available as a way out of fullscreen even with a read-only profile.
-            if (set_mode(mode) && !cfg_from_env("CRAFTED_WINDOW_MODE"))
-                cfg_set("CRAFTED_WINDOW_MODE", gfx_window_mode_name(mode));
-        }
+    case SDL_EVENT_KEY_DOWN: {
+        int alt_enter = (e->key.scancode == SDL_SCANCODE_RETURN || e->key.scancode == SDL_SCANCODE_KP_ENTER) &&
+                        (e->key.mod & SDL_KMOD_ALT) != 0 &&
+                        (e->key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) == 0;
+        if (!e->key.repeat && (e->key.scancode == SDL_SCANCODE_F11 || alt_enter))
+            toggle_fullscreen();
         break;
+    }
     case SDL_EVENT_WINDOW_MINIMIZED:
     case SDL_EVENT_WINDOW_HIDDEN:
         __atomic_store_n(&g_minimized, 1, __ATOMIC_RELEASE);
@@ -295,10 +303,27 @@ static void window_main(void *arg) {
     }
     plat_event_set(&g_video_ready);
     if (!g_video_ok) return;
+    uint64_t next_focus_check_ns = 0;
     for (;;) {
         SDL_Event e;
         if (SDL_WaitEventTimeout(&e, 100)) handle(&e);
         menu_check_display();
+        if (g_win) {
+            uint64_t now = plat_now_ns();
+            if (!next_focus_check_ns) {
+                next_focus_check_ns = now + 500000000ull;
+            } else if (now >= next_focus_check_ns) {
+                next_focus_check_ns = now + 500000000ull;
+                int actual = has_focus();
+                int known = gfx_window_focused();
+                if (actual != known) {
+                    rt_log("gfx: focus reconciled (SDL %d, tracked %d)", actual, known);
+                    gfx_window_focus_changed(actual);
+                }
+            }
+        } else {
+            next_focus_check_ns = 0;
+        }
     }
 }
 

@@ -93,6 +93,62 @@ static void ab_report(uint64_t addr, uint64_t precision) {
                        (unsigned long long)n);
 }
 
+#define VK_VAL_TABLE_CAP 256u
+#define VK_VAL_PER_ID_LOG 5u
+
+typedef struct {
+    int32_t id;
+    uint32_t count;
+    int err;
+    char name[96];
+} ValEntry;
+
+static PlatMutex g_val_lock = PLAT_MUTEX_INIT;
+static ValEntry g_val_entries[VK_VAL_TABLE_CAP];
+static uint32_t g_val_n;
+static uint32_t g_val_overflow;
+
+static void val_table_reset(void) {
+    plat_mutex_lock(&g_val_lock);
+    g_val_n = 0;
+    g_val_overflow = 0;
+    plat_mutex_unlock(&g_val_lock);
+}
+
+void vk_validation_summary(void) {
+    plat_mutex_lock(&g_val_lock);
+    uint32_t n = g_val_n;
+    uint32_t overflow = g_val_overflow;
+    ValEntry *snap = NULL;
+    if (n) {
+        snap = malloc((size_t)n * sizeof *snap);
+        if (snap) memcpy(snap, g_val_entries, (size_t)n * sizeof *snap);
+    }
+    plat_mutex_unlock(&g_val_lock);
+    int32_t errors = __atomic_load_n(&g_vk.validation_errors, __ATOMIC_RELAXED);
+    if (!n && !overflow) {
+        rt_log("vk: validation summary: 0 distinct messages, %ld error(s)", (long)errors);
+        return;
+    }
+    if (!snap && n) {
+        rt_log("vk: validation summary: %u distinct id(s), %ld error(s), %u overflow (out of memory for per-id list)",
+               n, (long)errors, overflow);
+        return;
+    }
+    uint64_t total = overflow;
+    for (uint32_t i = 0; i < n; i++) total += snap[i].count;
+    if (overflow)
+        rt_log("vk: validation summary: %u distinct id(s), %llu message(s), %ld error(s), %u overflow",
+               n, (unsigned long long)total, (long)errors, overflow);
+    else
+        rt_log("vk: validation summary: %u distinct id(s), %llu message(s), %ld error(s)",
+               n, (unsigned long long)total, (long)errors);
+    for (uint32_t i = 0; i < n; i++)
+        rt_log("vk:   [%s] id=0x%08x x%u %s", snap[i].err ? "ERROR" : "warning",
+               (uint32_t)snap[i].id, snap[i].count, snap[i].name);
+    free(snap);
+}
+
 static VKAPI_ATTR VkBool32 VKAPI_CALL debug_cb(VkDebugUtilsMessageSeverityFlagBitsEXT sev, VkDebugUtilsMessageTypeFlagsEXT type,
                                                const VkDebugUtilsMessengerCallbackDataEXT *d, void *user) {
     (void)user;
@@ -100,10 +156,76 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL debug_cb(VkDebugUtilsMessageSeverityFlagBi
     if (sev < VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT) return VK_FALSE;   // info, asked for the address events
     int err = (sev & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) != 0;
     if (err) plat_inc32(&g_vk.validation_errors);
-    static volatile int32_t logged;
-    if (plat_inc32(&logged) <= 500) rt_log("vk validation %s: %s", err ? "error" : "warning", d->pMessage);
+    int32_t id = d->messageIdNumber;
+    const char *id_name = d->pMessageIdName && d->pMessageIdName[0] ? d->pMessageIdName : "?";
+    const char *msg = d->pMessage ? d->pMessage : "(null)";
+    uint32_t count = 0;
+    int overflowed = 0;
+    plat_mutex_lock(&g_val_lock);
+    uint32_t idx = g_val_n;
+    for (uint32_t i = 0; i < g_val_n; i++) {
+        if (g_val_entries[i].id == id) { idx = i; break; }
+    }
+    if (idx < g_val_n) {
+        ValEntry *e = &g_val_entries[idx];
+        e->count++;
+        if (err) e->err = 1;
+        count = e->count;
+    } else if (g_val_n < VK_VAL_TABLE_CAP) {
+        ValEntry *e = &g_val_entries[g_val_n++];
+        e->id = id;
+        e->count = 1;
+        e->err = err;
+        snprintf(e->name, sizeof e->name, "%s", id_name);
+        count = 1;
+    } else {
+        g_val_overflow++;
+        count = g_val_overflow;
+        overflowed = 1;
+    }
+    plat_mutex_unlock(&g_val_lock);
+    if (count <= VK_VAL_PER_ID_LOG) {
+        uint64_t frame = gfx_presents_shown();
+        if (overflowed)
+            rt_log("vk validation %s (overflow #%u, frame %llu): %s", err ? "error" : "warning",
+                   count, (unsigned long long)frame, msg);
+        else
+            rt_log("vk validation %s (#%u, frame %llu): %s", err ? "error" : "warning",
+                   count, (unsigned long long)frame, msg);
+    }
     return VK_FALSE;
 }
+
+#ifdef CRAFTED_VK_DEBUG_CB_TEST
+VkBool32 vk_test_debug_cb(VkDebugUtilsMessageSeverityFlagBitsEXT sev, VkDebugUtilsMessageTypeFlagsEXT type,
+                          const VkDebugUtilsMessengerCallbackDataEXT *d) {
+    return debug_cb(sev, type, d, NULL);
+}
+void vk_test_val_reset(void) {
+    val_table_reset();
+    __atomic_store_n(&g_vk.validation_errors, 0, __ATOMIC_RELAXED);
+}
+uint32_t vk_test_val_distinct(void) {
+    plat_mutex_lock(&g_val_lock);
+    uint32_t n = g_val_n;
+    plat_mutex_unlock(&g_val_lock);
+    return n;
+}
+uint32_t vk_test_val_overflow(void) {
+    plat_mutex_lock(&g_val_lock);
+    uint32_t n = g_val_overflow;
+    plat_mutex_unlock(&g_val_lock);
+    return n;
+}
+uint32_t vk_test_val_count_of(int32_t id) {
+    uint32_t c = 0;
+    plat_mutex_lock(&g_val_lock);
+    for (uint32_t i = 0; i < g_val_n; i++)
+        if (g_val_entries[i].id == id) { c = g_val_entries[i].count; break; }
+    plat_mutex_unlock(&g_val_lock);
+    return c;
+}
+#endif
 
 static int has_ext(const VkExtensionProperties *e, uint32_t n, const char *name) {
     for (uint32_t i = 0; i < n; i++) if (!strcmp(e[i].extensionName, name)) return 1;
@@ -145,6 +267,84 @@ static void mesa_cache_beside_exe(void) {
     plat_setenv("MESA_SHADER_CACHE_DIR", dir);
 }
 
+static const char *const k_vk_env_vars[] = {
+    "VK_INSTANCE_LAYERS",
+    "VK_LOADER_LAYERS_ENABLE",
+    "VK_LOADER_LAYERS_DISABLE",
+    "VK_LAYER_PATH",
+    "VK_ADD_LAYER_PATH",
+    "VK_LOADER_DEBUG",
+    "MANGOHUD",
+    "DISABLE_VULKAN_OBS_CAPTURE",
+    "ENABLE_VK_LAYER_VALVE_steam_overlay_1",
+    "ENABLE_VK_LAYER_VALVE_steam_fossilize_1",
+    "DISABLE_VK_LAYER_VALVE_steam_overlay_1",
+    "DISABLE_VK_LAYER_VALVE_steam_fossilize_1",
+    "DISABLE_RTSS_LAYER",
+    "NODEVICE_SELECT",
+    "MESA_VK_DEVICE_SELECT",
+};
+
+static void log_vulkan_env(void) {
+    char val[PLAT_PATH_MAX * 2];
+    for (size_t i = 0; i < sizeof k_vk_env_vars / sizeof *k_vk_env_vars; i++) {
+        if (plat_getenv(k_vk_env_vars[i], val, sizeof val))
+            rt_log("vk: env %s=%s", k_vk_env_vars[i], val);
+    }
+}
+
+static void log_instance_layers(const char *const *enabled, uint32_t n_enabled) {
+    uint32_t n = 0;
+    VkResult r = vkEnumerateInstanceLayerProperties(&n, NULL);
+    if (r != VK_SUCCESS && r != VK_INCOMPLETE) {
+        rt_log("vk: vkEnumerateInstanceLayerProperties failed (%d)", (int)r);
+        return;
+    }
+    if (!n) {
+        rt_log("vk: instance layers: 0 available");
+        return;
+    }
+    VkLayerProperties *l = calloc(n, sizeof *l);
+    if (!l) return;
+    r = vkEnumerateInstanceLayerProperties(&n, l);
+    if (r != VK_SUCCESS && r != VK_INCOMPLETE) {
+        rt_log("vk: vkEnumerateInstanceLayerProperties failed (%d)", (int)r);
+        free(l);
+        return;
+    }
+    uint32_t n_active = 0;
+    for (uint32_t i = 0; i < n; i++)
+        for (uint32_t j = 0; j < n_enabled; j++)
+            if (enabled[j] && !strcmp(l[i].layerName, enabled[j])) { n_active++; break; }
+    char list[1536];
+    size_t pos = 0;
+    int first = 1;
+    list[0] = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        int active = 0;
+        for (uint32_t j = 0; j < n_enabled; j++)
+            if (enabled[j] && !strcmp(l[i].layerName, enabled[j])) { active = 1; break; }
+        int k = snprintf(list + pos, sizeof list - pos, "%s%s%s",
+                         pos ? ", " : "", l[i].layerName, active ? " [enabled]" : "");
+        if (k < 0 || (size_t)k >= sizeof list - pos) {
+            if (first) rt_log("vk: instance layers (%u available, %u enabled): %s", n, n_active, list);
+            else rt_log("vk: instance layers (cont): %s", list);
+            first = 0;
+            pos = 0;
+            list[0] = 0;
+            k = snprintf(list, sizeof list, "%s%s", l[i].layerName, active ? " [enabled]" : "");
+            if (k > 0 && (size_t)k < sizeof list) pos = (size_t)k;
+        } else {
+            pos += (size_t)k;
+        }
+    }
+    if (pos) {
+        if (first) rt_log("vk: instance layers (%u available, %u enabled): %s", n, n_active, list);
+        else rt_log("vk: instance layers (cont): %s", list);
+    }
+    free(l);
+}
+
 static int create_instance(void) {
     mesa_cache_beside_exe();
     const char *ext[20];
@@ -167,6 +367,8 @@ static int create_instance(void) {
     VkResult r = vkCreateInstance(&ci, NULL, &g_vk.instance);
     if (r != VK_SUCCESS) { rt_log("vk: vkCreateInstance failed (%d); is a Vulkan 1.3 driver installed?", (int)r); return 0; }
     g_vk.validation = validate;
+    log_vulkan_env();
+    log_instance_layers(layers, validate ? 1u : 0u);
     if (validate || ab_want) {
         PFN_vkCreateDebugUtilsMessengerEXT f =
             (PFN_vkCreateDebugUtilsMessengerEXT)vkGetInstanceProcAddr(g_vk.instance, "vkCreateDebugUtilsMessengerEXT");
@@ -515,6 +717,7 @@ static void destroy_all(void) {
     if (g_vk.vma) vmaDestroyAllocator(g_vk.vma);
     if (g_vk.device) vkDestroyDevice(g_vk.device, NULL);
     if (g_vk.messenger) {
+        vk_validation_summary();
         PFN_vkDestroyDebugUtilsMessengerEXT f =
             (PFN_vkDestroyDebugUtilsMessengerEXT)vkGetInstanceProcAddr(g_vk.instance, "vkDestroyDebugUtilsMessengerEXT");
         if (f) f(g_vk.instance, g_vk.messenger, NULL);
@@ -522,6 +725,7 @@ static void destroy_all(void) {
     if (g_vk.instance) vkDestroyInstance(g_vk.instance, NULL);
     g_errors_total += g_vk.validation_errors;
     memset(&g_vk, 0, sizeof g_vk);
+    val_table_reset();
 }
 
 long vk_validation_errors_total(void) { return g_errors_total + (g_ready ? g_vk.validation_errors : 0); }
