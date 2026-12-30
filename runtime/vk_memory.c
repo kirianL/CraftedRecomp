@@ -3258,6 +3258,52 @@ VkResult vk_texture_image(const VkImageCreateInfo *ci, VkImage *img, VmaAllocati
     return vmaCreateImage(c->vma, ci, &ai, img, alloc, NULL);
 }
 
+// Last-resort host-visible fallback for sampled-only images after vk_oom_release + GPU retry both fail.
+// Never used for color/depth-stencil attachments, input attachments, or storage images.
+static volatile uint64_t g_host_img_bytes;
+static volatile uint64_t g_host_img_count;
+
+static int host_img_fallback_eligible(const VkImageCreateInfo *ci) {
+    if (!ci) return 0;
+    if (!(ci->usage & VK_IMAGE_USAGE_SAMPLED_BIT)) return 0;
+    if (ci->usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
+                     VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT))
+        return 0;
+    return 1;
+}
+
+VkResult vk_texture_image_host_fallback(const VkImageCreateInfo *ci, VkImage *img, VmaAllocation *alloc) {
+    static volatile int32_t logged;
+    VkCtx *c = vk_ctx();
+    if (!c || !ci || !img || !alloc || !host_img_fallback_eligible(ci)) return VK_ERROR_FEATURE_NOT_PRESENT;
+    VmaAllocationCreateInfo ai = {
+        .usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+        .requiredFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+    };
+    uint32_t mem_type = 0;
+    if (vmaFindMemoryTypeIndexForImageInfo(c->vma, ci, &ai, &mem_type) != VK_SUCCESS)
+        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    if (c->has_memory_priority) ai.priority = 0.2f;
+    VmaAllocationInfo info = {0};
+    VkResult r = vmaCreateImage(c->vma, ci, &ai, img, alloc, &info);
+    if (r != VK_SUCCESS) return r;
+    uint64_t bytes = (uint64_t)info.size;
+    uint64_t total_bytes = __atomic_add_fetch(&g_host_img_bytes, bytes, __ATOMIC_RELAXED);
+    uint64_t total_count = __atomic_add_fetch(&g_host_img_count, 1, __ATOMIC_RELAXED);
+    if (__atomic_exchange_n(&logged, 1, __ATOMIC_ACQ_REL) == 0) {
+        rt_log("vram: last-resort host-visible fallback used for sampled image %ux%ux%u fmt %d tiling %d "
+               "(%llu bytes; total %llu bytes across %llu images)",
+               ci->extent.width, ci->extent.height, ci->extent.depth, (int)ci->format, (int)ci->tiling,
+               (unsigned long long)bytes, (unsigned long long)total_bytes, (unsigned long long)total_count);
+    }
+    return VK_SUCCESS;
+}
+
+void vk_mem_host_img_fallback_stats(uint64_t *bytes, uint64_t *count) {
+    if (bytes) *bytes = __atomic_load_n(&g_host_img_bytes, __ATOMIC_RELAXED);
+    if (count) *count = __atomic_load_n(&g_host_img_count, __ATOMIC_RELAXED);
+}
+
 // At device creation: the staging and scratch pools with their kept blocks, and the persistent scratch ring, made
 // through a first small buffer each (the pool buffer freed at once), so the first world frame does not allocate them
 // (staging was first used there once the GPU took the early texture uploads).

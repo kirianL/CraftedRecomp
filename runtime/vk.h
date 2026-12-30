@@ -293,6 +293,9 @@ void vk_defer_free(void *p);
 VkResult vk_scratch_buffer(VkDeviceSize size, VkBuffer *buf, VmaAllocation *alloc);
 // A game texture's image with memory of its own: the texture pool, or a dedicated allocation (vk_memory.c).
 VkResult vk_texture_image(const VkImageCreateInfo *ci, VkImage *img, VmaAllocation *alloc);
+// Last-resort host-visible fallback for sampled-only images after vk_oom_release + GPU retry both fail.
+VkResult vk_texture_image_host_fallback(const VkImageCreateInfo *ci, VkImage *img, VmaAllocation *alloc);
+void vk_mem_host_img_fallback_stats(uint64_t *bytes, uint64_t *count);
 // Staging and scratch bytes the open upload batch holds until it completes. Large texture loads submit the batch early
 // (vk_texture.c UPLOAD_HELD_MAX) so the GPU starts on it and its buffers come back before the pools need new blocks.
 VkDeviceSize vk_upload_held(void);

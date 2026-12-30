@@ -311,6 +311,7 @@ int game_native_hz(void);                                 // Yoshi's native game
 double frame_limit_hz(void);                               // CRAFTED_FPS_LIMIT in Hz; 0 for the game's own rate
 void frame_rate_tick(void);                                // per game frame: fixed-step clock correction
 void frame_rate_present(void);                             // each present: re-assert engine fields, DOF toggle
+void frame_rate_note_window_interval(int interval, uint64_t period_ns);   // nvn_api_obj.c -> pacing log
 // Modes of yoshi_game.exe. main.c has run mem_init and parsed the paths; each mode calls ldr_load itself if it needs the
 // modules, registers its host functions, then seals (hostfn_seal, or implicitly at the first rt_call). Return the
 // process exit code.

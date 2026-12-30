@@ -240,7 +240,32 @@ static uint64_t fr_last_tick_ns;
 static uint64_t fr_log_ticks, fr_cap_frames, fr_resets;
 static double fr_real_sum, fr_game_sum, fr_eng_sum;
 static uint64_t fr_log_ns;
+static volatile int fr_win_interval = 1;
+static volatile uint64_t fr_win_period_ns;
 static int fr_debug = -1;
+
+// Called by nvn_api_obj.c whenever the game window's present interval or paced period is computed.
+void frame_rate_note_window_interval(int interval, uint64_t period_ns) {
+    __atomic_store_n(&fr_win_interval, interval, __ATOMIC_RELAXED);
+    __atomic_store_n(&fr_win_period_ns, period_ns, __ATOMIC_RELAXED);
+}
+
+// Opt-in override CRAFTED_FPS_60_NATIVE=0 routes a 60 FPS limit through FR_FIXED instead of FR_NATIVE.
+// Unset or 1 preserves the existing native 60 behavior.
+static int fps_60_native(void) {
+    const char *v = cfg_get("CRAFTED_FPS_60_NATIVE");
+    if (!v || !*v) return 1;
+    return strcmp(v, "0") != 0 && !cfg_ci_eq(v, "off") && !cfg_ci_eq(v, "false") && !cfg_ci_eq(v, "no");
+}
+
+static const char *fr_mode_name(int mode) {
+    switch (mode) {
+    case FR_NATIVE: return "FR_NATIVE";
+    case FR_FIXED: return "FR_FIXED";
+    case FR_VARIABLE: return "FR_VARIABLE";
+    default: return "FR_NONE";
+    }
+}
 
 static void app_fixed_dt_follow(int fixed) {
     volatile double *fdt = (volatile double *)(uintptr_t)app_fixed_dt_addr;
@@ -380,7 +405,8 @@ double frame_limit_hz(void) {
     double hz;
     if (!strcmp(v, "unlimited")) return INFINITY;
     hz = !strcmp(v, "display") ? frame_display_limit() : atoi(v);
-    if (hz <= 0 || hz == GAME_NATIVE_HZ) return 0.0;
+    if (hz <= 0) return 0.0;
+    if (hz == GAME_NATIVE_HZ && fps_60_native()) return 0.0;
     if (hz < LIMIT_MIN_HZ) hz = LIMIT_MIN_HZ;
     if (hz > LIMIT_MAX_HZ) hz = LIMIT_MAX_HZ;
     return hz;
@@ -709,18 +735,22 @@ static uint64_t frame_rate_engine(uint64_t *e_out) {
     }
     double hz = frame_limit_hz();
     int want = isinf(hz) ? FR_VARIABLE : hz == 0.0 ? FR_NATIVE : FR_FIXED;
+    int hz_changed = (want == FR_FIXED && fr_mode == FR_FIXED && hz != fr_target_hz);
     volatile uint8_t *newfrc = (volatile uint8_t *)(uintptr_t)(e + ENGINE_NEW_FRC);
     volatile uint8_t *upper_type = (volatile uint8_t *)(uintptr_t)(e + ENGINE_SMOOTH_UPPER_TYPE);
     volatile float *fixed_rate = (volatile float *)(uintptr_t)(e + ENGINE_FIXED_RATE);
-    if (want != fr_mode) {
-        int prev = fr_mode;
+    if (want != fr_mode || hz_changed) {
         fr_mode = want;
         fr_last_tick_ns = 0;
         fr_debt = 0;
         fr_real_sum = fr_game_sum = fr_eng_sum = 0;
         fr_log_ns = 0;
         fr_log_ticks = fr_cap_frames = fr_resets = 0;
+        int interval = __atomic_load_n(&fr_win_interval, __ATOMIC_RELAXED);
+        uint64_t period_ns = __atomic_load_n(&fr_win_period_ns, __ATOMIC_RELAXED);
+        char target_buf[32];
         if (want == FR_NATIVE) {
+            fr_target_hz = 0.0;
             *flags = (uint8_t)((*flags & ~(ENGINE_FIXED_BIT | ENGINE_SMOOTH_BIT)) | orig_smooth_bit);
             *newfrc = (uint8_t)((*newfrc & ~ENGINE_NEW_FRC_BIT) | orig_newfrc_bit);
             *upper_type = orig_upper_type;
@@ -728,18 +758,19 @@ static uint64_t frame_rate_engine(uint64_t *e_out) {
             *(volatile float *)(uintptr_t)(e + ENGINE_NEW_FRC_BLEND) = orig_blend;
             *(volatile float *)(uintptr_t)(e + ENGINE_NEW_FRC_AVG_TIME) = orig_avg_time;
             app_fixed_dt_follow(1);
-            if (prev != FR_NONE)
-                rt_log("frame rate: native pacing restored (60 fps gameplay, 30 fps on title/map) at present %llu",
-                       (unsigned long long)rt_presents());
+            if (!period_ns && interval > 0) period_ns = (uint64_t)interval * 1000000000ull / GAME_NATIVE_HZ;
+            double nat_hz = interval > 0 ? (double)GAME_NATIVE_HZ / (double)interval : (double)GAME_NATIVE_HZ;
+            snprintf(target_buf, sizeof target_buf, "%.3g Hz", nat_hz);
         } else if (want == FR_VARIABLE) {
+            fr_target_hz = INFINITY;
             *flags = (uint8_t)(*flags & ~(ENGINE_FIXED_BIT | ENGINE_SMOOTH_BIT));
             *newfrc = (uint8_t)(*newfrc & ~ENGINE_NEW_FRC_BIT);
             *upper_type = 2;
             *(volatile float *)(uintptr_t)(e + ENGINE_NEW_FRC_BLEND) = orig_blend;
             *(volatile float *)(uintptr_t)(e + ENGINE_NEW_FRC_AVG_TIME) = orig_avg_time;
             app_fixed_dt_follow(0);
-            rt_log("frame rate: variable delta time 1.0x enabled (CRAFTED_FPS_LIMIT=unlimited) at present %llu",
-                   (unsigned long long)rt_presents());
+            period_ns = 0;
+            snprintf(target_buf, sizeof target_buf, "unlimited");
         } else {
             fr_target_hz = hz;
             fr_step = 1.0 / hz;
@@ -757,9 +788,13 @@ static uint64_t frame_rate_engine(uint64_t *e_out) {
             *(volatile float *)(uintptr_t)(e + ENGINE_NEW_FRC_BLEND) = 0.0f;
             *(volatile float *)(uintptr_t)(e + ENGINE_NEW_FRC_AVG_TIME) = (float)fr_step;
             app_fixed_dt_follow(0);
-            rt_log("frame rate: fixed step at %.3g fps (1/%.3g s; clock correction max 1/30 s) at present %llu%s",
-                   hz, fr_step, (unsigned long long)rt_presents(), hz > 60.0 ? "" : " [custom limit]");
+            period_ns = (uint64_t)(1e9 / hz);
+            snprintf(target_buf, sizeof target_buf, "%.3g Hz", hz);
         }
+        rt_log("pacing: mode=%s limit=%s target=%s period=%.3f ms (%llu ns) interval=%d native60=%d (present %llu)",
+               fr_mode_name(want), cfg_value("CRAFTED_FPS_LIMIT"), target_buf,
+               period_ns / 1e6, (unsigned long long)period_ns, interval, fps_60_native(),
+               (unsigned long long)rt_presents());
     }
     if (e_out) *e_out = e;
     return e;

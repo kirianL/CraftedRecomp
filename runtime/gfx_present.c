@@ -13,6 +13,7 @@
 //
 // The window's size and mode are the settings CRAFTED_WINDOW_SIZE and CRAFTED_WINDOW_MODE, read when the window opens;
 // the PC Settings page's Display tab changes both while the game runs (wsys_apply_display).
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -411,9 +412,26 @@ static PFN_vkWaitForPresentKHR g_pw_fn;
 #define SHOWN_BINS 1024   // 0.25 ms bins up to 256 ms, as perf.c's frame-time summary
 static struct {
     uint64_t last, n, sum, max, min, refreshes[6], changes, prev_r;   // window: refreshes per frame 0..4, 5 or more
+    uint64_t dropped, held, phase_n;
+    double phase_sum_ns, phase_max_ns;
+    uint32_t win_hist[SHOWN_BINS];
     uint64_t all_n, all_sum, all_max, all_refreshes[6], all_changes;
+    uint64_t all_dropped, all_held, all_phase_n;
+    double all_phase_sum_ns, all_phase_max_ns;
     uint32_t hist[SHOWN_BINS];
 } g_sh;
+
+static double shown_hist_pct_ms(const uint32_t hist[SHOWN_BINS], uint64_t total, int pct) {
+    if (!total) return 0.0;
+    uint64_t rank = (total * (uint64_t)pct + 99ull) / 100ull;
+    if (rank < 1) rank = 1;
+    uint64_t acc = 0;
+    for (int b = 0; b < SHOWN_BINS; b++) {
+        acc += hist[b];
+        if (acc >= rank) return (double)(b + 1) * 0.25;
+    }
+    return (double)SHOWN_BINS * 0.25;
+}
 
 static void shown_record(uint64_t now) {
     uint64_t d = g_sh.last ? now - g_sh.last : 0;
@@ -421,8 +439,8 @@ static void shown_record(uint64_t now) {
     g_sh.last = now;
     if (first) return;
     double hz = gfx_window_refresh_hz();
-    uint64_t r = hz > 0 ? (uint64_t)(d * hz / 1e9 + 0.5) : 0;
-    if (r > 5) r = 5;
+    uint64_t r_raw = hz > 0 ? (uint64_t)(d * hz / 1e9 + 0.5) : 0;
+    uint64_t r = r_raw > 5 ? 5 : r_raw;
     if (g_sh.n && hz > 0 && r != g_sh.prev_r) g_sh.changes++, g_sh.all_changes++;
     g_sh.prev_r = r;
     g_sh.n++, g_sh.sum += d;
@@ -430,21 +448,53 @@ static void shown_record(uint64_t now) {
     if (!g_sh.min || d < g_sh.min) g_sh.min = d;
     g_sh.all_n++, g_sh.all_sum += d;
     if (d > g_sh.all_max) g_sh.all_max = d;
-    if (hz > 0) g_sh.refreshes[r]++, g_sh.all_refreshes[r]++;
+    if (hz > 0) {
+        g_sh.refreshes[r]++, g_sh.all_refreshes[r]++;
+        if (r_raw == 0) g_sh.dropped++, g_sh.all_dropped++;
+        double target_hz = frame_limit_hz();
+        if (target_hz == 0.0) target_hz = (double)game_native_hz();
+        uint64_t exp_r = (target_hz > 0.0 && !isinf(target_hz)) ? (uint64_t)(hz / target_hz + 0.5) : 1;
+        if (exp_r < 1) exp_r = 1;
+        if (r_raw > exp_r) g_sh.held++, g_sh.all_held++;
+        double refresh_ns = 1e9 / hz;
+        double rem = fmod((double)d, refresh_ns);
+        double phase_ns = rem < refresh_ns - rem ? rem : refresh_ns - rem;
+        g_sh.phase_sum_ns += phase_ns;
+        g_sh.all_phase_sum_ns += phase_ns;
+        if (phase_ns > g_sh.phase_max_ns) g_sh.phase_max_ns = phase_ns;
+        if (phase_ns > g_sh.all_phase_max_ns) g_sh.all_phase_max_ns = phase_ns;
+        g_sh.phase_n++;
+        g_sh.all_phase_n++;
+    }
     uint64_t b = d / 250000ull;
-    g_sh.hist[b < SHOWN_BINS ? b : SHOWN_BINS - 1]++;
+    uint32_t bi = (uint32_t)(b < SHOWN_BINS ? b : SHOWN_BINS - 1);
+    g_sh.win_hist[bi]++;
+    g_sh.hist[bi]++;
     if (g_sh.n < 60) return;
-    rt_log("shown: %llu presents: interval avg %.2f ms min %.2f max %.2f (%.1f fps); refreshes per frame at %.2f Hz: "
-           "0:%llu 1:%llu 2:%llu 3:%llu 4:%llu 5+:%llu; changes %llu",
-           (unsigned long long)g_sh.n, g_sh.sum / 1e6 / g_sh.n, g_sh.min / 1e6, g_sh.max / 1e6, g_sh.n * 1e9 / g_sh.sum,
-           hz, (unsigned long long)g_sh.refreshes[0], (unsigned long long)g_sh.refreshes[1],
+    double p50 = shown_hist_pct_ms(g_sh.win_hist, g_sh.n, 50);
+    double p99 = shown_hist_pct_ms(g_sh.win_hist, g_sh.n, 99);
+    double phase_avg = g_sh.phase_n ? (g_sh.phase_sum_ns / 1e6) / (double)g_sh.phase_n : 0.0;
+    double phase_max = g_sh.phase_max_ns / 1e6;
+    rt_log("shown: %llu presents: interval avg %.2f ms min %.2f p50 %.2f p99 %.2f max %.2f (%.1f fps); "
+           "dropped %llu held %llu; phase avg %.2f max %.2f ms; "
+           "refreshes per frame at %.2f Hz: 0:%llu 1:%llu 2:%llu 3:%llu 4:%llu 5+:%llu; changes %llu",
+           (unsigned long long)g_sh.n, g_sh.sum / 1e6 / g_sh.n, g_sh.min / 1e6, p50, p99, g_sh.max / 1e6,
+           g_sh.n * 1e9 / g_sh.sum,
+           (unsigned long long)g_sh.dropped, (unsigned long long)g_sh.held,
+           phase_avg, phase_max, hz,
+           (unsigned long long)g_sh.refreshes[0], (unsigned long long)g_sh.refreshes[1],
            (unsigned long long)g_sh.refreshes[2], (unsigned long long)g_sh.refreshes[3],
-           (unsigned long long)g_sh.refreshes[4], (unsigned long long)g_sh.refreshes[5], (unsigned long long)g_sh.changes);
+           (unsigned long long)g_sh.refreshes[4], (unsigned long long)g_sh.refreshes[5],
+           (unsigned long long)g_sh.changes);
     g_sh.n = g_sh.sum = g_sh.max = g_sh.min = g_sh.changes = 0;
+    g_sh.dropped = g_sh.held = g_sh.phase_n = 0;
+    g_sh.phase_sum_ns = g_sh.phase_max_ns = 0.0;
     memset(g_sh.refreshes, 0, sizeof g_sh.refreshes);
+    memset(g_sh.win_hist, 0, sizeof g_sh.win_hist);
 }
 
-// The run's shown intervals at exit (vk_backend.c gfx_exit_log): mean, 1% low (the slowest 1% of intervals) and max.
+// The run's shown intervals at exit (vk_backend.c gfx_exit_log): mean, 1% low (the slowest 1% of intervals),
+// p50, p99, max, dropped/held counts and refresh phase jitter.
 void gfx_present_shown_log(void) {
     static volatile int32_t done;
     if (plat_xchg32(&done, 1)) return;
@@ -455,10 +505,18 @@ void gfx_present_shown_log(void) {
             acc += g_sh.hist[b];
             if (acc >= cut) { low = (uint64_t)(b + 1) * 250000ull; break; }
         }
-        rt_log("shown: run: %llu presents, mean %.1f fps, 1%% low %.1f fps, max %.2f ms; refreshes per frame 0:%llu 1:%llu "
-               "2:%llu 3:%llu 4:%llu 5+:%llu; changes %llu",
+        double p50 = shown_hist_pct_ms(g_sh.hist, g_sh.all_n, 50);
+        double p99 = shown_hist_pct_ms(g_sh.hist, g_sh.all_n, 99);
+        double phase_avg = g_sh.all_phase_n ? (g_sh.all_phase_sum_ns / 1e6) / (double)g_sh.all_phase_n : 0.0;
+        double phase_max = g_sh.all_phase_max_ns / 1e6;
+        rt_log("shown: run: %llu presents, mean %.1f fps, 1%% low %.1f fps, p50 %.2f p99 %.2f max %.2f ms; "
+               "dropped %llu held %llu; phase avg %.2f max %.2f ms; "
+               "refreshes per frame 0:%llu 1:%llu 2:%llu 3:%llu 4:%llu 5+:%llu; changes %llu",
                (unsigned long long)g_sh.all_n, g_sh.all_n * 1e9 / g_sh.all_sum, low ? 1e9 / low : 0.0,
-               g_sh.all_max / 1e6, (unsigned long long)g_sh.all_refreshes[0], (unsigned long long)g_sh.all_refreshes[1],
+               p50, p99, g_sh.all_max / 1e6,
+               (unsigned long long)g_sh.all_dropped, (unsigned long long)g_sh.all_held,
+               phase_avg, phase_max,
+               (unsigned long long)g_sh.all_refreshes[0], (unsigned long long)g_sh.all_refreshes[1],
                (unsigned long long)g_sh.all_refreshes[2], (unsigned long long)g_sh.all_refreshes[3],
                (unsigned long long)g_sh.all_refreshes[4], (unsigned long long)g_sh.all_refreshes[5],
                (unsigned long long)g_sh.all_changes);

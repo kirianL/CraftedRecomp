@@ -242,6 +242,8 @@ static void log_limited(volatile int32_t *n, const char *fmt, ...) {
 }
 
 static void oom_release(void);
+// Defined in runtime/vk_memory.c (pending declaration in runtime/vk.h).
+// Declared in vk.h: vk_texture_image_host_fallback
 
 static void barrier(VkCommandBuffer cb, VkPipelineStageFlags2 src, VkAccessFlags2 sa, VkPipelineStageFlags2 dst,
                     VkAccessFlags2 da) {
@@ -751,6 +753,12 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init, float fo
             log_limited(&n_retried, "image creation failed (%d), tried again after a memory release: %s (%ux%ux%u fmt %#x)",
                         (int)r, again == VK_SUCCESS ? "created" : "failed again", w, h, depth, d->format);
             r = again;
+            // Last-resort fallback: sampled-only images (no attachment, input-attachment, or storage usage) may live
+            // in host-visible memory after vk_oom_release + GPU retry both fail.
+            if (r == VK_ERROR_OUT_OF_HOST_MEMORY || r == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
+                VkResult fb = vk_texture_image_host_fallback(&ci, &img, &e->alloc);
+                if (fb == VK_SUCCESS) r = fb;
+            }
         }
         if (r != VK_SUCCESS) {
             log_limited(&n_failed, "image creation failed (%d): nvn fmt %#x %ux%ux%u target %d levels %u layers %u", (int)r,
@@ -1738,7 +1746,10 @@ static volatile int32_t n_kept;
 
 // vk_mem_changed over the pages wholly inside e's storage (all of its pages when it fills none): a neighbour that shares
 // the first or last page does not count as a write to e. A texture that fills no page shares all of its pages, so
-// there a page write counts only when e's own bytes differ from the copy taken at the GPU write. TotK's Purah Pad
+// there a page write counts only when e's own bytes differ from the copy taken at the GPU write. When vk_mem_changed
+// returns -1 (range not write-watched) and e->snap is present, compare the snapshot bytes so CPU overwrites are still
+// caught; without a snapshot, -1 stays 0 so untracked pools do not discard every GPU-owned render target.
+// TotK's Purah Pad
 // camera renders the ID, screen rect and depth of what is under the reticle into 4x4 targets of 512 bytes, two
 // slots used in turn, and the CPU reads them a frame later. One slot's rect target shares its page with data the CPU
 // writes every frame: without the copy its renders were never written back, the game read a zero rect every other
@@ -1747,10 +1758,13 @@ static int storage_rewritten(const Tex *e, uint32_t since, uint32_t *now) {
     uint64_t lo = (e->pub.addr + 0xfff) & ~0xfffull, hi = (e->pub.addr + e->t.L.size) & ~0xfffull;
     if (hi <= lo) lo = e->pub.addr, hi = e->pub.addr + e->t.L.size;
     int ch = vk_mem_changed(lo, hi - lo, since, now);
-    if (ch != 1 || !since || !e->snap || memcmp(e->snap, (const void *)(uintptr_t)e->pub.addr, e->t.L.size)) return ch == 1;
-    log_limited(&n_kept, "write-back of %#llx kept: fmt %#x %ux%u, %llu bytes; a neighbour wrote its page",
+    if (ch == 0 || !since) return 0;
+    if (ch == -1 && !e->snap) return 0;
+    if (!e->snap || memcmp(e->snap, (const void *)(uintptr_t)e->pub.addr, e->t.L.size)) return 1;
+    log_limited(&n_kept, "write-back of %#llx kept: fmt %#x %ux%u, %llu bytes; %s",
                 (unsigned long long)e->pub.addr, e->t.d.format, e->t.d.width, e->t.d.height,
-                (unsigned long long)e->t.L.size);
+                (unsigned long long)e->t.L.size,
+                ch < 0 ? "write-watch untracked, bytes unchanged" : "a neighbour wrote its page");
     return 0;
 }
 
@@ -1963,10 +1977,8 @@ static void rescale_check(Tex *e) {
 // Live entries keep their image: the volumetric lightmap atlas (vk_texture_storage_bound_locked) has page writes
 // reported over storage that holds no texels of it.
 static uint64_t n_cpu_takeback;   // since the last perf line
-static void takeback_storage(Tex *e) {
-    if (!e->pub.mirrored || !e->pub.gpu_owned) return;
-    uint32_t now;
-    if (storage_rewritten(e, e->gpu_gen, &now) != 1) return;
+// Caller holds tex_lock and must NOT hold owned_lock (own_remove takes owned_lock exclusively).
+static void takeback_storage_now(Tex *e) {
     static volatile int32_t n_logged;
     log_limited(&n_logged, "texture %#llx (%ux%u fmt %#x) taken back with storage the CPU rewrote after a GPU write: "
                 "uploaded from its storage", (unsigned long long)e->pub.addr, e->t.d.width, e->t.d.height, e->t.d.format);
@@ -1976,6 +1988,13 @@ static void takeback_storage(Tex *e) {
     e->gpu_mips = 0;
     e->gpu_dirty = 0;
     e->uploaded = 0;
+}
+
+static void takeback_storage(Tex *e) {
+    if (!e->pub.mirrored || !e->pub.gpu_owned) return;
+    uint32_t now;
+    if (storage_rewritten(e, e->gpu_gen, &now) != 1) return;
+    takeback_storage_now(e);
 }
 
 static void entry_live(Tex *e) {
@@ -2145,8 +2164,15 @@ static void own_written(Tex *e, uint32_t mip_mask) {
         e->gpu_dirty = 1;
         storage_rewritten(e, 0, &e->gpu_gen);   // CPU writes up to here are older than this render
         if (wb_exact < 0) wb_exact = cfg_bool("CRAFTED_WB_EXACT");
-        if (wb_exact && !e->snap && e->t.L.size <= SNAP_MAX && fills_no_page(e) && !(e->snap = malloc(SNAP_MAX)))
-            rt_fatal("vk: out of memory for a texture's storage copy");
+        if (wb_exact && !e->snap && e->t.L.size > 0 && e->t.L.size <= SNAP_MAX && fills_no_page(e)) {
+            e->snap = malloc((size_t)e->t.L.size);
+            if (!e->snap) {
+                static volatile int32_t n_snap_oom;
+                log_limited(&n_snap_oom,
+                            "out of memory for storage copy of %#llx (%llu bytes); falling back to page tracking",
+                            (unsigned long long)e->pub.addr, (unsigned long long)e->t.L.size);
+            }
+        }
         if (e->snap) memcpy(e->snap, (const void *)(uintptr_t)e->pub.addr, e->t.L.size);
         e->gpu_seq = ++gpu_writes;
         e->gpu_fence = vk_exec_recording_fence();
@@ -2986,8 +3012,12 @@ void vk_texture_write_back(uint64_t addr, uint64_t size) {
     int n = owned_dirty(addr, size, hit), k = 0;   // owned[] cannot change while tex_lock is held
     for (int i = 0; i < n; i++) {
         uint32_t now;
-        if (storage_rewritten(hit[i], hit[i]->gpu_gen, &now) == 1) hit[i]->gpu_dirty = 0;
-        else hit[k++] = hit[i];
+        if (storage_rewritten(hit[i], hit[i]->gpu_gen, &now) == 1) {
+            if (hit[i]->pub.mirrored && hit[i]->pub.gpu_owned) takeback_storage_now(hit[i]);
+            else hit[i]->gpu_dirty = 0;
+        } else {
+            hit[k++] = hit[i];
+        }
     }
     for (int i = 1; i < k; i++)
         for (int j = i; j > 0 && hit[j - 1]->gpu_seq > hit[j]->gpu_seq; j--) {
@@ -3059,8 +3089,12 @@ void vk_texture_write_back_small(uint64_t fence) {
     int k = 0;
     for (int i = 0; i < n; i++) {
         uint32_t now;
-        if (storage_rewritten(hit[i], hit[i]->gpu_gen, &now) == 1) hit[i]->gpu_dirty = 0;
-        else hit[k++] = hit[i];
+        if (storage_rewritten(hit[i], hit[i]->gpu_gen, &now) == 1) {
+            if (hit[i]->pub.mirrored && hit[i]->pub.gpu_owned) takeback_storage_now(hit[i]);
+            else hit[i]->gpu_dirty = 0;
+        } else {
+            hit[k++] = hit[i];
+        }
     }
     for (int i = 1; i < k; i++)
         for (int j = i; j > 0 && hit[j - 1]->gpu_seq > hit[j]->gpu_seq; j--) {
@@ -3527,3 +3561,82 @@ const VkTexImage *vk_texture_demote(const VkTexImage *img, const char *why) {
     unlock();
     return img;
 }
+
+#ifdef CRAFTED_WB_SNAP_TEST
+// Synthetic unit test for small-texture snap tracking, vk_mem_changed == -1 handling, and full takeback_storage
+// transition inside vk_texture_write_back. Caller supplies a mock vk_mem_changed controlled by set_ch(int).
+// Returns 0 on success, or a positive code identifying the failed check.
+int vk_texture_wb_snap_selftest(void (*set_ch)(int)) {
+    uint8_t page[4096];
+    memset(page, 0x11, sizeof page);
+    const uint64_t sz = 64;
+    Tex e;
+    memset(&e, 0, sizeof e);
+    e.pub.addr = (uintptr_t)page;
+    e.pub.mirrored = 1;
+    e.t.L.size = sz;
+    e.t.d.format = 0x25;
+    e.t.d.width = 4;
+    e.t.d.height = 4;
+    e.snap = malloc((size_t)sz);
+    if (!e.snap) return 1;
+    memcpy(e.snap, page, (size_t)sz);
+
+    uint32_t now = 0;
+    int rc = 0;
+    lock();
+
+    // 1. Neighbor write only with ch == 1: snap matches -> kept (returns 0), stays owned/dirty/uploaded.
+    e.pub.gpu_owned = 1;
+    e.gpu_mips = 1;
+    e.gpu_dirty = 1;
+    e.uploaded = 1;
+    e.gpu_gen = 1;
+    own_add(&e);
+    page[256] = 0x99;
+    set_ch(1);
+    if (storage_rewritten(&e, e.gpu_gen, &now) != 0) { rc = 2; goto done; }
+    if (!e.pub.gpu_owned || !e.gpu_dirty || !e.uploaded || !e.listed) { rc = 3; goto done; }
+
+    // 2. CPU overwrites texture bytes with ch == 1: vk_texture_write_back runs full takeback_storage transition.
+    page[0] ^= 0xff;
+    set_ch(1);
+    vk_texture_write_back(e.pub.addr, sz);
+    if (e.pub.gpu_owned || e.gpu_mips || e.gpu_dirty || e.uploaded || e.listed) { rc = 4; goto done; }
+
+    // 3. ch == -1 (untracked) with snap matching -> kept (returns 0).
+    memcpy(e.snap, page, (size_t)sz);
+    e.pub.gpu_owned = 1;
+    e.gpu_mips = 1;
+    e.gpu_dirty = 1;
+    e.uploaded = 1;
+    e.gpu_gen = 2;
+    own_add(&e);
+    set_ch(-1);
+    if (storage_rewritten(&e, e.gpu_gen, &now) != 0) { rc = 5; goto done; }
+
+    // 4. ch == -1 (untracked) with snap differing -> rewritten (returns 1) and full takeback transition.
+    page[1] ^= 0xff;
+    set_ch(-1);
+    if (storage_rewritten(&e, e.gpu_gen, &now) != 1) { rc = 6; goto done; }
+    takeback_storage_now(&e);
+    if (e.pub.gpu_owned || e.gpu_mips || e.gpu_dirty || e.uploaded || e.listed) { rc = 7; goto done; }
+
+    // 5. ch == -1 (untracked) without snap -> returns 0 (preserves safe non-write-watched behavior).
+    free(e.snap);
+    e.snap = NULL;
+    e.pub.gpu_owned = 1;
+    e.gpu_mips = 1;
+    e.gpu_dirty = 1;
+    e.uploaded = 1;
+    e.gpu_gen = 3;
+    set_ch(-1);
+    if (storage_rewritten(&e, e.gpu_gen, &now) != 0) { rc = 8; goto done; }
+
+done:
+    own_remove(&e);
+    unlock();
+    free(e.snap);
+    return rc;
+}
+#endif

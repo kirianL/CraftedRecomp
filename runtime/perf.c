@@ -97,6 +97,11 @@ void perf_count(int kind) {
 #define FT_WORST 5
 #define FT_PERIOD_NS 60000000000ull
 typedef struct { uint64_t frame, ns, wait[PERF_N], replay; } FtWorst;
+typedef struct { double active_s, wall_s, mean_active, mean_wall; } FtRates;
+typedef struct {
+    double frame_ms, xlate_ms, pipe_ms, tex_other_ms, astc_ms, replay_ms;
+    double fence_ms, drain_ms, pace_ms, unaccounted_ms, overlap_ms;
+} FtWorstSplit;
 static struct {
     uint64_t t0, frames, sum, over25, over50, over100, max_ns;
     double sumsq;
@@ -106,6 +111,39 @@ static struct {
 } ft;
 static uint64_t summary_t0;   // start of the current period (0: not started)
 
+static void ft_rates_calc(uint64_t frames, uint64_t sum_ns, uint64_t t0, uint64_t now, FtRates *out) {
+    out->active_s = (double)sum_ns / 1e9;
+    out->wall_s = now >= t0 ? (double)(now - t0) / 1e9 : 0.0;
+    out->mean_active = out->active_s > 0.0 ? (double)frames / out->active_s : 0.0;
+    out->mean_wall = out->wall_s > 0.0 ? (double)frames / out->wall_s : 0.0;
+}
+
+static void ft_worst_split(const FtWorst *w, FtWorstSplit *out) {
+    uint64_t astc_ns = w->wait[PERF_ASTC];
+    uint64_t tex_other_ns = w->wait[PERF_TEX] > astc_ns ? w->wait[PERF_TEX] - astc_ns : 0;
+    // PERF_ASTC is nested inside PERF_TEX in upload() (standalone only in WriteTexels); taking the max avoids
+    // double-counting ASTC inside upload() while still accounting for standalone WriteTexels ASTC time.
+    uint64_t tex_total_ns = w->wait[PERF_TEX] > astc_ns ? w->wait[PERF_TEX] : astc_ns;
+    // replay (vk_exec_record) includes waits that happened inside it, so accounted_ns can exceed w->ns.
+    double accounted_ns = (double)w->wait[PERF_XLATE] + (double)w->wait[PERF_PIPE] + (double)tex_total_ns +
+                          (double)w->wait[PERF_FENCE] + (double)w->wait[PERF_DRAIN] + (double)w->wait[PERF_PACE] +
+                          (double)w->replay;
+    double frame_ns_d = (double)w->ns;
+    double diff_ns = frame_ns_d - accounted_ns;
+
+    out->frame_ms = frame_ns_d / 1e6;
+    out->xlate_ms = (double)w->wait[PERF_XLATE] / 1e6;
+    out->pipe_ms = (double)w->wait[PERF_PIPE] / 1e6;
+    out->tex_other_ms = (double)tex_other_ns / 1e6;
+    out->astc_ms = (double)astc_ns / 1e6;
+    out->replay_ms = (double)w->replay / 1e6;
+    out->fence_ms = (double)w->wait[PERF_FENCE] / 1e6;
+    out->drain_ms = (double)w->wait[PERF_DRAIN] / 1e6;
+    out->pace_ms = (double)w->wait[PERF_PACE] / 1e6;
+    out->unaccounted_ms = diff_ns > 0.0 ? diff_ns / 1e6 : 0.0;
+    out->overlap_ms = diff_ns < 0.0 ? -diff_ns / 1e6 : 0.0;
+}
+
 static void ft_report(uint64_t now, const char *tag) {
     if (ft.frames && ft.sum) {
         uint64_t cut = (ft.frames + 99) / 100, acc = 0, low = 0;   // the slowest 1% of frames
@@ -113,19 +151,27 @@ static void ft_report(uint64_t now, const char *tag) {
             acc += ft.hist[b];
             if (acc >= cut) { low = (uint64_t)(b + 1) * 250000ull; break; }   // upper edge of the bin
         }
+        FtRates r;
+        ft_rates_calc(ft.frames, ft.sum, ft.t0, now, &r);
         double mean_ns = (double)ft.sum / (double)ft.frames;
         double var = ft.sumsq / (double)ft.frames - mean_ns * mean_ns;
         double stddev_ms = var > 0.0 ? sqrt(var) / 1e6 : 0.0;
-        rt_log("frametime: %s: %llu frames in %.1f s, mean %.1f fps, 1%% low %.1f fps, p99 %.2f ms, stddev %.2f ms, max %.2f ms, over 25 ms %llu, 50 ms %llu, 100 ms %llu",
-               tag, (unsigned long long)ft.frames, (now - ft.t0) / 1e9, ft.frames * 1e9 / ft.sum, low ? 1e9 / low : 0.0,
-               low / 1e6, stddev_ms, ft.max_ns / 1e6, (unsigned long long)ft.over25, (unsigned long long)ft.over50,
-               (unsigned long long)ft.over100);
+        rt_log("frametime: %s: %llu frames; active %.1f s (mean %.1f fps), wall %.1f s (mean %.1f fps), 1%% low %.1f fps, p99 %.2f ms, stddev %.2f ms, max %.2f ms, over 25 ms %llu, 50 ms %llu, 100 ms %llu",
+               tag, (unsigned long long)ft.frames, r.active_s, r.mean_active, r.wall_s, r.mean_wall,
+               low ? 1e9 / low : 0.0, low / 1e6, stddev_ms, ft.max_ns / 1e6, (unsigned long long)ft.over25,
+               (unsigned long long)ft.over50, (unsigned long long)ft.over100);
         for (int i = 0; i < ft.nworst; i++) {
             const FtWorst *w = &ft.worst[i];
-            rt_log("frametime:   worst frame %llu: %.1f ms; shader translation %.1f, pipeline build %.1f, texture upload %.1f (astc %.1f), replay %.1f, fence/present wait %.1f, pacing %.1f",
-                   (unsigned long long)w->frame, w->ns / 1e6, w->wait[PERF_XLATE] / 1e6, w->wait[PERF_PIPE] / 1e6,
-                   w->wait[PERF_TEX] / 1e6, w->wait[PERF_ASTC] / 1e6, w->replay / 1e6,
-                   (w->wait[PERF_FENCE] + w->wait[PERF_DRAIN]) / 1e6, w->wait[PERF_PACE] / 1e6);
+            FtWorstSplit s;
+            ft_worst_split(w, &s);
+            if (s.overlap_ms > 0.0)
+                rt_log("frametime:   worst frame %llu: %.1f ms; shader translation %.1f, pipeline build %.1f, texture other %.1f, astc %.1f, replay %.1f, fence wait %.1f, drain %.1f, pacing %.1f, unaccounted %.1f (overlap %.1f; replay includes waits)",
+                       (unsigned long long)w->frame, s.frame_ms, s.xlate_ms, s.pipe_ms, s.tex_other_ms, s.astc_ms,
+                       s.replay_ms, s.fence_ms, s.drain_ms, s.pace_ms, s.unaccounted_ms, s.overlap_ms);
+            else
+                rt_log("frametime:   worst frame %llu: %.1f ms; shader translation %.1f, pipeline build %.1f, texture other %.1f, astc %.1f, replay %.1f, fence wait %.1f, drain %.1f, pacing %.1f, unaccounted %.1f",
+                       (unsigned long long)w->frame, s.frame_ms, s.xlate_ms, s.pipe_ms, s.tex_other_ms, s.astc_ms,
+                       s.replay_ms, s.fence_ms, s.drain_ms, s.pace_ms, s.unaccounted_ms);
         }
     }
     memset(&ft, 0, sizeof ft);
@@ -273,3 +319,121 @@ void perf_present(uint64_t frame) {
     memset(wait_ns, 0, sizeof wait_ns);
     win_start = now;
 }
+
+#ifdef CRAFTED_PERF_TEST
+#include <stdarg.h>
+
+unsigned rt_trace;
+static uint64_t test_now_ns;
+static char test_logs[8][512];
+static int test_nlogs;
+
+void rt_log(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    char *dst = test_nlogs < 8 ? test_logs[test_nlogs] : NULL;
+    if (dst) {
+        vsnprintf(dst, sizeof test_logs[0], fmt, ap);
+        printf("%s\n", dst);
+        test_nlogs++;
+    }
+    va_end(ap);
+}
+uint64_t kern_now_ns(void) { return test_now_ns; }
+const char *cfg_get(const char *name) { (void)name; return NULL; }
+void audio_dump_finish(void) {}
+void gfx_shader_counts(uint64_t *keys, uint64_t *xlated) { *keys = 0; *xlated = 0; }
+void kern_sched_report(uint64_t frame) { (void)frame; }
+void kern_core_diag_frame(uint64_t frame, uint64_t interval_ns) { (void)frame; (void)interval_ns; }
+uint32_t plat_thread_id(void) { return 1; }
+int plat_thread_perf_core(void) { return -1; }
+void plat_process_memory(uint64_t *res, uint64_t *prv) { *res = 0; *prv = 0; }
+
+static int near_d(double a, double b, double eps) { return fabs(a - b) <= eps; }
+
+int main(void) {
+    int fail = 0;
+
+    // 1. Trailing pause of 38.5 s: active_s vs wall_s and exact matching means.
+    const uint64_t frames = 600;
+    const uint64_t active_ns = 10000000000ull;   // 10.0 s active (60.0 fps)
+    const uint64_t pause_ns = 38500000000ull;    // 38.5 s trailing pause -> 48.5 s wall
+    const uint64_t t0 = 1000000000ull;
+    const uint64_t now = t0 + active_ns + pause_ns;
+
+    FtRates r;
+    ft_rates_calc(frames, active_ns, t0, now, &r);
+    double exp_wall_s = r.active_s + 38.5;
+    double exp_mean_active = (double)frames / r.active_s;
+    double exp_mean_wall = (double)frames / r.wall_s;
+    if (!near_d(r.active_s, 10.0, 1e-12) || !near_d(r.wall_s, exp_wall_s, 1e-12) ||
+        !near_d(r.mean_active, exp_mean_active, 1e-12) || !near_d(r.mean_wall, exp_mean_wall, 1e-12) ||
+        near_d(r.mean_active, r.mean_wall, 1e-3)) {
+        fprintf(stderr, "FAIL rates: active=%.6f wall=%.6f mean_active=%.6f mean_wall=%.6f\n",
+                r.active_s, r.wall_s, r.mean_active, r.mean_wall);
+        fail = 1;
+    }
+
+    // 2. Non-overlapping worst frame with non-zero PERF_ASTC inside PERF_TEX, PERF_FENCE, and PERF_DRAIN.
+    FtWorst w;
+    memset(&w, 0, sizeof w);
+    w.frame = 42;
+    w.ns = 100000000ull;             // 100.0 ms
+    w.wait[PERF_XLATE] = 10000000ull; //  10.0 ms
+    w.wait[PERF_PIPE] = 5000000ull;   //   5.0 ms
+    w.wait[PERF_TEX] = 20000000ull;   //  20.0 ms (includes 12.0 ms ASTC)
+    w.wait[PERF_ASTC] = 12000000ull;  //  12.0 ms -> tex_other = 8.0 ms
+    w.wait[PERF_FENCE] = 15000000ull; //  15.0 ms
+    w.wait[PERF_DRAIN] = 8000000ull;  //   8.0 ms
+    w.wait[PERF_PACE] = 2000000ull;   //   2.0 ms
+    w.replay = 25000000ull;           //  25.0 ms (sum accounted = 85.0 ms, unaccounted = 15.0 ms)
+
+    FtWorstSplit s;
+    ft_worst_split(&w, &s);
+    double sum_ms = s.xlate_ms + s.pipe_ms + s.tex_other_ms + s.astc_ms + s.replay_ms +
+                    s.fence_ms + s.drain_ms + s.pace_ms + s.unaccounted_ms;
+    if (!near_d(s.tex_other_ms, 8.0, 1e-12) || !near_d(s.astc_ms, 12.0, 1e-12) ||
+        !near_d(s.fence_ms, 15.0, 1e-12) || !near_d(s.drain_ms, 8.0, 1e-12) ||
+        !near_d(s.unaccounted_ms, 15.0, 1e-12) || !near_d(s.overlap_ms, 0.0, 1e-12) ||
+        !near_d(sum_ms, s.frame_ms, 1e-12)) {
+        fprintf(stderr, "FAIL worst split: tex_other=%.3f astc=%.3f fence=%.3f drain=%.3f unacc=%.3f ov=%.3f sum=%.3f frame=%.3f\n",
+                s.tex_other_ms, s.astc_ms, s.fence_ms, s.drain_ms, s.unaccounted_ms, s.overlap_ms, sum_ms, s.frame_ms);
+        fail = 1;
+    }
+
+    // 3. Emit via ft_report and verify formatted strings.
+    memset(&ft, 0, sizeof ft);
+    test_nlogs = 0;
+    ft.t0 = t0;
+    ft.frames = frames;
+    ft.sum = active_ns;
+    double d_avg = (double)active_ns / (double)frames;
+    ft.sumsq = (double)frames * d_avg * d_avg;
+    ft.max_ns = w.ns;
+    ft.hist[FT_BINS - 1] = 1;
+    ft.hist[66] = (uint32_t)(frames - 1);
+    ft.over25 = ft.over50 = 1;
+    ft.worst[0] = w;
+    ft.nworst = 1;
+    ft_report(now, "exit");
+    if (test_nlogs != 2 ||
+        !strstr(test_logs[0], "active 10.0 s (mean 60.0 fps), wall 48.5 s (mean 12.4 fps)") ||
+        !strstr(test_logs[1], "texture other 8.0, astc 12.0, replay 25.0, fence wait 15.0, drain 8.0, pacing 2.0, unaccounted 15.0")) {
+        fprintf(stderr, "FAIL ft_report format (nlogs=%d)\n", test_nlogs);
+        fail = 1;
+    }
+
+    // 4. Overlap case: replay includes waits, so accounted > frame_ms clamps unaccounted to 0 and reports overlap.
+    FtWorst wo = w;
+    wo.ns = 60000000ull; // 60.0 ms < 85.0 ms accounted -> overlap 25.0 ms
+    FtWorstSplit so;
+    ft_worst_split(&wo, &so);
+    if (!near_d(so.unaccounted_ms, 0.0, 1e-12) || !near_d(so.overlap_ms, 25.0, 1e-12)) {
+        fprintf(stderr, "FAIL overlap: unacc=%.3f overlap=%.3f\n", so.unaccounted_ms, so.overlap_ms);
+        fail = 1;
+    }
+
+    if (!fail) printf("PASS: perf unit tests\n");
+    return fail;
+}
+#endif

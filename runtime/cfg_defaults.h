@@ -38,6 +38,7 @@ static const struct { const char *name, *def; } cfg_defaults[] = {
     {"CRAFTED_FULLSCREEN", "0"}, {"CRAFTED_WINDOW_SIZE", "1280x720"}, {"CRAFTED_VK_PRESENT", "mailbox"},
     {"CRAFTED_ASPECT", "fit"}, {"CRAFTED_GAME_ASPECT", "auto"}, {"CRAFTED_CAMERA_WIDTH", "100"},
     {"CRAFTED_FPS_LIMIT", "60"},        // frame_rate.c: 60 is Yoshi's native gameplay rate
+    {"CRAFTED_FPS_60_NATIVE", "1"},     // frame_rate.c: 0 opts 60 FPS into FR_FIXED pacing
     {"CRAFTED_FPS_OVERLAY", "0"},       // fps_overlay.c: the frame rate in the window's top left corner
     // Rendering resolution (gfx_res.c, vk_texture.c render_scale_of)
     {"CRAFTED_RENDER_SCALE", "100"}, {"CRAFTED_DYNAMIC_RES", "0"},

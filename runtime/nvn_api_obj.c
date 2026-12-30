@@ -682,11 +682,40 @@ NVN_API(nvnWindowSetCrop) {
 // The display runs at a fixed 60 Hz (the nn::vi vsync thread, ov_services.c), so one game frame lasts `interval` ticks,
 // as on the Switch. A frame limit above 30 (frame_rate.c) replaces the interval: one frame lasts 1 / limit.
 #define VSYNC_HZ 60ull
+
+static PlatMutex g_pace_log_lock = PLAT_MUTEX_INIT;
+
 static uint64_t present_period(const win_t *o) {
     double hz = frame_limit_hz();
-    if (isinf(hz)) return 0;
-    if (hz > 0) return (uint64_t)(1e9 / hz);
-    return (o->interval > 0 ? (uint64_t)o->interval : 1ull) * 1000000000ull / VSYNC_HZ;
+    int interval = o->interval > 0 ? o->interval : 1;
+    uint64_t period = isinf(hz) ? 0
+                    : hz > 0    ? (uint64_t)(1e9 / hz)
+                                : (uint64_t)interval * 1000000000ull / VSYNC_HZ;
+    frame_rate_note_window_interval(interval, period);
+    static int last_interval = -1;
+    static uint64_t last_period = UINT64_MAX;
+    static double last_hz = -1.0;
+    int changed = 0;
+    plat_mutex_lock(&g_pace_log_lock);
+    if (interval != last_interval || period != last_period || hz != last_hz) {
+        last_interval = interval;
+        last_period = period;
+        last_hz = hz;
+        changed = 1;
+    }
+    plat_mutex_unlock(&g_pace_log_lock);
+    if (changed) {
+        if (isinf(hz)) {
+            rt_log("pacing: window interval=%d limit=%s target=unlimited period=0.000 ms (0 ns)",
+                   interval, cfg_value("CRAFTED_FPS_LIMIT"));
+        } else {
+            double target_hz = hz > 0 ? hz : (double)VSYNC_HZ / (double)interval;
+            rt_log("pacing: window interval=%d limit=%s target=%.3g Hz period=%.3f ms (%llu ns)",
+                   interval, cfg_value("CRAFTED_FPS_LIMIT"), target_hz,
+                   period / 1e6, (unsigned long long)period);
+        }
+    }
+    return period;
 }
 
 // MacNativeGames nvn_pace.h: the present slot is the previous slot plus one period. Early: wait for the slot. Late by
@@ -745,9 +774,10 @@ NVN_API(nvnQueuePresentTexture) {
     if (o->magic != NVN_WIN_MAGIC || idx < 0 || idx >= o->ntex || idx >= 4 || !o->tex[idx])
         rt_fatal("nvn: QueuePresentTexture of image %d on window %p", idx, (void *)o);
     o->presents++;
+    uint64_t period = present_period(o);
     frame_rate_present();
     const tex_t *t = (const tex_t *)o->tex[idx];
-    uint64_t period = present_period(o), now = kern_now_ns();
+    uint64_t now = kern_now_ns();
     uint64_t slot = now + pace(&o->pace, now, period);
     gfx_backend()->present(t, o->crop, slot, o->presents);
     o->ticket[idx] = o->presents;

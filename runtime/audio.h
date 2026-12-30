@@ -4,9 +4,13 @@
 
 // Reapply the master, stream and source gains after a focus change or a menu edit.
 void audio_apply_volume(void);
+#include <stddef.h>
 #include <stdint.h>
 
 #define AUDIO_RATE 48000   // audout's output rate: the game's PCM goes to the device at this rate
+
+// Lock-free summary of device callback progress and recovery counters for watchdog / stall dumps.
+void audio_stall_info(char *buf, size_t cap);
 
 typedef struct AudioDev AudioDev;
 

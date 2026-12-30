@@ -18,6 +18,8 @@
 #include "platform/platform.h"
 
 #define PULL_CHANNELS_MAX 8
+#define AUDIO_STALL_NS 2000000000ull
+#define AUDIO_REOPEN_COOLDOWN_NS 2000000000ull
 
 struct AudioDev {
     AudioDev *next;
@@ -25,7 +27,8 @@ struct AudioDev {
     int movie;
     SDL_AudioStream *stream;
     unsigned frame_bytes;
-    int bound;                          // audio_dev_pause: a paused stream is unbound, the others play on
+    int32_t bound;                      // audio_dev_pause: a paused stream is unbound, the others play on
+    int32_t paused;                     // requested pause state, preserved across device reopen
     uint64_t put;                       // bytes queued to the stream since open (the caller's lock)
     volatile int32_t want;              // 1 while the guest has buffers queued: a device request that finds the stream
                                         // short then is an underrun
@@ -36,11 +39,26 @@ struct AudioDev {
 
 static volatile int32_t g_sdl_audio;   // 1 initialised, -1 failed
 // The shared logical device, opened by the first stream and closed with the last. g_lock is a spin lock: opening and
-// closing are rare and short.
+// closing are rare and short. Callbacks (on_get, on_pull, on_postmix) and audio_stall_info never take g_lock.
 static volatile int32_t g_lock;
 static SDL_AudioDeviceID g_device;
 static int g_users;
 static AudioDev *streams;
+static uint64_t g_last_cb_ns;          // monotonic ns of the last SDL device callback (0 before first open/cb)
+static uint64_t g_cb_count;            // total SDL device callbacks invoked
+static uint64_t g_reopen_count;        // total successful device reopens
+static uint64_t g_api_err_count;       // total SDL audio API errors
+static uint64_t g_open_ns;             // monotonic ns when the current device opened
+static uint64_t g_last_reopen_ns;      // guarded by g_lock: rate-limits reopen attempts
+static int32_t g_test_loss_state;      // 0 unparsed, 1 armed (one-shot), -1 disabled or consumed
+static uint64_t g_test_loss_delay_ns;
+
+enum {
+    AUDIO_RECOVER_TEST_LOSS = 1,
+    AUDIO_RECOVER_API_ERR = 2,
+    AUDIO_RECOVER_STALL = 3,
+    AUDIO_RECOVER_RETRY = 4,
+};
 
 static int audio_wanted(void) {
     return !rt_config()->null_gfx && cfg_bool("CRAFTED_AUDIO");
@@ -49,20 +67,74 @@ static int audio_wanted(void) {
 static void lock(void) { while (plat_cas32(&g_lock, 1, 0) != 0) plat_yield(); }   // 0 -> 1
 static void unlock(void) { plat_xchg32(&g_lock, 0); }
 
+static void note_cb_tick(void) {
+    uint64_t now = plat_now_ns();
+    __atomic_store_n(&g_last_cb_ns, now ? now : 1, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&g_cb_count, 1, __ATOMIC_RELAXED);
+}
+
+static int test_loss_should_fire(uint64_t now_ns) {
+    int32_t st = __atomic_load_n(&g_test_loss_state, __ATOMIC_ACQUIRE);
+    if (st < 0) return 0;
+    if (st == 0) {
+        const char *v = cfg_get("CRAFTED_TEST_AUDIO_LOSS");
+        int32_t next = -1;
+        uint64_t delay_ns = 0;
+        if (v && *v && !cfg_ci_eq(v, "0") && !cfg_ci_eq(v, "off") && !cfg_ci_eq(v, "false") && !cfg_ci_eq(v, "no")) {
+            if (cfg_ci_eq(v, "1") || cfg_ci_eq(v, "once") || cfg_ci_eq(v, "true") || cfg_ci_eq(v, "on") ||
+                cfg_ci_eq(v, "yes")) {
+                next = 1;
+                delay_ns = 0;
+            } else {
+                char *end = NULL;
+                unsigned long long n = strtoull(v, &end, 10);
+                if (end && end != v && n > 0) {
+                    while (*end == ' ' || *end == '\t') end++;
+                    if (!*end || cfg_ci_eq(end, "ms")) {
+                        delay_ns = (n > UINT64_MAX / 1000000ull) ? UINT64_MAX : (uint64_t)n * 1000000ull;
+                        next = 1;
+                    } else if (cfg_ci_eq(end, "s")) {
+                        delay_ns = (n > UINT64_MAX / 1000000000ull) ? UINT64_MAX : (uint64_t)n * 1000000000ull;
+                        next = 1;
+                    }
+                }
+            }
+        }
+        if (next > 0) __atomic_store_n(&g_test_loss_delay_ns, delay_ns, __ATOMIC_RELEASE);
+        __atomic_compare_exchange_n(&g_test_loss_state, &st, next, 0, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE);
+        st = __atomic_load_n(&g_test_loss_state, __ATOMIC_ACQUIRE);
+        if (st < 0) return 0;
+    }
+    uint64_t open_ns = __atomic_load_n(&g_open_ns, __ATOMIC_ACQUIRE);
+    if (!open_ns) return 0;
+    uint64_t delay_ns = __atomic_load_n(&g_test_loss_delay_ns, __ATOMIC_ACQUIRE);
+    if (now_ns < open_ns || now_ns - open_ns < delay_ns) return 0;
+    int32_t expected = 1;
+    return __atomic_compare_exchange_n(&g_test_loss_state, &expected, -1, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+}
+
 // Master gain belongs to the shared device. Guest streams retain their own gains, even while muted.
 static void device_volume(void) {
+    if (!g_device) return;
     int volume = cfg_int("CRAFTED_VOLUME");
     if (cfg_bool("CRAFTED_BACKGROUND_MUTE") && !gfx_window_focused()) volume = 0;
     float gain = volume <= 0 ? 0 : volume >= 100 ? 1 : volume / 100.0f;
-    if (!SDL_SetAudioDeviceGain(g_device, gain)) rt_log("audio: cannot set volume: %s", SDL_GetError());
+    if (!SDL_SetAudioDeviceGain(g_device, gain)) {
+        __atomic_add_fetch(&g_api_err_count, 1, __ATOMIC_RELAXED);
+        rt_log("audio: cannot set volume: %s", SDL_GetError());
+    }
 }
 
 // Wwise sends its final stereo mix through audout. The separate UE renderer carries the movie soundtrack.
 // Keep the guest volume multiplier when the player changes either channel.
 static void stream_volume(AudioDev *d) {
+    if (!d || !d->stream) return;
     int volume = cfg_int(d->movie ? "CRAFTED_MOVIE_VOLUME" : "CRAFTED_GAME_VOLUME");
     float gain = volume <= 0 ? 0 : volume >= 100 ? 1 : volume / 100.0f;
-    SDL_SetAudioStreamGain(d->stream, gain * d->guest_gain);
+    if (!SDL_SetAudioStreamGain(d->stream, gain * d->guest_gain)) {
+        __atomic_add_fetch(&g_api_err_count, 1, __ATOMIC_RELAXED);
+        rt_log("audio: cannot set stream gain: %s", SDL_GetError());
+    }
 }
 
 void audio_apply_volume(void) {
@@ -72,9 +144,29 @@ void audio_apply_volume(void) {
     unlock();
 }
 
+// Lock-free summary for watchdog / stall dumps (never acquires g_lock).
+void audio_stall_info(char *buf, size_t cap) {
+    if (!buf || !cap) return;
+    uint64_t cb = __atomic_load_n(&g_cb_count, __ATOMIC_RELAXED);
+    uint64_t last_ns = __atomic_load_n(&g_last_cb_ns, __ATOMIC_ACQUIRE);
+    uint64_t reopens = __atomic_load_n(&g_reopen_count, __ATOMIC_RELAXED);
+    uint64_t errs = __atomic_load_n(&g_api_err_count, __ATOMIC_RELAXED);
+    SDL_AudioDeviceID dev = __atomic_load_n(&g_device, __ATOMIC_ACQUIRE);
+    uint64_t now = plat_now_ns();
+    uint64_t age_ms = (last_ns && now > last_ns) ? (now - last_ns) / 1000000ull : 0;
+    if (!dev && !cb && !reopens && !errs) {
+        snprintf(buf, cap, "closed");
+        return;
+    }
+    snprintf(buf, cap, "dev=%s cb=%llu last_cb_ms=%llu reopens=%llu errs=%llu", dev ? "open" : "lost",
+             (unsigned long long)cb, (unsigned long long)age_ms, (unsigned long long)reopens,
+             (unsigned long long)errs);
+}
+
 // The device thread asks the stream for more than it holds: count the bytes of silence it plays instead.
 static void SDLCALL on_get(void *ud, SDL_AudioStream *s, int additional, int total) {
     (void)s, (void)total;
+    note_cb_tick();
     AudioDev *d = ud;
     if (additional <= 0 || !plat_cas32(&d->want, 0, 0)) return;
     __atomic_add_fetch(&d->underrun_bytes, additional, __ATOMIC_RELAXED);
@@ -84,6 +176,7 @@ static void SDLCALL on_get(void *ud, SDL_AudioStream *s, int additional, int tot
 // A pull stream: the device thread takes `additional` bytes, which the owner's callback fills at once.
 static void SDLCALL on_pull(void *ud, SDL_AudioStream *s, int additional, int total) {
     (void)total;
+    note_cb_tick();
     AudioDev *d = ud;
     float tmp[PULL_CHANNELS_MAX * 1024];
     const unsigned chunk = (unsigned)(sizeof tmp / d->frame_bytes);
@@ -92,7 +185,10 @@ static void SDLCALL on_pull(void *ud, SDL_AudioStream *s, int additional, int to
         if (!frames) break;
         if (frames > chunk) frames = chunk;
         d->pull(d->pull_ud, tmp, frames);
-        if (!SDL_PutAudioStreamData(s, tmp, (int)(frames * d->frame_bytes))) break;
+        if (!SDL_PutAudioStreamData(s, tmp, (int)(frames * d->frame_bytes))) {
+            __atomic_add_fetch(&g_api_err_count, 1, __ATOMIC_RELAXED);
+            break;
+        }
         additional -= (int)(frames * d->frame_bytes);
     }
 }
@@ -100,7 +196,137 @@ static void SDLCALL on_pull(void *ud, SDL_AudioStream *s, int additional, int to
 // The device's final mix, as played (underruns included): CRAFTED_AUDIO_DUMP in a windowed run.
 static void SDLCALL on_postmix(void *ud, const SDL_AudioSpec *spec, float *buffer, int bytes) {
     (void)ud;
+    note_cb_tick();
     audio_dump_write(buffer, (uint32_t)bytes, AUDIO_DUMP_F32, (unsigned)spec->channels, (unsigned)spec->freq);
+}
+
+static int stream_bind_locked(AudioDev *d) {
+    if (!g_device || !d || !d->stream) return 0;
+    if (!SDL_BindAudioStream(g_device, d->stream)) {
+        __atomic_add_fetch(&g_api_err_count, 1, __ATOMIC_RELAXED);
+        rt_log("audio: cannot bind a stream to the output: %s", SDL_GetError());
+        return 0;
+    }
+    __atomic_store_n(&d->bound, 1, __ATOMIC_RELEASE);
+    return 1;
+}
+
+static SDL_AudioDeviceID device_open_locked(void) {
+    SDL_AudioDeviceID dev = 0;
+    int index = atoi(cfg_start_value("CRAFTED_OUTPUT_DEVICE"));
+    if (index > 0) {
+        int n = 0;
+        SDL_AudioDeviceID *ids = SDL_GetAudioPlaybackDevices(&n);
+        if (ids && index <= n) dev = SDL_OpenAudioDevice(ids[index - 1], NULL);
+        SDL_free(ids);
+        if (!dev) rt_log("audio: output %d unavailable, following the system default", index);
+    }
+    if (!dev) dev = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
+    if (!dev) {
+        __atomic_add_fetch(&g_api_err_count, 1, __ATOMIC_RELAXED);
+        rt_log("audio: no output, cannot open the default playback device: %s", SDL_GetError());
+        return 0;
+    }
+    __atomic_store_n(&g_device, dev, __ATOMIC_RELEASE);
+    device_volume();
+    SDL_AudioSpec spec;
+    int period = 0;
+    if (SDL_GetAudioDeviceFormat(g_device, &spec, &period))
+        rt_log("audio: output %s, %d Hz x%d, period %d frames; SDL converts and mixes every stream into it",
+               SDL_GetAudioDeviceName(g_device) ? SDL_GetAudioDeviceName(g_device) : "default", spec.freq,
+               spec.channels, period);
+    if (audio_dump_on()) SDL_SetAudioPostmixCallback(g_device, on_postmix, NULL);
+    uint64_t now = plat_now_ns();
+    __atomic_store_n(&g_open_ns, now ? now : 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_last_cb_ns, now ? now : 1, __ATOMIC_RELEASE);
+    return dev;
+}
+
+static int device_reopen_locked(const char *why) {
+    uint64_t now = plat_now_ns();
+    if (g_last_reopen_ns && now >= g_last_reopen_ns && now - g_last_reopen_ns < AUDIO_REOPEN_COOLDOWN_NS) return 0;
+    g_last_reopen_ns = now ? now : 1;
+
+    for (AudioDev *d = streams; d; d = d->next) {
+        if (d->stream && __atomic_load_n(&d->bound, __ATOMIC_ACQUIRE)) {
+            SDL_UnbindAudioStream(d->stream);
+            __atomic_store_n(&d->bound, 0, __ATOMIC_RELEASE);
+        }
+    }
+    if (g_device) {
+        if (audio_dump_on()) SDL_SetAudioPostmixCallback(g_device, NULL, NULL);
+        SDL_CloseAudioDevice(g_device);
+        __atomic_store_n(&g_device, 0, __ATOMIC_RELEASE);
+    }
+
+    if (!device_open_locked()) {
+        rt_log("audio: device lost (%s), reopen failed; retrying in %llu ms", why,
+               (unsigned long long)(AUDIO_REOPEN_COOLDOWN_NS / 1000000ull));
+        return 0;
+    }
+
+    int rebound = 0;
+    for (AudioDev *d = streams; d; d = d->next) {
+        if (!d->stream || __atomic_load_n(&d->paused, __ATOMIC_ACQUIRE)) continue;
+        if (stream_bind_locked(d)) {
+            stream_volume(d);
+            rebound++;
+        }
+    }
+    uint64_t after = plat_now_ns();
+    __atomic_store_n(&g_last_cb_ns, after ? after : 1, __ATOMIC_RELEASE);
+    uint64_t count = __atomic_add_fetch(&g_reopen_count, 1, __ATOMIC_RELAXED);
+    rt_log("audio: device lost, reopened (%s, streams=%d, reopen#%llu)", why, rebound, (unsigned long long)count);
+    return 1;
+}
+
+static int audio_recover_if_needed(int kind, const char *why) {
+    lock();
+    int do_reopen = 0;
+    const char *reason = why;
+    SDL_AudioDeviceID dev = __atomic_load_n(&g_device, __ATOMIC_ACQUIRE);
+    if (kind == AUDIO_RECOVER_TEST_LOSS || kind == AUDIO_RECOVER_API_ERR) {
+        do_reopen = g_users > 0;
+    } else if (kind == AUDIO_RECOVER_RETRY) {
+        do_reopen = !dev && g_users > 0;
+    } else if (kind == AUDIO_RECOVER_STALL) {
+        if (dev && g_users > 0) {
+            uint64_t now = plat_now_ns();
+            uint64_t last_cb = __atomic_load_n(&g_last_cb_ns, __ATOMIC_ACQUIRE);
+            if (last_cb && now > last_cb && now - last_cb > AUDIO_STALL_NS) {
+                SDL_AudioSpec spec = {0};
+                int period = 0;
+                if (!SDL_GetAudioDeviceFormat(dev, &spec, &period)) reason = "device callback stalled (format failed)";
+                do_reopen = 1;
+            }
+        }
+    }
+    int ok = do_reopen ? device_reopen_locked(reason) : 0;
+    unlock();
+    return ok;
+}
+
+static void audio_health_check(AudioDev *d, int queued) {
+    if (!d || __atomic_load_n(&d->paused, __ATOMIC_ACQUIRE)) return;
+    uint64_t now = plat_now_ns();
+    SDL_AudioDeviceID dev = __atomic_load_n(&g_device, __ATOMIC_ACQUIRE);
+    if (!dev) {
+        audio_recover_if_needed(AUDIO_RECOVER_RETRY, "retry after open failure");
+        return;
+    }
+    if (__atomic_load_n(&d->bound, __ATOMIC_ACQUIRE) && test_loss_should_fire(now)) {
+        rt_log("audio: CRAFTED_TEST_AUDIO_LOSS triggered, simulating device loss");
+        audio_recover_if_needed(AUDIO_RECOVER_TEST_LOSS, "CRAFTED_TEST_AUDIO_LOSS");
+        return;
+    }
+    if (!__atomic_load_n(&d->bound, __ATOMIC_ACQUIRE)) return;
+    if (cfg_bool("CRAFTED_BACKGROUND_MUTE") && !gfx_window_focused()) return;
+    int active = d->pull != NULL || (d->put > 0 && (queued > 0 || plat_cas32(&d->want, 0, 0) != 0));
+    if (!active) return;
+    uint64_t last_cb = __atomic_load_n(&g_last_cb_ns, __ATOMIC_ACQUIRE);
+    if (last_cb && now > last_cb && now - last_cb > AUDIO_STALL_NS) {
+        audio_recover_if_needed(AUDIO_RECOVER_STALL, "device callback stalled");
+    }
 }
 
 // The shared device, opened on first use; 0 when there is none. Takes a user reference on success.
@@ -113,28 +339,7 @@ static SDL_AudioDeviceID device_get(void) {
         else rt_log("audio: SDL driver %s", SDL_GetCurrentAudioDriver());
         __atomic_store_n(&g_sdl_audio, st, __ATOMIC_RELEASE);
     }
-    if (st > 0 && !g_device) {
-        int index = atoi(cfg_start_value("CRAFTED_OUTPUT_DEVICE"));
-        if (index > 0) {
-            int n = 0;
-            SDL_AudioDeviceID *ids = SDL_GetAudioPlaybackDevices(&n);
-            if (ids && index <= n) g_device = SDL_OpenAudioDevice(ids[index - 1], NULL);
-            SDL_free(ids);
-            if (!g_device) rt_log("audio: output %d unavailable, following the system default", index);
-        }
-        if (!g_device) g_device = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
-        if (!g_device) rt_log("audio: no output, cannot open the default playback device: %s", SDL_GetError());
-        else {
-            device_volume();
-            SDL_AudioSpec dev;
-            int period = 0;
-            if (SDL_GetAudioDeviceFormat(g_device, &dev, &period))
-                rt_log("audio: output %s, %d Hz x%d, period %d frames; SDL converts and mixes every stream into it",
-                       SDL_GetAudioDeviceName(g_device) ? SDL_GetAudioDeviceName(g_device) : "default", dev.freq,
-                       dev.channels, period);
-            if (audio_dump_on()) SDL_SetAudioPostmixCallback(g_device, on_postmix, NULL);
-        }
-    }
+    if (st > 0 && !g_device) device_open_locked();
     SDL_AudioDeviceID id = st > 0 ? g_device : 0;
     if (id) g_users++;
     unlock();
@@ -143,10 +348,11 @@ static SDL_AudioDeviceID device_get(void) {
 
 static void device_put(void) {
     lock();
-    if (g_device && !--g_users) {
+    if (g_users > 0) g_users--;
+    if (!g_users && g_device) {
         if (audio_dump_on()) SDL_SetAudioPostmixCallback(g_device, NULL, NULL);
         SDL_CloseAudioDevice(g_device);
-        g_device = 0;
+        __atomic_store_n(&g_device, 0, __ATOMIC_RELEASE);
     }
     unlock();
 }
@@ -175,20 +381,13 @@ static AudioDev *stream_new(SDL_AudioFormat format, unsigned channels, unsigned 
     return d;
 }
 
-static int stream_bind(AudioDev *d) {
-    if (!SDL_BindAudioStream(g_device, d->stream)) {
-        rt_log("audio: cannot bind a stream to the output: %s", SDL_GetError());
-        return 0;
-    }
-    d->bound = 1;
-    return 1;
-}
-
 AudioDev *audio_dev_open(unsigned channels) {
     AudioDev *d = stream_new(SDL_AUDIO_S16LE, channels, AUDIO_RATE);
     if (!d) return NULL;
     SDL_SetAudioStreamGetCallback(d->stream, on_get, d);
-    stream_bind(d);
+    lock();
+    stream_bind_locked(d);
+    unlock();
     return d;
 }
 
@@ -199,7 +398,10 @@ AudioDev *audio_dev_open_pull(unsigned channels, unsigned rate, AudioPullFn pull
     d->pull = pull;
     d->pull_ud = ud;
     SDL_SetAudioStreamGetCallback(d->stream, on_pull, d);
-    if (!stream_bind(d)) {
+    lock();
+    int ok = stream_bind_locked(d);
+    unlock();
+    if (!ok) {
         audio_dev_close(d);
         return NULL;
     }
@@ -209,34 +411,74 @@ AudioDev *audio_dev_open_pull(unsigned channels, unsigned rate, AudioPullFn pull
 int audio_dev_period(AudioDev *d, unsigned *rate) {
     SDL_AudioSpec dev = {0};
     int period = 0;
-    SDL_GetAudioDeviceFormat(g_device, &dev, &period);
+    lock();
+    if (g_device) SDL_GetAudioDeviceFormat(g_device, &dev, &period);
+    unlock();
     (void)d;
     if (rate) *rate = dev.freq > 0 ? (unsigned)dev.freq : AUDIO_RATE;
     return period;
 }
 
 void audio_dev_put(AudioDev *d, const void *pcm, uint32_t bytes) {
-    if (bytes && SDL_PutAudioStreamData(d->stream, pcm, (int)bytes)) d->put += bytes;
+    if (!d || !d->stream) return;
+    if (bytes) {
+        if (SDL_PutAudioStreamData(d->stream, pcm, (int)bytes)) {
+            d->put += bytes;
+        } else {
+            __atomic_add_fetch(&g_api_err_count, 1, __ATOMIC_RELAXED);
+            rt_log("audio: put stream data failed: %s", SDL_GetError());
+            if (audio_recover_if_needed(AUDIO_RECOVER_API_ERR, "put error") &&
+                SDL_PutAudioStreamData(d->stream, pcm, (int)bytes)) {
+                d->put += bytes;
+            }
+            return;
+        }
+    }
+    int q = SDL_GetAudioStreamQueued(d->stream);
+    if (q < 0) {
+        __atomic_add_fetch(&g_api_err_count, 1, __ATOMIC_RELAXED);
+        audio_recover_if_needed(AUDIO_RECOVER_API_ERR, "queued error");
+        return;
+    }
+    audio_health_check(d, q);
 }
 
 uint64_t audio_dev_consumed(AudioDev *d) {
+    if (!d || !d->stream) return 0;
     int q = SDL_GetAudioStreamQueued(d->stream);
-    if (q < 0) q = 0;
+    if (q < 0) {
+        __atomic_add_fetch(&g_api_err_count, 1, __ATOMIC_RELAXED);
+        audio_recover_if_needed(AUDIO_RECOVER_API_ERR, "queued error");
+        q = 0;
+    } else {
+        audio_health_check(d, q);
+    }
     return (uint64_t)q > d->put ? 0 : d->put - (uint64_t)q;
 }
 
-void audio_dev_clear(AudioDev *d) { SDL_ClearAudioStream(d->stream); }
+void audio_dev_clear(AudioDev *d) {
+    if (!d || !d->stream) return;
+    if (!SDL_ClearAudioStream(d->stream)) {
+        __atomic_add_fetch(&g_api_err_count, 1, __ATOMIC_RELAXED);
+        rt_log("audio: clear stream failed: %s", SDL_GetError());
+    }
+}
 
 void audio_dev_want(AudioDev *d, int want) { plat_xchg32(&d->want, want ? 1 : 0); }
 
 // Pausing one stream must not pause the others on the shared device: a paused stream is unbound, and keeps what it has
 // queued until it is bound again.
 void audio_dev_pause(AudioDev *d, int paused) {
-    if (paused && d->bound) {
+    if (!d || !d->stream) return;
+    lock();
+    __atomic_store_n(&d->paused, paused ? 1 : 0, __ATOMIC_RELEASE);
+    if (paused && __atomic_load_n(&d->bound, __ATOMIC_ACQUIRE)) {
         SDL_UnbindAudioStream(d->stream);
-        d->bound = 0;
-    } else if (!paused && !d->bound)
-        stream_bind(d);
+        __atomic_store_n(&d->bound, 0, __ATOMIC_RELEASE);
+    } else if (!paused && !__atomic_load_n(&d->bound, __ATOMIC_ACQUIRE)) {
+        stream_bind_locked(d);
+    }
+    unlock();
 }
 
 void audio_dev_gain(AudioDev *d, float gain) {
