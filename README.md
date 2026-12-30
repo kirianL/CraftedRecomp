@@ -12,7 +12,7 @@
 
 CraftedRecomp is a native Windows x86-64 static recompilation of *Yoshi's Crafted World* (Nintendo Switch, ARM64, Unreal Engine 4.18.3, NintendoSDK 4.4.1, Title ID `01006000040C2000`, Update `1.0.1` / `01006000040C2800` v65536) built on a Vulkan 1.3 renderer and released under the MIT License.
 
-> **Legal Disclaimer:** CraftedRecomp is an independent, fan-made software project. It is not affiliated with, authorized, sponsored, or endorsed by Nintendo Co., Ltd. or Good-Feel Co., Ltd. This repository and its release archives contain no game files, ROMs, dumps, Nintendo or Good-Feel assets, firmware, cryptographic keys, save files, or generated game code. You must supply your own legally dumped copy of *Yoshi's Crafted World* (base NSP/XCI plus Update `1.0.1` NSP) and `prod.keys` extracted from your own console. `tools/check_content.py` enforces this rule in CI and `.githooks/pre-commit`.
+> **Legal Disclaimer:** CraftedRecomp is an independent, fan-made software project. It is not affiliated with, authorized, sponsored, or endorsed by Nintendo Co., Ltd. or Good-Feel Co., Ltd. This repository and its release archives contain no game files, ROMs, dumps, Nintendo or Good-Feel assets, firmware, cryptographic keys, save files, or generated game code. You must supply your own legally dumped copy of *Yoshi's Crafted World* (base NSP/XCI plus Update `1.0.1` NSP) and `prod.keys` extracted from your own console. `tools/check_content.py` and `.githooks/pre-commit` enforce this rule locally.
 
 ## Launcher Preview
 
@@ -24,36 +24,67 @@ Screenshots captured from the standalone SDL3 launcher (`CraftedRecomp.exe`) wit
 
 ## Features
 
-### Frame Rate and Pacing
+### Frame Rate, Pacing, and High-Refresh Displays
 - Native 60 FPS default pacing plus fixed engine step modes at `120`, `144`, `165`, `240`, `Display` refresh rate, and `Unlimited` (variable delta).
-- Bounded clock debt, a 1/30 s frame-time cap, and direct fixed-step writes to `ENGINE_NEW_FRC_AVG_TIME` (`UEngine + 0xbe0`, `BLEND = 0.0f`) prevent fast-forwarding and per-tick jitter in high frame rate modes.
+- Bounded clock debt, a `1/30 s` frame-time cap, and direct fixed-step writes to `ENGINE_NEW_FRC_AVG_TIME` (`UEngine + 0xbe0`, `BLEND = 0.0f`) eliminate fast-forwarding and per-tick jitter in high frame rate modes.
+- Opt-in fixed-step 60 FPS mode via `CRAFTED_FPS_60_NATIVE=0` (default `1` preserves native 60 pacing).
+- NVN present-interval enforcement (`CRAFTED_FR_RESPECT_INTERVAL=1`, default): honors `interval >= 2` (capping menus and loading screens at `30 Hz`) even when a higher finite display cap such as `180 Hz` is configured.
+- High-refresh hysteresis (`CRAFTED_FR_HYSTERESIS=1`, default): smooths frame-step adaptation when the GPU cannot sustain targets above `60 Hz`, and avoids spurious `resets` storms across focus changes when `CRAFTED_ASSUME_FOCUS=1`.
+- Launcher display detection derives refresh rates from SDL's rational numerator/denominator (falling back to float) up to `1000 Hz`, supporting `360 Hz` and faster monitors without clamping to `240 Hz`.
+- Detailed `pacing:`, `frametime:` (active/wall split with worst-frame breakdown), and `shown:` telemetry (`p50`, `p99`, max interval, dropped/held present counts, and refresh phase jitter).
 - Frame rates above 60 FPS remain labeled **Experimental** until all four timing gates (jump, flutter, cutscene wipe, and loading audio) are verified within `1.0%` at `60`, `144`, and `240 FPS`.
 
-### Display and Camera
-- Aspect ratios: `Auto`, `16:9`, `16:10`, `21:9`, and `32:9`.
-- Hor+ perspective projection keeps the 16:9 vertical field of view fixed while expanding horizontal vision on ultrawide displays.
-- Live `Camera width` slider (`75%` to `150%`, default `100%`) in F1 Display and the launcher.
+### Display, Windowing, and Camera
+- `Windowed`, `Borderless`, and exclusive `Fullscreen` modes switchable live via `F1`, `F11`, or `Alt+Enter`, with a 15-second confirmation prompt on display mode/size changes and real-vs-configured client size logging (`real WxH (cfg WxH)`).
+- Windows FIFO surface seeding (`CRAFTED_WIN_SEED_FIFO=1`, default): seeds new Windows Vulkan surfaces with FIFO before switching to `immediate` or `mailbox` to keep NVIDIA drivers on the composited DWM path and avoid display-mode hangs.
+- Destroy-first swapchain hot-switching on Windows: drains the queue, flushes retired swapchains, destroys the old swapchain, and recreates with `.oldSwapchain = VK_NULL_HANDLE` whenever `VkPresentModeKHR` changes live (logging `gfx: swapchain gen=... mode=... (old=...)`).
+- Safe swapchain retirement (`g_retired`) with bounded waits, explicit minimize/occlude guards, and 500 ms SDL focus reconciliation.
+- Aspect ratios: `Auto`, `16:9`, `16:10`, `21:9`, and `32:9` with Hor+ perspective projection and a live `Camera width` slider (`75%` to `150%`, default `100%`).
 
-### Graphics, Upscaling, and VRAM
-- Vulkan 1.3 renderer with AMD FSR 1, AMD FSR 3.1 (automatically bypassed below `1.05x` scaling so camera-only motion vectors do not smear moving objects near native resolution), and optional NVIDIA DLSS.
+### Graphics, Shaders, Upscaling, and VRAM Protection
+- Vulkan 1.3 renderer with AMD FSR 1, AMD FSR 3.1 (automatically bypassed below `1.05x` scaling to avoid camera-only motion-vector smearing near native resolution), and optional NVIDIA DLSS.
 - Anti-aliasing choices: `FXAA` (default), `SMAA 1x` (upstream MIT from `iryoku/smaa`, running after tonemapping and before upscaling and UI), and `Off`.
-- Render scale (`CRAFTED_SCENE_SCALE`) from `50%` up to `200%` with uniform `maxImageDimension2D` clamping and validated `1440p` and `2160p` outputs.
-- Live render toggles for `Shadows`, `Bloom`, `Depth of field` (`Off`, `Native`, `Full`), `Dynamic resolution` (`Off` by default), plus live `Anisotropic filtering` up to `16x` (`Game` default), `Sharpening`, and `Vignette`.
-- GPU tier presets (`Low`, `Balanced`, `High`, `Ultra`, `Steam Deck`, `Custom`) in F1 Graphics and the launcher that never overwrite manual `settings.ini` values on startup.
-- Safe swapchain retirement (`g_retired`) with bounded waits, explicit window minimize/occlude handling, and texture cache slot revival on recycled UE4 streamer memory.
-- Automatic Low VRAM protection (`< 4 GB` GPUs): detects `< 3840 MiB` device-local heaps without affecting 4 GB GPUs, applies a safe Low VRAM profile when no manual graphics settings exist, scales down preventively with hysteresis near the VRAM budget, and shows a friendly localized dialog with structured diagnostics on `VK_ERROR_DEVICE_LOST`.
+- Render scale (`CRAFTED_SCENE_SCALE`) from `50%` to `200%` with uniform `maxImageDimension2D` clamping and validated `1440p` and `2160p` outputs.
+- Live render toggles for `Shadows`, `Bloom`, `Depth of field` (`Off`, `Native`, `Full`), `Dynamic resolution` (`Off` by default), `Anisotropic filtering` up to `16x` (`Game` default), `Sharpening`, and `Vignette`.
+- GPU tier presets (`Low`, `Balanced`, `High`, `Ultra`, `Steam Deck`, `Custom`) in `F1` Graphics and the launcher that never overwrite manual `settings.ini` values.
+- Live texture preservation (`CRAFTED_WB_LIVE_TAKEBACK=0`, default): `vk_texture_write_back()` and `vk_texture_write_back_small()` skip destructive takebacks on live GPU-owned textures without snapshots, log `released`/`snap`/`live-skipped` counters in `perf:`, and enforce explicit depth/stencil barriers in `rescale()`.
+- Small-texture snapshot tracking and sampled-only host-visible memory fallback when device-local OOM retries fail.
+- Automatic VRAM protection: sub-4 GB GPUs (`< 3840 MiB` heap) receive a safe Low VRAM profile when no manual graphics settings exist. On `<= 4 GiB` GPUs (`budget <= 4608 MiB`), `CRAFTED_VRAM_SCALE_CAP=auto` uses `85% / 72%` preventive scaling thresholds and caps borderless 3D render scale to the configured window height.
+- `TKSPB002` v2 precompiled shader packs (supporting multiple host-capability variants per shader with full backward read compatibility for `TKSPB001`) plus Graphics Pipeline Library (`PR` / `FS`) prewarming and `dlink` draw telemetry.
 
-### Controls and Localization
-- Local 2-player co-op (`CRAFTED_P2_INPUT`: `auto`, `gamepad`, `keyboard`, `off`) with independent per-player SDL rumble and optional DualSense HD Rumble (`CRAFTED_HD_RUMBLE`: `auto`, `off`) powered by upstream **RenHDrum** (`trzz1214/RenHDrum`, MIT) over USB 4-channel haptics and Bluetooth HID `0x32`, with automatic fallback to standard SDL vibration.
-- Clean-room procedural controller button glyphs with automatic SDL detection (`Xbox`, `DualSense`, `Switch`, `Steam Deck`, `Legion Go`, `Generic`) and manual override via `CRAFTED_GLYPHS`, plus full mouse navigation inside the `F1` settings overlay. Native `Switch` mode adds zero GPU overhead.
-- Unified 6-language string tables (`English`, `Español`, `Français`, `Deutsch`, `Italiano`, `Português (BR)`) for both the F1 overlay (234 keys, with real Latin-1 diacritics in the overlay font) and the Windows launcher (387 keys) with OS locale auto-detection, live language switching (`CRAFTED_UI_LANG`), and all 14 NACP `0x7bff` game languages (`CRAFTED_LANG`).
+### Audio, Watchdog, and Diagnostics
+- Automatic SDL3/WASAPI audio device-loss recovery with a 2-second retry cooldown, stream rebind, volume restoration, and `CRAFTED_TEST_AUDIO_LOSS` fault-injection hook.
+- Lock-free `audio: summary (close)` telemetry emitted on clean window close (`dev`, `cb`, `last_cb_ms`, `reopens`, `errs`).
+- Present stall watchdog (`CRAFTED_STALL_WATCH=1`, default): logs stalls at `5`, `10`, `20`, and `40` seconds with focus, minimized state, audio callback progression, and HID summary; pauses while minimized and logs recovery when frames resume.
+- Expanded non-truncating trylock thread dump at `20 s`: reports `focus_paused`, `owners=[...]`, `ideal`, `mask`, `pre`, `ap`, `dis`, and full separate `pc=` and `lr=` lines with backtraces for every guest thread.
+- Safe bounded stall recovery (`CRAFTED_STALL_RECOVER=1`, default): re-evaluates virtual-core grants/kicks and interrupts at most one valid lifted-code owner when core waiters are stalled, without ever closing or reopening WASAPI.
+- Graceful close with a bounded 2-second in-flight present drain, hidden `reports/.session` unclean-exit detection, Windows Event Log crash/hang summaries, grouped Vulkan validation summaries, and one-click diagnostic `.zip` export from `F1 -> General -> Report a problem`.
 
-### Installer, Diagnostics, and Mods
-- Standalone Windows launcher (`CraftedRecomp.exe`) with direct GitHub Releases toolchain downloads, SHA-256 verification, automatic retry, Safe Display (`60 FPS`) recovery, install-time shader precompilation (`TKSPB001`) with progress/ETA/skip/resume, and automatic shader-cache cleanup when the translator version changes.
-- In-game **Report a problem** action in `F1 -> General` that packages a privacy-safe diagnostic `.zip` ready to attach to a GitHub issue.
+### Controls, Localization, Launcher, and Mods
+- Local 2-player co-op (`CRAFTED_P2_INPUT`: `auto`, `gamepad`, `keyboard`, `off`) with clean Player 2 reconnect state resets, configurable `CRAFTED_HID_LOG` (`0`, `1`, `2`), independent per-player SDL rumble, and optional DualSense HD Rumble (`CRAFTED_HD_RUMBLE`: `auto`, `off`) powered by upstream **RenHDrum** (`trzz1214/RenHDrum`, MIT) over USB 4-channel haptics and Bluetooth HID `0x32` with automatic SDL fallback.
+- Clean-room procedural controller button glyphs with automatic SDL detection (`Xbox`, `DualSense`, `Switch`, `Steam Deck`, `Legion Go`, `Generic`), manual override via `CRAFTED_GLYPHS`, and full mouse navigation inside the `F1` overlay. Native `Switch` mode adds zero GPU overhead.
+- Unified 6-language UI string tables (`English`, `Spanish`, `French`, `German`, `Italian`, `Brazilian Portuguese`) across both the `F1` overlay (`234` keys with real Latin-1 diacritics) and the Windows launcher (`388` keys) with OS locale auto-detection, live `CRAFTED_UI_LANG` switching, and all 14 NACP `0x7bff` game languages (`CRAFTED_LANG`).
+- Standalone Windows launcher (`CraftedRecomp.exe`) with direct GitHub Releases toolchain downloads, SHA-256 verification, automatic retries, `Safe Display` (`60 FPS` windowed) recovery, minimalist non-overlapping shader precompilation progress bar (`44 px` tall, `3 px` track) with a compact dynamic-width skip button, top-bar **Star on GitHub** link, hand pointer cursor, and bundled `recomplauncher.json` manifest.
 - Optional opt-in RomFS mod loader (`CRAFTED_MODS`, disabled by default) scanning `profile/mods/<name>/romfs/` in alphabetical order with strict path traversal and symlink protection.
-- Build ID profile detection across the launcher, tooling, and runtime: Update `1.0.1` (`44ae9fd12897c7028bdc393bb0d833d3`) is active and verified; base `1.0.0` (`7253a3bbe715d0922d83a27f62b9e065`) is catalogued and blocked with a localized error in all 6 languages until its offsets are mapped.
-- Updated Linux and Proton packaging scripts (`installer/src/plat_linux.c`, `tools/package_linux.py`, `tools/setup_linux.sh`) and a dedicated `Steam Deck` (`800p 60`) preset shared with Linux defaults.
+- Build ID profile detection across the launcher, tooling, and runtime: Update `1.0.1` (`44ae9fd12897c7028bdc393bb0d833d3`) is active and verified; base `1.0.0` (`7253a3bbe715d0922d83a27f62b9e065`) is catalogued and blocked with a localized error until its offsets are mapped.
+- Updated Linux and Proton packaging scripts (`installer/src/plat_linux.c`, `tools/package_linux.py`, `tools/setup_linux.sh`) and a dedicated `Steam Deck` (`800p 60`) preset.
+
+## Runtime Environment Switches (`CRAFTED_*`)
+
+All fixes introduced in `v0.4.2` through `v0.4.4` expose reversible environment switches (most users can leave defaults as-is):
+
+| Switch | Default | Purpose |
+| :--- | :---: | :--- |
+| `CRAFTED_WB_LIVE_TAKEBACK` | `0` | `0` skips destructive write-back takebacks on live GPU-owned textures without snapshots; `1` restores legacy behavior for A/B testing. |
+| `CRAFTED_VRAM_SCALE_CAP` | `auto` | On `<= 4 GiB` GPUs, applies `85% / 72%` preventive VRAM scaling thresholds and caps borderless 3D render scale to the configured height (`off`/`0` disables). |
+| `CRAFTED_STALL_WATCH` | `1` | Enables the present stall watchdog (`5 / 10 / 20 / 40 s`) and `20 s` trylock thread dump. |
+| `CRAFTED_STALL_RECOVER` | `1` | Enables bounded virtual-core stall recovery nudges at `10 s` / `20 s` without touching WASAPI (`0`/`off` disables). |
+| `CRAFTED_FR_RESPECT_INTERVAL` | `1` | Honors NVN `interval >= 2` (`30 Hz` cap in menus/loading) under finite high-refresh frame limits. |
+| `CRAFTED_FR_HYSTERESIS` | `1` | Enables frame-step EMA hysteresis when the GPU cannot sustain targets above `60 Hz`. |
+| `CRAFTED_WIN_SEED_FIFO` | `1` | Seeds new Windows Vulkan surfaces with FIFO before switching to `immediate` or `mailbox`. |
+| `CRAFTED_ASSUME_FOCUS` | `0` | `1` prevents unfocused-window clock resets and keeps stall recovery active while unfocused. |
+| `CRAFTED_FPS_60_NATIVE` | `1` | `0` routes a `60 FPS` limit through `FR_FIXED` instead of `FR_NATIVE`. |
+| `CRAFTED_HID_LOG` | `1` | `0` periodic summaries only; `1` up to 64 button-change lines per slot; `2` rate-limited every `20 ms`. |
 
 ## Quick Start and Upgrading
 
@@ -64,13 +95,13 @@ Screenshots captured from the standalone SDL3 launcher (`CraftedRecomp.exe`) wit
 4. Click **Install**. The launcher downloads the pinned toolchain archive directly from GitHub Releases, verifies its SHA-256, extracts your dump, lifts ARM64 code to C, and builds `game/yoshi_game.exe`.
 5. Click **Play**.
 
-### Upgrading from `0.2.x` or `0.3.x`
+### Upgrading from `0.1.2` through `0.4.3`
 - Open your existing `CraftedRecomp.exe`: it checks GitHub Releases quietly on startup and offers **Update Available** / **Install Update** in place.
-- Existing installs keep their saves, extracted game files, `settings.ini`, pinned toolchain archive, and shader caches.
+- Existing installs keep their saves, extracted game files, `settings.ini`, pinned toolchain archive, and shader caches. `TKSPB001` shader packs remain readable.
 
 See [`installer/README.md`](installer/README.md) for launcher details.
 
-## Performance (GTX 1650 4 GB)
+## Performance and Validation (GTX 1650 4 GB)
 
 All numbers below were measured on real hardware (AMD Ryzen 5 4600H, 16 GB RAM, NVIDIA GeForce GTX 1650 4 GB, Windows 11 x64) across deterministic 2,404-frame *Rail-Yard Run* runs (window frames 1800 to 2404, FSR 1 sharpness 80, `CRAFTED_DYNAMIC_RES=0`, warm cache, no screenshot capture):
 
@@ -83,6 +114,14 @@ All numbers below were measured on real hardware (AMD Ryzen 5 4600H, 16 GB RAM, 
 | `0.3.0` 1080p 21:9 60 FIFO (`fxaa`) | 60.0 | 44.0 | 22.75 | 25.16 | 8.49 / 8.78 | 1808 / 3547 (51%) |
 | `0.3.0` 1440p 16:9 60 FIFO (`fxaa`) | 60.0 | 38.1 | 26.25 | 29.01 | 9.76 / 11.08 | 2078 / 3547 (59%) |
 | `0.4.0` (`1bee262`) 1080p 16:9 60 FIFO (`fxaa`) | 60.0 | 47.1 | 21.25 | 23.76 | 4.96 avg | 1439 / 3545 (41%) |
+
+**`v0.4.4` stability validation (`GTX 1650 4 GiB`, `2560x1440 @ 180 Hz`):**
+- **Build and unit tests (`G0`):** `0` compiler warnings on runtime and launcher; `11/11` local test checks passed (including `wb_snap_selftest` live non-snap check, `stall_watch_test`, `prefs_test` `388/234` keys `0/0/0/0`, `build_id_consistency_test`, and `check_content.py --staged`).
+- **5-minute stability and focus (`G1`):** `305 s`, `16,826` presents, `5` real focus-loss cycles, `60.0 fps` steady-state, `0` stalls, `0` `VK_ERROR`, `reopens=0 errs=0` (on `Realtek(R) Audio` speakers; Bluetooth headset re-check pending).
+- ***Rail-Yard Run* A/B visuals (`G2`):** `aa=off` and `aa=fxaa` with `shadows=on`, `FSR 1`, and `F11` `windowed <-> borderless` transitions (`59.8` to `60.3 FPS`), `0` black bands, `live-skipped` `193` / `116`, `0` destructive live takebacks, `0` VRAM-pressure drops, peak VRAM `46%` to `47%`.
+- **Live swapchain hot-switch (`G3`):** `F1` `mailbox -> immediate` (`gen=3`, `old=destroyed-first`) plus `5` complete `borderless 2560x1440 <-> fullscreen 1920x1080 @ 180 Hz` cycles and a `90 s` soak with `0` hangs and `0` `VK_ERROR`.
+- **180 Hz focus and `interval=2` (`G4`):** `6` real focus-loss cycles with `CRAFTED_ASSUME_FOCUS=1`, `interval=2` enforced at `30 Hz`, no reset storm, game clock `98.86%` of real time.
+- **Live `22 s` stall watchdog (`G5`):** full untruncated `23/23` thread dump (`focus_paused`, `owners`, `ideal`, `mask`, `pre`, `ap`, `dis`, separate `pc`/`lr`), continuous WASAPI callbacks (`1109 -> 1578 -> 2517`, `reopens=0 errs=0`), and clean recovery.
 
 Install-time shader precompilation (`TKSPB001`) extracts all **23,497** unique Maxwell shader stages from `PJ033-Switch.pak` into a **196.5 MiB** per-entry zlib-compressed pack in **211.6 s** on Ryzen 5 4600H (8 workers), cutting cold-run shader prewarm from `17.9 s` to `1.6 s` on GTX 1650 while keeping exact `.use` mask equivalence.
 
@@ -102,7 +141,8 @@ The diagnostic archive uses a strict whitelist and contains only:
 - `system_info.txt` (CraftedRecomp version, OS, CPU/RAM, GPU/driver, VRAM usage and budget, resolution, active preset, settings, and active mod names only when `CRAFTED_MODS=1`)
 - `settings.ini` (sanitized copy with path and key lines omitted)
 - `logs/` (up to 8 recent `.log`/`.txt` files, capped to the last 512 KiB each)
-- `README_ATTACH.txt` (short EN/ES attachment notes)
+- `[previous_session]` details if a stale `reports/.session` marker indicates an unclean exit, plus up to 6 recent Windows Application Error / Hang events for the executable
+- `README_ATTACH.txt` (short attachment notes)
 
 Windows usernames in paths are automatically redacted to `%USERPROFILE%`. **No game files, ROMs, keys, saves (`Slot00`), or screenshots are ever included.**
 
@@ -115,8 +155,9 @@ If the game fails to start after a display change, use **Safe Display** in the l
 - **Player count:** Local co-op supports 2 players. Update `1.0.1` hard clamps player count to 2 and uses fixed 2-player UI, animations, ride sockets, and goal demos.
 - **Linux and Proton scripts:** Validated statically on Windows (`py_compile`, `bash -n`, `sh -n`, JSON schema check). Native SteamOS / Bazzite hardware validation remains pending.
 - **Japanese / CJK interface:** Deferred to avoid bundling multi-megabyte CJK fonts into the launcher archive.
-- **Low VRAM hardware confirmation:** Automatic `< 4 GB` detection and preventive scaling were verified with a simulated VRAM cap on a 4 GB GTX 1650; physical 2 to 3 GB GPU confirmation is pending in [Issue #2](https://github.com/kirianL/CraftedRecomp/issues/2).
-- **Focus-loss freeze confirmation:** Verified across repeated fullscreen `mailbox`, borderless `mailbox`, and fullscreen `FIFO` switches on GTX 1650 (`1920x1080 @ 180 Hz`); RTX 4070 Ti (`3440x1440 @ 240 Hz`) confirmation is pending in [Issue #4](https://github.com/kirianL/CraftedRecomp/issues/4).
+- **Low VRAM hardware confirmation:** Automatic `< 4 GB` detection and preventive scaling were verified on a 4 GB GTX 1650 and simulated cap; physical 2 to 3 GB GPU confirmation is pending in [Issue #2](https://github.com/kirianL/CraftedRecomp/issues/2).
+- **Focus-loss and ultrawide 240 Hz confirmation:** Verified across live `mailbox -> immediate` and `borderless <-> fullscreen` switches on GTX 1650 (`1920x1080 @ 180 Hz`); RTX 4070 Ti (`3440x1440 @ 240 Hz`) confirmation is pending in [Issue #4](https://github.com/kirianL/CraftedRecomp/issues/4).
+- **Bluetooth audio endpoint check in `v0.4.4`:** The `G1` 5-minute soak passed on `Realtek(R) Audio` speakers (`reopens=0 errs=0`); confirmation with `Redmi Buds 5` connected is still pending.
 - **DLSS on RTX hardware:** DLSS execution on RTX Tensor cores has not been tested on the local GTX 1650; fallback to FSR 1 and the game upscaler at 1440p and 2160p is verified with 0 errors.
 - **Controller glyph coverage:** Observed prompt cells (A/B 56 and 32, Plus 42 and 36, X/Y 42) are replaced; shoulder, trigger, Minus, D-pad, and stick cells remain native Switch icons until additional atlas probes are captured.
 - **Cutscene pillarboxing:** Cutscenes currently render at full width with Hor+ on ultrawide displays; no zero-false-positive cutscene-only flag was isolated in `1.0.1` within the research time-box.
@@ -146,9 +187,9 @@ See [`docs/building.md`](docs/building.md) for full prerequisites (MSYS2 CLANG64
 
 ## Documentation and Credits
 
+- [`docs/releases/0.4.4.md`](docs/releases/0.4.4.md): `v0.4.4` release notes and asset checksums.
 - [`docs/building.md`](docs/building.md): source build prerequisites and flags.
 - [`docs/linux-handheld.md`](docs/linux-handheld.md): Steam Deck, Bazzite, Proton, and Linux packaging status.
-- [`docs/releases/0.4.0.md`](docs/releases/0.4.0.md): `v0.4.0` release notes and asset checksums.
 - [`docs/yoshi-port.md`](docs/yoshi-port.md): architecture, independent 1.0.1 discovery notes, and phase benchmarks.
 - [`installer/README.md`](installer/README.md): standalone launcher usage and packaging.
 - [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md): full upstream attributions and licenses.
