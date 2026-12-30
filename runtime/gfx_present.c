@@ -135,6 +135,10 @@ static void stall_watch_tick(StallWatch *sw, uint64_t now_ns, uint64_t presents,
             sw->dumped = 1;
             kern_dump_threads_trylock("stall");
         }
+#ifndef CRAFTED_STALL_WATCH_TEST
+        if ((thr == 10 || thr == 20) && !minimized && (gfx_window_focused() || cfg_bool("CRAFTED_ASSUME_FOCUS")))
+            kern_stall_nudge();
+#endif
     }
 }
 
@@ -200,6 +204,10 @@ void gfx_window_closed(void) {
         rt_log("gfx: warning: closing with %d present(s) still in flight after 2000 ms", inflight);
     int restart = plat_cas32(&g_restart, 0, 0) != 0;
     ov_hid_log_summary("close");
+    char abuf[160];
+    abuf[0] = 0;
+    audio_stall_info(abuf, sizeof abuf);
+    rt_log("audio: summary (close): %s", abuf[0] ? abuf : "n/a");
     rt_log("gfx: window closed; %s", restart ? "restarting" : "exiting");
     fs_save_flush();
     vk_pipeline_save();
@@ -261,6 +269,7 @@ double gfx_window_refresh_hz(void) { return plat_cas32(&g_rate_mhz, 0, 0) / 1000
 static PlatRMutex g_pl;
 static VkSwapchainKHR g_sc;
 static VkFormat g_sc_fmt;
+static VkPresentModeKHR g_sc_present_mode = VK_PRESENT_MODE_MAX_ENUM_KHR;
 static VkExtent2D g_sc_ext;
 static uint32_t g_sc_n;
 static VkImage g_sc_img[MAX_IMAGES];
@@ -427,6 +436,16 @@ static const char *present_mode_name(VkPresentModeKHR m) {
 static int g_present_seeded;   // the surface has had its first swapchain
 static int g_seed_replace;     // the next swapchain replaces the seed: destroy it first, no oldSwapchain
 
+#ifdef _WIN32
+// CRAFTED_WIN_SEED_FIFO (default 1): seed a new Windows Vulkan surface with FIFO before switching to a non-FIFO
+// mode so NVIDIA stays on the composited DWM path.
+static int win_seed_fifo_on(void) {
+    const char *v = cfg_get("CRAFTED_WIN_SEED_FIFO");
+    if (!v || !*v) return 1;
+    return strcmp(v, "0") != 0 && !cfg_ci_eq(v, "off") && !cfg_ci_eq(v, "false") && !cfg_ci_eq(v, "no");
+}
+#endif
+
 static VkPresentModeKHR pick_present_mode(VkPhysicalDevice pd, int seed, int *rebuild) {
     const char *e = cfg_value("CRAFTED_VK_PRESENT");
     VkPresentModeKHR cfg = !strcmp(e, "mailbox") ? VK_PRESENT_MODE_MAILBOX_KHR
@@ -434,7 +453,7 @@ static VkPresentModeKHR pick_present_mode(VkPhysicalDevice pd, int seed, int *re
     VkPresentModeKHR want = cfg;
     *rebuild = 0;
 #ifdef _WIN32
-    if (seed && want == VK_PRESENT_MODE_IMMEDIATE_KHR) want = VK_PRESENT_MODE_FIFO_KHR;
+    if (seed && want != VK_PRESENT_MODE_FIFO_KHR && win_seed_fifo_on()) want = VK_PRESENT_MODE_FIFO_KHR;
 #endif
     uint32_t n = 0;
     vkGetPhysicalDeviceSurfacePresentModesKHR(pd, g_surface, &n, NULL);
@@ -769,10 +788,7 @@ static int build_swapchain(void) {
 #endif
     VkSwapchainKHR old = g_sc;
     uint32_t old_n = g_sc_n;
-    int destroy_seed = 0;
-#ifdef _WIN32
-    destroy_seed = old && g_seed_replace;
-#endif
+    int had_old = old != VK_NULL_HANDLE;
     if (old) {
         // Bounded wait for the present blits that wrote the old swapchain's images. No vkDeviceWaitIdle under the
         // queue lock: the old swapchain is retired through oldSwapchain and its semaphores are destroyed later.
@@ -784,24 +800,31 @@ static int build_swapchain(void) {
             plat_xchg32(&g_dirty, 1);
             return 0;
         }
-        if (!destroy_seed && g_retired_n >= MAX_RETIRED) {
-            plat_xchg32(&g_dirty, 1);
-            return 0;
-        }
     }
     VkPresentModeKHR pm = pick_present_mode(c->phys, seed, &rebuild);
+    int destroy_first = 0;
+#ifdef _WIN32
+    int mode_changed = old && g_sc_present_mode != VK_PRESENT_MODE_MAX_ENUM_KHR && pm != g_sc_present_mode;
+    destroy_first = old && (g_seed_replace || mode_changed);
+#endif
+    if (old && !destroy_first && g_retired_n >= MAX_RETIRED) {
+        plat_xchg32(&g_dirty, 1);
+        return 0;
+    }
     shown_attach(VK_NULL_HANDLE);   // the old swapchain is retired by the create below
-    if (destroy_seed) {
-        // The seed's presentation must be done before it and its semaphores are destroyed: the configured swapchain
-        // is then created without oldSwapchain (NVIDIA's Windows driver needs the seed gone; see above).
+    if (destroy_first) {
+        // The seed's or previous mode's presentation must be done before it and its semaphores are destroyed: the
+        // configured swapchain is then created without oldSwapchain (NVIDIA's Windows driver needs it gone; see above).
         vk_queue_lock();
         vkQueueWaitIdle(c->gfx_queue);
         vk_queue_unlock();
+        retired_flush(c);   // the queue is idle: retired swapchains on g_surface go before the new one is created
         for (uint32_t i = 0; i < old_n && i < MAX_IMAGES; i++)
             vkDestroySemaphore(c->device, g_render_done[i], NULL);
         vkDestroySwapchainKHR(c->device, old, NULL);
         g_sc = old = VK_NULL_HANDLE;
         g_sc_n = old_n = 0;
+        g_sc_present_mode = VK_PRESENT_MODE_MAX_ENUM_KHR;
         g_seed_replace = 0;
     }
     VkSwapchainCreateInfoKHR ci = {
@@ -816,7 +839,7 @@ static int build_swapchain(void) {
     VkResult r = vkCreateSwapchainKHR(c->device, &ci, NULL, &new_sc);
     if (r != VK_SUCCESS) {
         rt_log("gfx: vkCreateSwapchainKHR failed (%d)", (int)r);
-        if (old && !destroy_seed) shown_attach(old);
+        if (old && !destroy_first) shown_attach(old);
         plat_xchg32(&g_dirty, 1);
         return 0;
     }
@@ -826,7 +849,7 @@ static int build_swapchain(void) {
     if (ir != VK_SUCCESS || new_n == 0 || new_n > MAX_IMAGES) {
         rt_log("gfx: vkGetSwapchainImagesKHR failed (%d, %u images)", (int)ir, new_n);
         vkDestroySwapchainKHR(c->device, new_sc, NULL);
-        if (old && !destroy_seed) shown_attach(old);
+        if (old && !destroy_first) shown_attach(old);
         plat_xchg32(&g_dirty, 1);
         return 0;
     }
@@ -841,11 +864,11 @@ static int build_swapchain(void) {
         rt_log("gfx: vkCreateSemaphore failed (%u of %u)", made, new_n);
         for (uint32_t i = 0; i < made; i++) vkDestroySemaphore(c->device, new_sem[i], NULL);
         vkDestroySwapchainKHR(c->device, new_sc, NULL);
-        if (old && !destroy_seed) shown_attach(old);
+        if (old && !destroy_first) shown_attach(old);
         plat_xchg32(&g_dirty, 1);
         return 0;
     }
-    if (old && !destroy_seed) {
+    if (old && !destroy_first) {
         RetiredSwapchain *rt = &g_retired[g_retired_n++];
         memset(rt, 0, sizeof *rt);
         rt->sc = old;
@@ -862,6 +885,10 @@ static int build_swapchain(void) {
     }
     g_sc_gen++;
     g_gen_seq = 0;
+    g_sc_present_mode = pm;
+    rt_log("gfx: swapchain gen=%u %ux%u format=%d mode=%s (old=%s)",
+           g_sc_gen, g_sc_ext.width, g_sc_ext.height, (int)g_sc_fmt, present_mode_name(pm),
+           destroy_first ? "destroyed-first" : (had_old ? "retired" : "none"));
     for (int i = 0; i < FRAMES; i++) g_flip_gen[i] = g_flip_seq[i] = 0;
     shown_attach(g_sc);
     free_capture();
@@ -1521,6 +1548,7 @@ void gfx_window_release_vk(void) {
         g_sc = VK_NULL_HANDLE; g_surface = VK_NULL_HANDLE; g_pool = VK_NULL_HANDLE; g_sc_n = 0;
         g_retired_n = 0;
         g_sc_gen = g_gen_seq = 0;
+        g_sc_present_mode = VK_PRESENT_MODE_MAX_ENUM_KHR;
         for (int i = 0; i < FRAMES; i++) g_flip_gen[i] = g_flip_seq[i] = 0;
         g_started = 0;     // the window and its thread stay; the next gfx_window_start makes a new surface
     }
@@ -1538,6 +1566,7 @@ void gfx_window_start(void) {
         if (!g_surface) rt_fatal("gfx: no Vulkan surface for the window");
         g_present_seeded = 0;   // a new surface takes its present path from its own first swapchain
         g_seed_replace = 0;
+        g_sc_present_mode = VK_PRESENT_MODE_MAX_ENUM_KHR;
 
         VkCommandPoolCreateInfo pci = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
                                        .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, .queueFamilyIndex = c->gfx_family};

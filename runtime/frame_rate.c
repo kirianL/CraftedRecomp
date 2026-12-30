@@ -236,6 +236,8 @@ static uint8_t orig_smooth_bit, orig_upper_type, orig_newfrc_bit;
 static float orig_blend = 0.1f, orig_avg_time;
 static int fr_mode = FR_NONE;
 static double fr_target_hz, fr_step = 1.0 / 60.0, fr_debt;
+static double fr_dt_ema;
+static int fr_hyst_active;
 static uint64_t fr_last_tick_ns;
 static uint64_t fr_log_ticks, fr_cap_frames, fr_resets;
 static double fr_real_sum, fr_game_sum, fr_eng_sum;
@@ -254,6 +256,18 @@ void frame_rate_note_window_interval(int interval, uint64_t period_ns) {
 // Unset or 1 preserves the existing native 60 behavior.
 static int fps_60_native(void) {
     const char *v = cfg_get("CRAFTED_FPS_60_NATIVE");
+    if (!v || !*v) return 1;
+    return strcmp(v, "0") != 0 && !cfg_ci_eq(v, "off") && !cfg_ci_eq(v, "false") && !cfg_ci_eq(v, "no");
+}
+
+static int fr_respect_interval_on(void) {
+    const char *v = cfg_get("CRAFTED_FR_RESPECT_INTERVAL");
+    if (!v || !*v) return 1;
+    return strcmp(v, "0") != 0 && !cfg_ci_eq(v, "off") && !cfg_ci_eq(v, "false") && !cfg_ci_eq(v, "no");
+}
+
+static int fr_hysteresis_on(void) {
+    const char *v = cfg_get("CRAFTED_FR_HYSTERESIS");
     if (!v || !*v) return 1;
     return strcmp(v, "0") != 0 && !cfg_ci_eq(v, "off") && !cfg_ci_eq(v, "false") && !cfg_ci_eq(v, "no");
 }
@@ -743,6 +757,8 @@ static uint64_t frame_rate_engine(uint64_t *e_out) {
         fr_mode = want;
         fr_last_tick_ns = 0;
         fr_debt = 0;
+        fr_dt_ema = 0.0;
+        fr_hyst_active = 0;
         fr_real_sum = fr_game_sum = fr_eng_sum = 0;
         fr_log_ns = 0;
         fr_log_ticks = fr_cap_frames = fr_resets = 0;
@@ -821,30 +837,63 @@ void frame_rate_tick(void) {
     if (fr_debug < 0) fr_debug = cfg_bool("CRAFTED_FR_DEBUG");
     uint64_t now = plat_now_ns();
     double base = 1.0 / fr_target_hz;
+    int win_interval = __atomic_load_n(&fr_win_interval, __ATOMIC_RELAXED);
+    if (win_interval >= 2 && fr_respect_interval_on()) {
+        double int_base = (double)win_interval / (double)GAME_NATIVE_HZ;
+        if (int_base > MAX_STEP_SEC) int_base = MAX_STEP_SEC;
+        if (int_base > base) base = int_base;
+    }
     double dt = fr_last_tick_ns ? (double)(now - fr_last_tick_ns) * 1e-9 : 0.0;
     if (fr_last_tick_ns && dt > 0.0 && dt < base * 0.5) return;   // more than one poll in the same frame
-    if (!fr_last_tick_ns || !gfx_window_focused() || dt <= 0.0 || dt > PAUSE_RESET_SEC) {
+    int unfocused_pause = !gfx_window_focused() && !cfg_bool("CRAFTED_ASSUME_FOCUS");
+    if (!fr_last_tick_ns) {
         fr_step = base;
         fr_debt = 0.0;
+        fr_dt_ema = 0.0;
+        fr_hyst_active = 0;
+    } else if (unfocused_pause || dt <= 0.0 || dt > PAUSE_RESET_SEC) {
+        fr_step = base;
+        fr_debt = 0.0;
+        fr_dt_ema = 0.0;
+        fr_hyst_active = 0;
         fr_resets++;
     } else {
         // Clock debt correction: normal frames advance one fixed base step. Jitter within 1.5 base steps is
         // absorbed by the debt; if real time runs ahead beyond that (the PC cannot keep up), the step grows by the
         // excess and settles at the real frame interval, capped at 1/30 s. Capped time is dropped, never paid back
         // later as fast-forward, so the game never runs slow before the cap and never faster than real time.
-        double threshold = 1.5 * base;
+        double base_eff = base;
+        if (fr_target_hz > 60.0 && fr_hysteresis_on()) {
+            double clamped_dt = dt < base ? base : (dt > MAX_STEP_SEC ? MAX_STEP_SEC : dt);
+            fr_dt_ema = fr_dt_ema > 0.0 ? (0.9 * fr_dt_ema + 0.1 * clamped_dt) : clamped_dt;
+            if (!fr_hyst_active && fr_dt_ema > 1.35 * base) fr_hyst_active = 1;
+            else if (fr_hyst_active && fr_dt_ema < 1.15 * base) fr_hyst_active = 0;
+            if (fr_hyst_active) {
+                base_eff = fr_dt_ema;
+                if (base_eff < base) base_eff = base;
+                if (base_eff > MAX_STEP_SEC) base_eff = MAX_STEP_SEC;
+            }
+        } else {
+            fr_dt_ema = 0.0;
+            fr_hyst_active = 0;
+        }
+        double threshold = 1.5 * base_eff;
+        double lo_debt = fr_hyst_active ? -0.5 * base : -base;
         double avail = fr_debt + dt;
-        double step = base;
+        double step = base_eff;
         if (avail > threshold) {
-            step = base + (avail - threshold);
+            step = base_eff + (avail - threshold);
             if (step > MAX_STEP_SEC) {
                 step = MAX_STEP_SEC;
                 fr_cap_frames++;
             }
+        } else if (fr_hyst_active && (avail - step) < lo_debt) {
+            step = avail - lo_debt;
+            if (step < base) step = base;
         }
         fr_debt = avail - step;
         if (fr_debt < -base) fr_debt = -base;
-        if (fr_debt > threshold - base) fr_debt = threshold - base;   // capped time is lost, never paid back as fast-forward
+        if (fr_debt > threshold - base_eff) fr_debt = threshold - base_eff;   // capped time is lost, never paid back as fast-forward
         fr_step = step;
         fr_real_sum += dt;
         fr_game_sum += step;

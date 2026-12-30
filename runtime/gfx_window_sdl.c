@@ -126,7 +126,11 @@ static bool set_mode_size(int mode, int w, int h) {
     }
     if (!SDL_SyncWindow(g_win) || is_fullscreen() != (mode != WINDOW_MODE_WINDOWED)) goto failed;
     if (mode != WINDOW_MODE_WINDOWED) g_fs_mode = mode;
-    rt_log("gfx: window mode %s, %dx%d", gfx_window_mode_name(mode), w, h);
+    client_size_update();
+    int rw = 0, rh = 0;
+    wsys_client_size(&rw, &rh);
+    rt_log("gfx: window mode %s, real %dx%d (cfg %dx%d)", gfx_window_mode_name(mode), rw, rh, w, h);
+    gfx_window_mark_dirty();
     return true;
 failed:
     rt_log("gfx: cannot switch to %s %dx%d (%s)", gfx_window_mode_name(mode), w, h, SDL_GetError());

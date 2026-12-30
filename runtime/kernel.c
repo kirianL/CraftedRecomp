@@ -409,6 +409,16 @@ static uintptr_t g_gen_lo, g_gen_hi;   // host code of the lifted modules: first
 static uint64_t g_ap_sent, g_ap_taken, g_ap_host, g_ap_pc, g_ap_deferred, g_ap_fail, g_ap_spin_ok;
 void kern_ap_stub(void);
 
+// CRAFTED_STALL_RECOVER: on unless 0/off/false/no. Lets the stall watchdog nudge stalled virtual cores.
+static int stall_recover_on(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char *e = cfg_get("CRAFTED_STALL_RECOVER");
+        v = !(e && *e && (!strcmp(e, "0") || cfg_ci_eq(e, "off") || cfg_ci_eq(e, "false") || cfg_ci_eq(e, "no")));
+    }
+    return v;
+}
+
 static void ap_init(void) {
     if (g_ap >= 0) return;
     const char *e = cfg_value("CRAFTED_ASYNC_PREEMPT");
@@ -435,7 +445,7 @@ static void ap_init(void) {
         } else {
             g_gen_lo = lo;
             g_gen_hi = hi;
-            if (g_ap_int) kern_host_track = 1;
+            if (g_ap_int || stall_recover_on()) kern_host_track = 1;
         }
     }
     rt_log("kernel: asynchronous preemption of virtual cores %s, priority inheritance and preemption disable %s; lifted "
@@ -1553,7 +1563,7 @@ static __attribute__((noreturn)) void exit_now(RtThread *t) { plat_jmp_go(&t->ex
 
 // The calling host thread, for ap_try (CRAFTED_ASYNC_PREEMPT) and dg_sample (CRAFTED_CORE_DIAG).
 static PlatIntr *ap_open_self(void) {
-    if (!cores_enabled() || (!g_ap_int && g_diag <= 0)) return NULL;
+    if (!cores_enabled() || (!g_ap_int && g_diag <= 0 && !stall_recover_on())) return NULL;
     PlatIntr *h = plat_intr_self();
     if (!h) rt_log("kernel: no interruption handle for this thread: it is not preempted asynchronously");
     return h;
@@ -1613,9 +1623,16 @@ void kern_dump_threads_trylock(const char *reason) {
     typedef struct {
         uint32_t handle, tid, waker, svc;
         int prio, cur_core, st, wkind, host_depth, exited, in_core_wait, started;
+        int ideal_core, preempt, ap_pending;
         int has_cpu;
+        uint16_t dis_count;
+        uint64_t mask;
         uint64_t wobj, pc, lr, fp;
     } DumpRow;
+
+    int fpaused = focus_paused;
+    uint32_t owners[NCORE];
+    for (int c = 0; c < NCORE; c++) owners[c] = g_core_owner[c] ? g_core_owner[c]->handle : 0;
 
     DumpRow rows[DUMP_MAX];
     int n = 0, total = 0;
@@ -1628,6 +1645,11 @@ void kern_dump_threads_trylock(const char *reason) {
         r->tid = t->tid;
         r->prio = t->prio;
         r->cur_core = t->cur_core;
+        r->ideal_core = t->core;
+        r->mask = t->mask;
+        r->preempt = t->preempt;
+        r->ap_pending = t->ap_pending;
+        r->dis_count = (t->tlr && plat_mem_readable((uint64_t)(uintptr_t)(t->tlr + 0x100), 2)) ? (uint16_t)ap_tlr(t)[0] : 0;
         r->st = t->st;
         r->wkind = t->wkind;
         r->wobj = t->wobj;
@@ -1653,7 +1675,9 @@ void kern_dump_threads_trylock(const char *reason) {
     }
     unlock();
 
-    rt_log("kern: thread dump (%s): %d of %d threads", why, n, total);
+    _Static_assert(NCORE == 3, "thread dump header prints the three core owners");
+    rt_log("kern: thread dump (%s): %d of %d threads (focus_paused=%d owners=[%#x,%#x,%#x])", why, n, total, fpaused,
+           owners[0], owners[1], owners[2]);
     for (int i = 0; i < n; i++) {
         const DumpRow *r = &rows[i];
         const char *st = r->exited ? "exit"
@@ -1670,13 +1694,16 @@ void kern_dump_threads_trylock(const char *reason) {
         if (r->svc) snprintf(svc_str, sizeof svc_str, "#0x%x", r->svc);
         else snprintf(svc_str, sizeof svc_str, "none");
 
-        char d_lr[128], d_pc[128];
+        char d_lr[256], d_pc[256];
         const char *lr_s = r->has_cpu ? ldr_describe(r->lr, d_lr, sizeof d_lr) : "n/a";
         const char *pc_s = r->has_cpu ? ldr_describe(r->pc, d_pc, sizeof d_pc) : "n/a";
 
-        rt_log("kern:   h=%#x tid=%u prio=%d core=%d st=%s wobj=%#llx waker=%#x hd=%d svc=%s pc=%s lr=%s",
-               r->handle, r->tid, r->prio, r->cur_core, st, (unsigned long long)r->wobj, r->waker,
-               r->host_depth, svc_str, pc_s, lr_s);
+        rt_log("kern:   h=%#x tid=%u prio=%d core=%d ideal=%d mask=%#llx st=%s pre=%d ap=%d dis=%u wobj=%#llx waker=%#x hd=%d svc=%s",
+               r->handle, r->tid, r->prio, r->cur_core, r->ideal_core, (unsigned long long)r->mask, st,
+               r->preempt, r->ap_pending, (unsigned)r->dis_count, (unsigned long long)r->wobj, r->waker,
+               r->host_depth, svc_str);
+        rt_log("kern:     pc=%s", pc_s);
+        rt_log("kern:     lr=%s", lr_s);
 
         if (!r->has_cpu || r->exited) continue;
         uint64_t fp = r->fp;
@@ -1686,7 +1713,7 @@ void kern_dump_threads_trylock(const char *reason) {
         for (; frames < DUMP_BT && fp && !(fp & 7) && fp <= UINT64_MAX - 16 && plat_mem_readable(fp, 16); frames++) {
             uint64_t next = LD64(fp);
             uint64_t ret = LD64(fp + 8);
-            char d_f[128];
+            char d_f[256];
             if (len < sizeof bt - 1) {
                 int w = snprintf(bt + len, sizeof bt - len, "%s%s", frames ? " <- " : "",
                                  ldr_describe(ret, d_f, sizeof d_f));
@@ -1697,6 +1724,61 @@ void kern_dump_threads_trylock(const char *reason) {
         }
         if (frames) rt_log("kern:     bt: %s", bt);
     }
+}
+
+// One bounded kick from the present stall watchdog: grants free cores to waiters, asks owners to give theirs up and
+// interrupts at most one owner that runs top-level game code with no host call in progress. Never touches audio or
+// any host device. Returns 1 if a core was granted or an owner was interrupted.
+int kern_stall_nudge(void) {
+    if (!cores_enabled() || !stall_recover_on()) return 0;
+    int locked = 0;
+    for (int attempt = 0; attempt < 5; attempt++) {
+        if (plat_mutex_trylock(&G)) {
+            locked = 1;
+            break;
+        }
+        plat_sleep_ms(1);
+    }
+    if (!locked) {
+        rt_log("kern: stall nudge: kernel lock busy, skipping");
+        return 0;
+    }
+    if (focus_paused || !g_core_wait) {
+        unlock();
+        return 0;
+    }
+    int waiters = 0;
+    for (RtThread *w = g_core_wait; w; w = w->cnext) waiters++;
+
+    int granted = 0, kicked = 0, interrupted = 0;
+    for (int c = 0; c < NCORE; c++) {
+        if (!g_core_owner[c]) {
+            core_grant(c);
+            if (g_core_owner[c]) granted++;
+        }
+    }
+    if (g_core_wait) {
+        int pre[NCORE];
+        for (int c = 0; c < NCORE; c++) pre[c] = g_core_owner[c] ? g_core_owner[c]->preempt : 0;
+        core_kick();
+        for (int c = 0; c < NCORE; c++)
+            if (g_core_owner[c] && !pre[c] && g_core_owner[c]->preempt) kicked++;
+    }
+    if (g_core_wait && g_gen_lo < g_gen_hi) {
+        for (RtThread *w = g_core_wait; w; w = w->cnext) {
+            RtThread *o = w->target;
+            if (!o || o->cur_core < 0 || !o->preempt || !o->hthr || o->ap_pending) continue;
+            if (__atomic_load_n(&o->host_depth, __ATOMIC_RELAXED) != 0) continue;
+            if (ap_disabled(o)) continue;
+            if (ap_try(w) == AP_SENT) {
+                interrupted = 1;
+                break;
+            }
+        }
+    }
+    unlock();
+    rt_log("kern: stall nudge: waiters=%d granted=%d kicked=%d interrupted=%d", waiters, granted, kicked, interrupted);
+    return (granted + interrupted) > 0;
 }
 
 Cpu *kern_cpu(void) { return tcur ? tcur->cur : NULL; }

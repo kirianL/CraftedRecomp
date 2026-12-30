@@ -1916,7 +1916,11 @@ static int rescale(Tex *e, float s) {
                                 .image = n->pub.image,
                                 .subresourceRange = {n->pub.aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS}};
     VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &ib};
-    barrier(cb, ALL_RW, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
+    barrier(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+            VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+            VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
     vkCmdPipelineBarrier2(cb, &di);
     VkFormatFeatureFlags ff = features_of(e->pub.format);
     int ds = (e->pub.aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) != 0;
@@ -1934,8 +1938,14 @@ static int rescale(Tex *e, float s) {
         VkClearDepthStencilValue zero = {0.0f, 0};
         VkImageSubresourceRange rg = {n->pub.aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
         vkCmdClearDepthStencilImage(cb, n->pub.image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &rg);
+        static volatile int32_t n_ds_clear;
+        log_limited(&n_ds_clear, "rescale: depth/stencil target %#llx (%ux%u fmt %#x) cleared to 0.0f (%g -> %g)",
+                    (unsigned long long)e->key.addr, e->t.d.width, e->t.d.height, e->t.d.format, e->pub.scale, s);
     }
-    barrier(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, ALL_RW);
+    barrier(cb, VK_PIPELINE_STAGE_2_TRANSFER_BIT | VK_PIPELINE_STAGE_2_CLEAR_BIT | VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+            VK_ACCESS_2_MEMORY_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+            VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
     if (upload) vk_upload_end();
     else vk_exec_inline_end(reopen);
     if (plat_inc32(&n_logged) <= 32)
@@ -1976,13 +1986,27 @@ static void rescale_check(Tex *e) {
 // storage, uploaded in full at its next use, as the Switch would sample it.
 // Live entries keep their image: the volumetric lightmap atlas (vk_texture_storage_bound_locked) has page writes
 // reported over storage that holds no texels of it.
-static uint64_t n_cpu_takeback;   // since the last perf line
+// CRAFTED_WB_LIVE_TAKEBACK (default off): also take back a live GPU-owned mirrored entry whose storage the CPU
+// rewrote; off keeps its image, clears gpu_dirty and counts it as live-skipped in the perf line.
+static int wb_live_takeback_on(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char *e = cfg_get("CRAFTED_WB_LIVE_TAKEBACK");
+        v = e && *e && strcmp(e, "0") && !cfg_ci_eq(e, "off") && !cfg_ci_eq(e, "false") && !cfg_ci_eq(e, "no");
+    }
+    return v;
+}
+
+enum { TB_RELEASED = 0, TB_SNAP = 1, TB_LIVE_FORCED = 2 };
+static uint64_t n_cpu_takeback, n_cpu_takeback_released, n_cpu_takeback_snap, n_cpu_takeback_live_skipped;   // since the last perf line
 // Caller holds tex_lock and must NOT hold owned_lock (own_remove takes owned_lock exclusively).
-static void takeback_storage_now(Tex *e) {
+static void takeback_storage_now(Tex *e, int kind) {
     static volatile int32_t n_logged;
     log_limited(&n_logged, "texture %#llx (%ux%u fmt %#x) taken back with storage the CPU rewrote after a GPU write: "
                 "uploaded from its storage", (unsigned long long)e->pub.addr, e->t.d.width, e->t.d.height, e->t.d.format);
     n_cpu_takeback++;
+    if (kind == TB_RELEASED) n_cpu_takeback_released++;
+    else if (kind == TB_SNAP) n_cpu_takeback_snap++;
     own_remove(e);
     e->pub.gpu_owned = 0;
     e->gpu_mips = 0;
@@ -1994,7 +2018,7 @@ static void takeback_storage(Tex *e) {
     if (!e->pub.mirrored || !e->pub.gpu_owned) return;
     uint32_t now;
     if (storage_rewritten(e, e->gpu_gen, &now) != 1) return;
-    takeback_storage_now(e);
+    takeback_storage_now(e, TB_RELEASED);
 }
 
 static void entry_live(Tex *e) {
@@ -2507,11 +2531,14 @@ void vk_texture_new_submit(void) {
                (unsigned long long)untr);
         n_checks = 0;
         rt_log("perf: frame %llu: released textures kept %d (%.0f MiB), dropped under VRAM pressure or the cap %llu "
-               "(%llu overwritten, %llu image-only at OOM), GPU-written ones taken back with rewritten storage %llu",
+               "(%llu overwritten, %llu image-only at OOM), GPU-written ones taken back with rewritten storage %llu "
+               "(released %llu, snap %llu, live-skipped %llu)",
                (unsigned long long)f * 60, nreleased, rel_bytes_total / 1048576.0, (unsigned long long)n_pressure_drops,
                (unsigned long long)n_pressure_overwritten, (unsigned long long)n_pressure_image_only,
-               (unsigned long long)n_cpu_takeback);
+               (unsigned long long)n_cpu_takeback, (unsigned long long)n_cpu_takeback_released,
+               (unsigned long long)n_cpu_takeback_snap, (unsigned long long)n_cpu_takeback_live_skipped);
         n_pressure_drops = n_pressure_overwritten = n_pressure_image_only = n_cpu_takeback = 0;
+        n_cpu_takeback_released = n_cpu_takeback_snap = n_cpu_takeback_live_skipped = 0;
     }
     unlock();
 }
@@ -3013,8 +3040,20 @@ void vk_texture_write_back(uint64_t addr, uint64_t size) {
     for (int i = 0; i < n; i++) {
         uint32_t now;
         if (storage_rewritten(hit[i], hit[i]->gpu_gen, &now) == 1) {
-            if (hit[i]->pub.mirrored && hit[i]->pub.gpu_owned) takeback_storage_now(hit[i]);
-            else hit[i]->gpu_dirty = 0;
+            if (hit[i]->pub.mirrored && hit[i]->pub.gpu_owned) {
+                if (hit[i]->released) {
+                    takeback_storage_now(hit[i], TB_RELEASED);
+                } else if (hit[i]->snap != NULL) {
+                    takeback_storage_now(hit[i], TB_SNAP);
+                } else if (wb_live_takeback_on()) {
+                    takeback_storage_now(hit[i], TB_LIVE_FORCED);
+                } else {
+                    hit[i]->gpu_dirty = 0;
+                    n_cpu_takeback_live_skipped++;
+                }
+            } else {
+                hit[i]->gpu_dirty = 0;
+            }
         } else {
             hit[k++] = hit[i];
         }
@@ -3090,8 +3129,20 @@ void vk_texture_write_back_small(uint64_t fence) {
     for (int i = 0; i < n; i++) {
         uint32_t now;
         if (storage_rewritten(hit[i], hit[i]->gpu_gen, &now) == 1) {
-            if (hit[i]->pub.mirrored && hit[i]->pub.gpu_owned) takeback_storage_now(hit[i]);
-            else hit[i]->gpu_dirty = 0;
+            if (hit[i]->pub.mirrored && hit[i]->pub.gpu_owned) {
+                if (hit[i]->released) {
+                    takeback_storage_now(hit[i], TB_RELEASED);
+                } else if (hit[i]->snap != NULL) {
+                    takeback_storage_now(hit[i], TB_SNAP);
+                } else if (wb_live_takeback_on()) {
+                    takeback_storage_now(hit[i], TB_LIVE_FORCED);
+                } else {
+                    hit[i]->gpu_dirty = 0;
+                    n_cpu_takeback_live_skipped++;
+                }
+            } else {
+                hit[i]->gpu_dirty = 0;
+            }
         } else {
             hit[k++] = hit[i];
         }
@@ -3567,7 +3618,7 @@ const VkTexImage *vk_texture_demote(const VkTexImage *img, const char *why) {
 // transition inside vk_texture_write_back. Caller supplies a mock vk_mem_changed controlled by set_ch(int).
 // Returns 0 on success, or a positive code identifying the failed check.
 int vk_texture_wb_snap_selftest(void (*set_ch)(int)) {
-    uint8_t page[4096];
+    uint8_t page[4096], big_page[8192];
     memset(page, 0x11, sizeof page);
     const uint64_t sz = 64;
     Tex e;
@@ -3619,7 +3670,7 @@ int vk_texture_wb_snap_selftest(void (*set_ch)(int)) {
     page[1] ^= 0xff;
     set_ch(-1);
     if (storage_rewritten(&e, e.gpu_gen, &now) != 1) { rc = 6; goto done; }
-    takeback_storage_now(&e);
+    takeback_storage_now(&e, TB_SNAP);
     if (e.pub.gpu_owned || e.gpu_mips || e.gpu_dirty || e.uploaded || e.listed) { rc = 7; goto done; }
 
     // 5. ch == -1 (untracked) without snap -> returns 0 (preserves safe non-write-watched behavior).
@@ -3632,6 +3683,26 @@ int vk_texture_wb_snap_selftest(void (*set_ch)(int)) {
     e.gpu_gen = 3;
     set_ch(-1);
     if (storage_rewritten(&e, e.gpu_gen, &now) != 0) { rc = 8; goto done; }
+
+    // 6. Live entry (not released, no snap) with rewritten storage and CRAFTED_WB_LIVE_TAKEBACK off: the write-back
+    // keeps its image, clears gpu_dirty and counts it as live-skipped, still listed as owned.
+    memset(big_page, 0x22, sizeof big_page);
+    e.pub.addr = (uintptr_t)big_page;
+    e.t.L.size = sizeof big_page;
+    e.released = 0;
+    e.snap = NULL;
+    e.pub.gpu_owned = 1;
+    e.gpu_mips = 1;
+    e.gpu_dirty = 1;
+    e.uploaded = 1;
+    e.gpu_gen = 4;
+    own_add(&e);
+    n_cpu_takeback_live_skipped = 0;
+    set_ch(1);
+    vk_texture_write_back(e.pub.addr, sizeof big_page);
+    if (e.pub.gpu_owned != 1 || e.gpu_mips != 1 || e.uploaded != 1 || e.listed != 1) { rc = 9; goto done; }
+    if (e.gpu_dirty != 0) { rc = 10; goto done; }
+    if (n_cpu_takeback_live_skipped != 1) { rc = 11; goto done; }
 
 done:
     own_remove(&e);

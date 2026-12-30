@@ -28,11 +28,12 @@
 // Preventive VRAM protection (runs every present, with or without dynamic resolution): when VRAM use stays above 91%
 // of the budget after the regular texture eviction (vk_texture.c sweep_pressure), the 3D render scale steps down and
 // only returns toward the configured maximum after use stays below 78% for a while. Samples are taken every 8 presents.
+// On GPUs with a budget of at most 4608 MiB (CRAFTED_VRAM_SCALE_CAP auto) the thresholds are 85% and 72% instead.
 #define VRAM_SAMPLE_EVERY 8
 #define VRAM_HIGH 0.91
 #define VRAM_LOW 0.78
-#define VRAM_DOWN_SAMPLES 12   // 96 frames above 91% before a step down
-#define VRAM_UP_SAMPLES 24     // 192 frames below 78% before a step back up
+#define VRAM_DOWN_SAMPLES 12   // 96 frames above the high threshold before a step down
+#define VRAM_UP_SAMPLES 24     // 192 frames below the low threshold before a step back up
 #define VRAM_DOWN_COOLDOWN 24  // 192 frames between step-downs
 #define VRAM_UP_COOLDOWN 16    // 128 frames between step-ups
 #define VRAM_DOWN_FACTOR 0.88f
@@ -125,9 +126,49 @@ static float scene_scale(void) {
     return (p < 25 ? 25 : p > 400 ? 400 : p) / 100.0f;
 }
 
+// CRAFTED_VRAM_SCALE_CAP (default auto): on GPUs whose VRAM budget is at most 4608 MiB, the preventive VRAM pressure
+// thresholds are 85% / 72% and borderless windows whose client area is taller than the configured window cap the 3D
+// render scale at the configured height. "off", "0", "false" or "no" disable it; empty or any other value is auto.
+#define VRAM_LOW_BUDGET_MAX (4608ull << 20)
+static int vram_scale_cap_mode(void) {
+    const char *v = cfg_get("CRAFTED_VRAM_SCALE_CAP");
+    if (!v || !*v) return 1;
+    return !(cfg_ci_eq(v, "off") || cfg_ci_eq(v, "0") || cfg_ci_eq(v, "false") || cfg_ci_eq(v, "no"));
+}
+
+// 1 when the device-local VRAM budget reported by vk_mem_vram is at most 4608 MiB; stores it in budget_out when given.
+static int vram_low_budget_4g(uint64_t *budget_out) {
+    uint64_t used = 0, budget = 0;
+    int exact = 0;
+    if (!vk_mem_vram(&used, &budget, &exact) || !budget || budget > VRAM_LOW_BUDGET_MAX) return 0;
+    if (budget_out) *budget_out = budget;
+    return 1;
+}
+
 void gfx_res_apply(void) {
     plat_mutex_lock(&res_lock);
     float out = out_scale_of(NULL), max = scene_scale() * CRAFTED_SCENE_BASE;
+    uint64_t vram_budget = 0;
+    if (vram_scale_cap_mode() && vram_low_budget_4g(&vram_budget) && gfx_cfg_window_mode() == WINDOW_MODE_BORDERLESS &&
+        !cfg_from_env("CRAFTED_RENDER_SCALE") && cfg_scene_scale() == 100) {
+        int cw = 0, ch = 0, cfg_w = 0, cfg_h = 0;
+        wsys_client_size(&cw, &ch);
+        gfx_cfg_window_size(&cfg_w, &cfg_h);
+        if (ch > cfg_h && cfg_h > 0 && out > 0.0f) {
+            float cap_total = ((float)cfg_h / (float)console_height()) * CRAFTED_SCENE_BASE;
+            float capped_max = cap_total / out;
+            if (capped_max < max && capped_max > 0.0f) {
+                max = capped_max;
+                static int logged_ch, logged_cfg_h;
+                if (logged_ch != ch || logged_cfg_h != cfg_h) {
+                    logged_ch = ch, logged_cfg_h = cfg_h;
+                    rt_log("gfx: vram scale cap: borderless %dx%d on <=4 GiB GPU (budget %.0f MiB); capping 3D render "
+                           "scale to cfg %dx%d (max %.3f, CRAFTED_VRAM_SCALE_CAP=off disables)",
+                           cw, ch, vram_budget / 1048576.0, cfg_w, cfg_h, max);
+                }
+            }
+        }
+    }
     int dyn = cfg_bool("CRAFTED_DYNAMIC_RES");
     if (dyn != dyn_on || max != cur_max) {
         hold_until = 0;
@@ -170,10 +211,12 @@ static void vram_tick(void) {
         vram_high_run = vram_low_run = 0;
         return;
     }
+    double vram_high = VRAM_HIGH, vram_low = VRAM_LOW;
+    if (vram_scale_cap_mode() && vram_low_budget_4g(NULL)) vram_high = 0.85, vram_low = 0.72;
     double ratio = (double)used / (double)budget;
-    if (ratio >= VRAM_HIGH) {
+    if (ratio >= vram_high) {
         vram_high_run++, vram_low_run = 0;
-    } else if (ratio < VRAM_LOW) {
+    } else if (ratio < vram_low) {
         vram_low_run++, vram_high_run = 0;
     } else {
         vram_high_run = vram_low_run = 0;   // between the thresholds: neither run counts
@@ -189,7 +232,7 @@ static void vram_tick(void) {
             uint64_t rel = vk_texture_released_bytes();
             rt_log("vram: pressure %.0f%% (%.0f of %.0f MiB) sustained above %.0f%%; 3D render scale %.0f%% -> %.0f%% "
                    "(preventive; released textures hold %.0f MiB)", ratio * 100, used / 1048576.0, budget / 1048576.0,
-                   VRAM_HIGH * 100, old / cur_max * 100, s / cur_max * 100, rel / 1048576.0);
+                   vram_high * 100, old / cur_max * 100, s / cur_max * 100, rel / 1048576.0);
             scene_set(s);
             vram_ceiling = s;
             vram_high_run = vram_low_run = 0;
@@ -207,7 +250,7 @@ static void vram_tick(void) {
         if (s > c) s = c;
         if (s > old || c > old_c) {
             rt_log("vram: pressure %.0f%% (%.0f of %.0f MiB) below %.0f%%; 3D render scale %.0f%% -> %.0f%% (restored)",
-                   ratio * 100, used / 1048576.0, budget / 1048576.0, VRAM_LOW * 100, old / cur_max * 100,
+                   ratio * 100, used / 1048576.0, budget / 1048576.0, vram_low * 100, old / cur_max * 100,
                    s / cur_max * 100);
             scene_set(s);
             vram_ceiling = c;
