@@ -342,7 +342,7 @@ def main() -> None:
     meta = ROOT / "installer" / "game.json"
     entries.append((base + "game.json", meta.read_bytes(), meta))
     entries.append((base + "toolchain.json", (json.dumps(tc_info, indent=2) + "\n").encode(), None))
-    if plat == "windows" and RECOMPLAUNCHER_SRC.is_file():
+    if RECOMPLAUNCHER_SRC.is_file():
         rl_bytes = RECOMPLAUNCHER_SRC.read_bytes()
         validate_recomplauncher(rl_bytes, {arc for arc, _, _ in entries}, plat)
         entries.append(("recomplauncher.json", rl_bytes, RECOMPLAUNCHER_SRC))

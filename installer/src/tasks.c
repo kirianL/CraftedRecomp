@@ -288,7 +288,10 @@ static int g_cli_has_game, g_cli_has_keys, g_cli_has_updates;
 
 int is_recomp_launcher(void) {
     const char *v = SDL_getenv("RECOMPLAUNCHER");
-    return v && *v && strcmp(v, "0") != 0;
+    if (!v || !*v) return 0;
+    if (!strcmp(v, "0") || !SDL_strcasecmp(v, "false") || !SDL_strcasecmp(v, "off") || !SDL_strcasecmp(v, "no"))
+        return 0;
+    return 1;
 }
 
 int input_needs_keys(const char *path) {
@@ -584,7 +587,8 @@ static void cleanup_versions(void) {
     char keep_tc[2][80] = {"", ""};
     for (int i = 0; list && i < n; i++) {
         if (strchr(list[i], '/') || strchr(list[i], '\\')) continue;
-        int keep = !strcmp(list[i], cur) || (prev[0] && !strcmp(list[i], prev));
+        int keep = !strcmp(list[i], cur) || (prev[0] && !strcmp(list[i], prev)) ||
+                   (g_version[0] && !strcmp(list[i], g_version));
         if (!keep) {
             launcher_log("removing versions/%s", list[i]);
             remove_tree(P("versions/%s", list[i]));
@@ -617,13 +621,21 @@ static void cleanup_versions(void) {
 void tasks_startup(void) {
     g_status.mu = SDL_CreateMutex();
     launcher_log(CRAFTED_GAME_TITLE " launcher %s in %s", CRAFTED_VERSION, g_dir);
-    int replaced = apply_journal();
+    int rl = is_recomp_launcher();
+    int replaced = 0;
+    if (rl) {
+        if (file_exists(P("update.journal"))) launcher_log("update.journal ignored under RecompLauncher");
+    } else {
+        replaced = apply_journal();
+    }
     char cur[64];
     read_current(cur, sizeof cur, NULL, 0);
-    if (is_recomp_launcher() && dir_exists(P("versions/%s", CRAFTED_VERSION)))
+    if (rl && dir_exists(P("versions/%s", CRAFTED_VERSION))) {
         str_copy(g_version, sizeof g_version, CRAFTED_VERSION);
-    else if (cur[0] && dir_exists(P("versions/%s", cur))) str_copy(g_version, sizeof g_version, cur);
-    else {
+        if (strcmp(cur, g_version) != 0) write_current(g_version, cur[0] ? cur : NULL);
+    } else if (cur[0] && dir_exists(P("versions/%s", cur))) {
+        str_copy(g_version, sizeof g_version, cur);
+    } else {
         str_copy(g_version, sizeof g_version, CRAFTED_VERSION);
         if (dir_exists(P("versions/%s", g_version))) write_current(g_version, NULL);
     }
@@ -805,6 +817,13 @@ static int fetch_dlss(const char *dll) {
 // The settings panel's Download (main.c ask_dlss, after the player's yes): puts nvngx_dlss.dll into game/.
 static int do_dlss(void) {
     step(1, 1, ui_text(UI_STEP_DOWNLOAD_DLSS));
+    if (is_recomp_launcher()) {
+        launcher_log("DLSS download disabled under RecompLauncher");
+        SDL_LockMutex(g_status.mu);
+        snprintf(g_status.notice, sizeof g_status.notice, "%s", ui_text(UI_UPDATES_BY_RECOMPLAUNCHER));
+        SDL_UnlockMutex(g_status.mu);
+        return 0;
+    }
     char dll[PATH_CAP];
     str_copy(dll, sizeof dll, P("game/nvngx_dlss.dll"));
     if (!file_exists(dll) && fetch_dlss(dll)) return -1;

@@ -185,7 +185,7 @@ extern const char *g_game_args[32];   // extra arguments for the game (after -- 
 
 void tasks_startup(void);           // finish a journal, clean up, read current.txt
 int tasks_installed(void);          // game/GAME_EXE is there
-int is_recomp_launcher(void);       // RECOMPLAUNCHER=1 in the environment
+int is_recomp_launcher(void);       // non-empty RECOMPLAUNCHER (other than 0/false/off/no)
 int input_needs_keys(const char *path);   // 0 for empty, directory, or .nup; 1 for encrypted Switch containers
 void prepare_set_overrides(const char *game, const char *const *updates, int update_count, const char *keys);
 int task_prepare(void);             // windowless RecompLauncher Easy Setup step

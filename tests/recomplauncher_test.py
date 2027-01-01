@@ -3,8 +3,12 @@
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -127,6 +131,105 @@ class RecompLauncherManifestTest(unittest.TestCase):
         bad = json.dumps({"format": 1, "name": "C:\\Users\\test", "start": {"program": ["CraftedRecomp.exe"]}}).encode()
         with self.assertRaises(SystemExit):
             make_release.validate_recomplauncher(bad, {"CraftedRecomp.exe"}, "windows")
+
+    def test_make_release_bundles_manifest_at_zip_root(self) -> None:
+        ver = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            launcher = t / "launcher"
+            xlate = t / "xlate"
+            toolchain = t / "toolchain"
+            out = t / "out"
+            launcher.mkdir()
+            xlate.mkdir()
+            toolchain.mkdir()
+            for name in ("CraftedRecomp.exe", "SDL3.dll", "libiconv-2.dll"):
+                (launcher / name).write_bytes(b"stub")
+            for name in ("CraftedRecomp_xlate.exe", "CraftedRecomp_xlate.id"):
+                (xlate / name).write_bytes(b"stub")
+            (toolchain / "toolchain.id").write_text("0123456789abcdef0123456789abcdef\n", encoding="utf-8")
+            for rel in (
+                "share/licenses/SDL3/LICENSE.txt",
+                "share/licenses/libiconv/COPYING.LIB",
+                "share/licenses/libvpx/LICENSE",
+                "share/licenses/libvpx/PATENTS",
+                "share/licenses/opus/COPYING",
+            ):
+                p = toolchain / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("license\n", encoding="utf-8")
+            cmd = [
+                sys.executable, str(ROOT / "installer" / "make_release.py"),
+                "--platform", "windows",
+                "--launcher", str(launcher),
+                "--xlate", str(xlate),
+                "--toolchain", str(toolchain),
+                "--src", str(ROOT),
+                "--version", ver,
+                "--out", str(out),
+            ]
+            subprocess.run(cmd, check=True, capture_output=True, text=True)
+            zip_path = out / f"CraftedRecomp-{ver}-windows-x64.zip"
+            self.assertTrue(zip_path.is_file())
+            with zipfile.ZipFile(zip_path) as z:
+                names = set(z.namelist())
+                self.assertIn("recomplauncher.json", names)
+                rl_bytes = z.read("recomplauncher.json")
+                self.assertEqual(rl_bytes, MANIFEST.read_bytes())
+                make_release.validate_recomplauncher(rl_bytes, names, "windows")
+
+    def test_launcher_recomp_mode_suppresses_self_update_and_syncs_version(self) -> None:
+        if os.name != "nt":
+            self.skipTest("Windows launcher binary test")
+        src_bin = ROOT / "build" / "launcher" / "bin"
+        src_exe = src_bin / "CraftedRecomp.exe"
+        if not src_exe.is_file():
+            self.skipTest("build/launcher/bin/CraftedRecomp.exe not built")
+        ver = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+        with tempfile.TemporaryDirectory() as tmp:
+            inst = Path(tmp)
+            for name in ("CraftedRecomp.exe", "SDL3.dll", "libiconv-2.dll"):
+                shutil.copy2(src_bin / name, inst / name)
+            orig_bytes = (inst / "CraftedRecomp.exe").read_bytes()
+            for vdir in ("0.4.3", ver):
+                d = inst / "versions" / vdir
+                d.mkdir(parents=True, exist_ok=True)
+                (d / "game.json").write_text("{}\n", encoding="utf-8")
+            (inst / "current.txt").write_text("0.4.3\n", encoding="utf-8")
+            (inst / "launcher.toml").write_text("[update]\napi = 'http://127.0.0.1:1'\n", encoding="utf-8")
+            stage = inst / ".stage"
+            stage.mkdir()
+            (stage / "CraftedRecomp.exe").write_bytes(b"STALE")
+            (inst / "update.journal").write_text(
+                "move\t.stage/CraftedRecomp.exe\tCraftedRecomp.exe\ncurrent\t0.4.3\n", encoding="utf-8"
+            )
+            env = os.environ.copy()
+            env["RECOMPLAUNCHER"] = "1"
+            expected = {
+                "check": "self-update disabled under RecompLauncher",
+                "update": "self-update disabled under RecompLauncher",
+                "dlss": "DLSS download disabled under RecompLauncher",
+            }
+            for task, marker in expected.items():
+                res = subprocess.run(
+                    [str(inst / "CraftedRecomp.exe"), "--headless", "--do", task],
+                    cwd=str(inst),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                self.assertEqual(res.returncode, 0, f"--do {task} failed: {res.stdout}{res.stderr}")
+                log_text = (inst / "logs" / "launcher.log").read_text(encoding="utf-8")
+                self.assertIn("update.journal ignored under RecompLauncher", log_text)
+                self.assertIn(f"version in use: {ver}", log_text)
+                self.assertIn(marker, log_text)
+            self.assertTrue((inst / "update.journal").is_file())
+            self.assertEqual((inst / "CraftedRecomp.exe").read_bytes(), orig_bytes)
+            self.assertTrue((inst / "versions" / ver / "game.json").is_file())
+            cur_lines = (inst / "current.txt").read_text(encoding="utf-8").splitlines()
+            self.assertGreaterEqual(len(cur_lines), 2)
+            self.assertEqual(cur_lines[:2], [ver, "0.4.3"])
 
 
 if __name__ == "__main__":
