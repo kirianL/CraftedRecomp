@@ -3512,21 +3512,13 @@ static const uint8_t UPSCALE_FS_GAME[32] = {
 
 static int upscale_draw(VkExec *ex, const GfxShader *fs, int32_t count) {
     if (!fs || count != 3 || ex->pass_ncolor != 1 || !ex->color[0].image || !ex->color[0].tex ||
+        !(ex->color[0].tex->d.flags & NVN_TEXTURE_FLAGS_DISPLAY) ||
         memcmp(gfx_shader_input_id(fs), UPSCALE_FS_GAME, 32))
         return 0;
     int smaa = vk_smaa_on();   // CRAFTED_AA=smaa (vk_smaa.c)
     if (!(smaa || vk_scene_on() || vk_fsr_on())) return 0;
     const GfxShaderRes *res;
     if (gfx_shader_resources(fs, GFX_RES_TEX, &res) != 1 || (res->type & 0xff) != 3) return 0;
-    // The rectangle: c3 holds texture coordinates half a texel inside it
-    const p_bind_buf *u = &ex->ubo[NVN_STAGE_FS][0];
-    float c[8];
-    VkMemSpan sp;
-    if (!u->addr || u->size < sizeof c) return 0;
-    if (!upd_read(ex, u->addr, c, sizeof c)) {
-        if (!vk_mem_resolve(u->addr, sizeof c, &sp)) return 0;
-        memcpy(c, (const void *)(uintptr_t)u->addr, sizeof c);
-    }
     uint64_t h = res->samp_kind != GFX_SAMP_HANDLE ? sep_handle(ex, NVN_STAGE_FS, res)
                  : res->slot >= 0 && res->slot < 128 ? ex->tex[NVN_STAGE_FS][res->slot] : 0;
     if (!h) return 0;
@@ -3542,22 +3534,21 @@ static int upscale_draw(VkExec *ex, const GfxShader *fs, int32_t count) {
     vk_texture_unlock();
     if (!view) return 0;
     double gw = floor(sw / ss + 0.5), gh = floor(sh / ss + 0.5);   // the picture in the game's texels
-    // Yoshi renders the 3D view (1268x716 in its texels) into the top-left of a larger 3D buffer (1584x892) and
-    // upscales that picture to the window image. scene_draw notes the scene passes' viewport (in host texels,
-    // vk_scene_note_view); the picture starts at the texture's origin. c[0], c[1] are 1 / buffer size in game texels.
+    // Yoshi renders the 3D view (1268x716 docked, 852x480 handheld in its texels) into the top-left of a larger 3D
+    // buffer (1584x892) and upscales that picture to the window image with FScreenPS (no constant buffers; UVs come
+    // from the vertex shader). scene_draw notes each buffer's view size in guest texels (vk_scene_note_view_for).
+    uint32_t gw_u = gw >= 1.0 ? (uint32_t)gw : 0, gh_u = gh >= 1.0 ? (uint32_t)gh : 0;
     float vw = 0, vh = 0;
-    vk_scene_view_rect(&vw, &vh);
-    double x0 = 0, y0 = 0;
-    double x1 = vw > 0 ? (double)vw : gw;
-    double y1 = vh > 0 ? (double)vh : gh;
+    if (!vk_scene_view_rect_for(gw_u, gh_u, &vw, &vh)) return 0;
+    if (vw < 400.0f || vh < 200.0f) return 0;   // low-res pause/menu dynamic-res pass: keep the game's own draw
+    double x0 = 0, y0 = 0, x1 = (double)vw, y1 = (double)vh;
     if (x1 > gw) x1 = gw;
     if (y1 > gh) y1 = gh;
-    (void)c;
     if (!(x0 >= 0 && y0 >= 0 && x1 <= gw && y1 <= gh && x1 - x0 >= 16 && y1 - y0 >= 16)) {
         static int warned;
         if (!__atomic_exchange_n(&warned, 1, __ATOMIC_RELAXED))
             rt_log("vk: FSR: the game's upscale holds its coordinates to %g,%g..%g,%g of a %gx%g picture; it keeps its "
-                   "own upscale", c[0], c[1], c[4], c[5], gw, gh);
+                   "own upscale", x0, y0, x1, y1, gw, gh);
         return 0;
     }
     float rect[4] = {(float)(x0 * ss), (float)(y0 * ss), (float)((x1 - x0) * ss), (float)((y1 - y0) * ss)};
@@ -3637,20 +3628,33 @@ static int upscale_draw(VkExec *ex, const GfxShader *fs, int32_t count) {
 // vk_scene_view.
 // The 3D view size in the game's texels from the FViewUniformShaderParameters bound to this draw (its
 // ViewSizeAndInvSize vector at CRAFTED_VIEW_SIZE_OFFSET floats), noted for the upscaler replacement.
-static void scene_note_view(VkExec *ex) {
+static int scene_note_view(VkExec *ex, const VkExecTarget *d) {
+    uint32_t bw = d->tex ? d->tex->d.width >> d->level : d->width;
+    uint32_t bh = d->tex ? d->tex->d.height >> d->level : d->height;
+    if (!bw) bw = 1;
+    if (!bh) bh = 1;
     for (int i = 0; i < 36; i++) {
         const p_bind_buf *u = &ex->ubo[i < 18 ? NVN_STAGE_VS : NVN_STAGE_FS][i % 18];
         if (!u->addr || u->size != vk_scene_view_ub_size()) continue;
         uint64_t at = u->addr + (uint64_t)CRAFTED_VIEW_SIZE_OFFSET * 4;
-        float sz[4];
+        uint64_t vt = u->addr + (uint64_t)CRAFTED_VIEW_VIEW_TO_CLIP * 4;
+        float sz[4], v2c[16];
         VkMemSpan sp;
         if (!upd_read(ex, at, sz, sizeof sz)) {
             if (!vk_mem_resolve(at, sizeof sz, &sp)) continue;
             memcpy(sz, (const void *)(uintptr_t)at, sizeof sz);
         }
-        vk_scene_note_view(sz[0], sz[1]);
-        return;
+        int persp = 0;
+        if (upd_read(ex, vt, v2c, sizeof v2c)) {
+            persp = v2c[11] > 0.5f && fabsf(v2c[15]) < 1e-6f && v2c[0] > 0 && v2c[5] > 0;
+        } else if (vk_mem_resolve(vt, sizeof v2c, &sp)) {
+            memcpy(v2c, (const void *)(uintptr_t)vt, sizeof v2c);
+            persp = v2c[11] > 0.5f && fabsf(v2c[15]) < 1e-6f && v2c[0] > 0 && v2c[5] > 0;
+        }
+        vk_scene_note_view_for(sz[0], sz[1], bw, bh, persp);
+        return persp;
     }
+    return 0;
 }
 
 // Hands the view uniform buffer of this draw's pass to vk_scene_view: 1 when one of the 36 bound buffers has the
@@ -3681,10 +3685,7 @@ static void scene_draw(VkExec *ex, int32_t count) {
         (d->format == VK_FORMAT_D32_SFLOAT || d->format == VK_FORMAT_D32_SFLOAT_S8_UINT || d->format == VK_FORMAT_D24_UNORM_S8_UINT);
     if (depth_scene) {
         static _Thread_local uint64_t noted_pass;
-        if (noted_pass != ex->pass_serial) {
-            noted_pass = ex->pass_serial;
-            scene_note_view(ex);
-        }
+        if (noted_pass != ex->pass_serial && scene_note_view(ex, d)) noted_pass = ex->pass_serial;
     }
     // CRAFTED_SCENE_PROBE=1: look for the camera on any scene draw (logged with CRAFTED_TRACE=gfx), without
     // jitter, to check the view uniform buffer layout of a build even when the upscaler does not run.

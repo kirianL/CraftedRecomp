@@ -14,7 +14,6 @@
 #include "gfx.h"
 #include "gfx_wsys.h"
 #include "host.h"
-#include "ov.h"
 #include "platform/platform.h"
 #include "vk.h"
 
@@ -54,7 +53,11 @@ static void scene_set(float s) {
     __atomic_store_n(&cur_scene_pub, s, __ATOMIC_RELAXED);
 }
 
-static int console_height(void) { return ov_handheld() ? 720 : 1080; }
+// Yoshi's Crafted World executes r.SetRes 1920x1080f on level load in both Docked and Handheld modes (only
+// r.ScreenPercentage changes: 66% -> 716p docked vs 44.4% -> 480p handheld), so the NVN display backbuffer is
+// always 1080 tall. Returning 720 in handheld would overscale the 1920x1080 display image to 2880x1620 on 1080p
+// windows and push 3D buffers past 4K.
+static int console_height(void) { return 1080; }
 
 static volatile float game_shape = 16.0f / 9.0f;   // width / height of the resolution the game last asked for
 

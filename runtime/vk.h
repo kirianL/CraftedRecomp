@@ -367,8 +367,10 @@ int vk_scene_on(void);
 int vk_scene_failed(void);
 #define VK_SCENE_VIEW_UB_FLOATS 128u   // floats of the view uniform buffer vk_scene_view reads
 uint32_t vk_scene_view_ub_size(void);   // sizeof FViewUniformShaderParameters of the targeted game
-void vk_scene_note_view(float w, float h);         // scene_draw: 3D view size in the game's texels
-int vk_scene_view_rect(float *w, float *h);        // the frame's 3D view size (or the last one), 0 if none yet
+void vk_scene_note_view(float w, float h);         // legacy convenience wrapper -> vk_scene_note_view_for(w, h, 0, 0, 1)
+void vk_scene_note_view_for(float w, float h, uint32_t buf_w, uint32_t buf_h, int persp);
+int vk_scene_view_rect(float *w, float *h);        // primary 3D view size (for diagnostics), 0 if none yet
+int vk_scene_view_rect_for(uint32_t buf_w, uint32_t buf_h, float *w, float *h); // view size for scene buffer buf_w x buf_h
 int vk_scene_jitter(uint32_t *sw, uint32_t *sh, float *jx, float *jy);
 int vk_scene_wants_view(void);
 int vk_scene_probe(void);               // CRAFTED_SCENE_PROBE=1: find the camera outside an upscale run

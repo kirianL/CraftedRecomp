@@ -61,6 +61,13 @@ typedef struct {   // what an old size's images free once the submission that la
     VkImageView depth_view;
 } Old;
 
+#define SCENE_VIEWS 4
+typedef struct {
+    uint32_t bw, bh;   // depth/scene buffer guest dimensions (0: untagged legacy)
+    float vw, vh;      // ViewSizeAndInvSize in guest texels
+    int persp;         // 1: perspective ViewToClip, 0: orthographic fallback
+} SceneViewEnt;
+
 static PlatMutex lock = PLAT_MUTEX_INIT;
 static struct {
     // The frame being replayed. The replay calls vk_scene_frame_end at each present, in order.
@@ -68,7 +75,8 @@ static struct {
     int jitter;             // this frame is jittered: the last one was upscaled here
     float jx, jy;           // its jitter, scene pixels (x right, y down)
     uint32_t sw, sh;        // the scene's images (the picture's and the depth's extent, host texels): last upscale's
-    float view_w, view_h, last_view_w, last_view_h;   // 3D view size in the game's texels, see vk_scene_note_view
+    SceneViewEnt views[SCENE_VIEWS], last_views[SCENE_VIEWS];   // 3D view size per guest buffer, see vk_scene_note_view_for
+    int nviews, nlast_views;
     int upscaled;           // this frame was upscaled here
     int seen;               // the camera and depth of this frame were taken
     VkImage depth;
@@ -185,23 +193,94 @@ int vk_scene_view(const float *ub, VkImage depth, VkFormat format, uint32_t w, u
     return 1;
 }
 
+static int buf_match(uint32_t a_w, uint32_t a_h, uint32_t b_w, uint32_t b_h) {
+    if (!a_w && !a_h && !b_w && !b_h) return 1;
+    if (!a_w || !a_h || !b_w || !b_h) return 0;
+    int dw = (int)a_w - (int)b_w, dh = (int)a_h - (int)b_h;
+    return dw >= -1 && dw <= 1 && dh >= -1 && dh <= 1;
+}
+
 // The 3D view's size in the game's texels, noted by scene_draw (vk_exec_draw.c) from ViewSizeAndInvSize of the view
-// uniform buffer: Yoshi renders a 1268x716 view into the top-left of a 1584x892 3D buffer, and the upscaler
-// replacement needs that rectangle. The smallest view of a frame wins.
-void vk_scene_note_view(float w, float h) {
-    if (!(w >= 400.0f) || !(h >= 200.0f)) return;   // preview / thumbnail views are smaller
+// uniform buffer, tracked per depth/scene buffer guest size so SceneCapture2D passes, DoF buffers, or orthographic
+// quads never overwrite the main 3D view rectangle. Within one buffer bucket, the latest perspective pass wins.
+void vk_scene_note_view_for(float w, float h, uint32_t buf_w, uint32_t buf_h, int persp) {
+    if (!(w >= 64.0f) || !(h >= 36.0f) || !isfinite(w) || !isfinite(h)) return;
+    if (buf_w || buf_h) {
+        if (buf_w < 400 || buf_h < 200) return;   // ignore preview / thumbnail render targets
+        if (w > (float)buf_w + 1.0f || h > (float)buf_h + 1.0f) return;
+    } else {
+        if (!(w >= 400.0f) || !(h >= 200.0f)) return;   // untagged legacy callers keep the old floor
+    }
     double shape = (double)w / (double)h, g = gfx_game_shape();
     if (!(shape >= g * 0.96 && shape <= g * 1.04) && !(shape >= 1.70 && shape <= 1.86)) return;
+    int p = persp ? 1 : 0;
     plat_mutex_lock(&lock);
-    if (!S.view_w || (double)w * h < (double)S.view_w * S.view_h) S.view_w = w, S.view_h = h;
+    for (int i = 0; i < S.nviews; i++) {
+        if (!buf_match(S.views[i].bw, S.views[i].bh, buf_w, buf_h)) continue;
+        if (S.views[i].persp && !p) {
+            plat_mutex_unlock(&lock);
+            return;
+        }
+        S.views[i].vw = w;
+        S.views[i].vh = h;
+        S.views[i].persp = p;
+        plat_mutex_unlock(&lock);
+        return;
+    }
+    SceneViewEnt ent = {.bw = buf_w, .bh = buf_h, .vw = w, .vh = h, .persp = p};
+    if (S.nviews < SCENE_VIEWS) {
+        S.views[S.nviews++] = ent;
+    } else {
+        int small = 0;
+        uint64_t small_area = (uint64_t)S.views[0].bw * S.views[0].bh;
+        for (int i = 1; i < SCENE_VIEWS; i++) {
+            uint64_t area = (uint64_t)S.views[i].bw * S.views[i].bh;
+            if (area < small_area) small = i, small_area = area;
+        }
+        if ((uint64_t)buf_w * buf_h > small_area) S.views[small] = ent;
+    }
     plat_mutex_unlock(&lock);
 }
 
-int vk_scene_view_rect(float *w, float *h) {
+void vk_scene_note_view(float w, float h) { vk_scene_note_view_for(w, h, 0, 0, 1); }
+
+int vk_scene_view_rect_for(uint32_t buf_w, uint32_t buf_h, float *w, float *h) {
+    float a = 0, b = 0;
     plat_mutex_lock(&lock);
-    float a = S.view_w ?
-S.view_w : S.last_view_w, b = S.view_h ?
-S.view_h : S.last_view_h;
+    for (int pass = 0; pass < 2 && !(a > 0 && b > 0); pass++) {
+        const SceneViewEnt *list = pass ? S.last_views : S.views;
+        int n = pass ? S.nlast_views : S.nviews;
+        for (int i = 0; i < n; i++) {
+            if (buf_match(list[i].bw, list[i].bh, buf_w, buf_h)) {
+                a = list[i].vw;
+                b = list[i].vh;
+                break;
+            }
+        }
+    }
+    plat_mutex_unlock(&lock);
+    if (!(a > 0) || !(b > 0)) return 0;
+    if (w) *w = a;
+    if (h) *h = b;
+    return 1;
+}
+
+int vk_scene_view_rect(float *w, float *h) {
+    float a = 0, b = 0;
+    plat_mutex_lock(&lock);
+    const SceneViewEnt *list = S.nviews > 0 ? S.views : S.last_views;
+    int n = S.nviews > 0 ? S.nviews : S.nlast_views;
+    int best = -1;
+    uint64_t best_area = 0;
+    for (int i = 0; i < n; i++) {
+        uint64_t area = (uint64_t)list[i].bw * list[i].bh;
+        if (best < 0 || area > best_area ||
+            (area == best_area && list[i].persp >= list[best].persp)) {
+            best = i;
+            best_area = area;
+        }
+    }
+    if (best >= 0) a = list[best].vw, b = list[best].vh;
     plat_mutex_unlock(&lock);
     if (!(a > 0) || !(b > 0)) return 0;
     if (w) *w = a;
@@ -211,7 +290,11 @@ S.view_h : S.last_view_h;
 
 void vk_scene_frame_end(void) {
     plat_mutex_lock(&lock);
-    if (S.view_w) { S.last_view_w = S.view_w; S.last_view_h = S.view_h; S.view_w = S.view_h = 0; }
+    if (S.nviews > 0) {
+        memcpy(S.last_views, S.views, sizeof(S.views[0]) * (size_t)S.nviews);
+        S.nlast_views = S.nviews;
+        S.nviews = 0;
+    }
     int up = S.upscaled && vk_scene_on();
     if (up) memcpy(S.prev_w2c, S.w2c, sizeof S.w2c);
     S.prev_ok = up;
