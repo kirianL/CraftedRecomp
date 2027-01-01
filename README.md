@@ -5,7 +5,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Windows%20x64-0078D4" alt="Platform: Windows x64">
   <img src="https://img.shields.io/badge/renderer-Vulkan%201.3%2B-AC162C" alt="Backend: Vulkan 1.3+">
-  <img src="https://img.shields.io/badge/release-v0.4.5-E69F00" alt="Release: v0.4.5">
+  <img src="https://img.shields.io/badge/release-v0.4.6-E69F00" alt="Release: v0.4.6">
   <img src="https://img.shields.io/badge/license-MIT-3DA639" alt="License: MIT">
   <a href="https://github.com/sponsors/kirianL"><img src="https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-EA4AAA" alt="Sponsor CraftedRecomp on GitHub Sponsors"></a>
 </p>
@@ -75,7 +75,7 @@ Screenshots captured from the standalone SDL3 launcher (`CraftedRecomp.exe`) wit
 
 ## Runtime Environment Switches (`CRAFTED_*`)
 
-All fixes introduced in `v0.4.2` through `v0.4.5` expose reversible environment switches (most users can leave defaults as-is):
+All fixes introduced in `v0.4.2` through `v0.4.6` expose reversible environment switches (most users can leave defaults as-is):
 
 | Switch | Default | Purpose |
 | :--- | :---: | :--- |
@@ -92,8 +92,8 @@ All fixes introduced in `v0.4.2` through `v0.4.5` expose reversible environment 
 
 ## Quick Start and Upgrading
 
-### Fresh Install (`v0.4.5`)
-1. Download `CraftedRecomp-0.4.5-windows-x64.zip` from [GitHub Releases](https://github.com/kirianL/CraftedRecomp/releases/latest) and extract it to a short path such as `C:\CraftedRecomp`.
+### Fresh Install (`v0.4.6`)
+1. Download `CraftedRecomp-0.4.6-windows-x64.zip` from [GitHub Releases](https://github.com/kirianL/CraftedRecomp/releases/latest) and extract it to a short path such as `C:\CraftedRecomp`.
 2. Run `CraftedRecomp.exe`.
 3. Open **Game files**, select your game (`.nup` package, extracted `1.0.1` folder with `exefs/main` and `romfs/`, or base NSP/XCI plus optional **Update 1.0.1** NSP and `prod.keys`).
 4. Click **Install**. The launcher downloads the pinned toolchain archive directly from GitHub Releases, verifies its SHA-256, extracts your dump, lifts ARM64 code to C, and builds `game/yoshi_game.exe`.
@@ -101,7 +101,7 @@ All fixes introduced in `v0.4.2` through `v0.4.5` expose reversible environment 
 
 You can also install and launch CraftedRecomp directly through [RecompLauncher](https://recomplauncher.com/game/craftedrecomp): Easy Setup runs `CraftedRecomp.exe --prepare`, Play launches straight into the game with `CraftedRecomp.exe --play`, game settings sync with `profile/settings.ini`, saves (`profile/save`, `profile/settings.ini`, `profile/account.uid`) are backed up automatically, and self-updates stay disabled when `RECOMPLAUNCHER=1` is set.
 
-### Upgrading from `0.1.2` through `0.4.4`
+### Upgrading from `0.1.2` through `0.4.5`
 - Open your existing `CraftedRecomp.exe`: it checks GitHub Releases quietly on startup and offers **Update Available** / **Install Update** in place.
 - Existing installs keep their saves, extracted game files, `settings.ini`, pinned toolchain archive, and shader caches. `TKSPB001` shader packs remain readable.
 
@@ -133,6 +133,10 @@ All numbers below were measured on real hardware (AMD Ryzen 5 4600H, 16 GB RAM, 
 - **Build and unit tests (`G0`):** `0` compiler warnings on runtime and launcher; `kernel_stall_test.py` `5/5 PASS` with `-Werror`; `recomplauncher_test.py` `7/7 PASS`; `extract_test.py` `16/16 PASS`; `prefs_test.py` `390/234` keys with `0/0/0/0` errors; `build_id_consistency_test.py`, `game_profile_test.py`, `check_content.py`, and `check_content_test.py` pass. `git diff --check` clean and `0` `U+00B7`.
 - **Live P0 fix (`G5`):** `70 s` live run with `0` stalls, `0` `VK_ERROR`, `0` `FATAL`, game clock `100.00%`, `refused: 0 in a host call`, continuous WASAPI callbacks (`cb 5420`, `reopens=0 errs=0`), clean recovery. Live thread dump confirms `hd=0` on all `22` guest threads (`hd=1` only on `h=0x1012` inside `NVN_BLOCKING()`).
 - **RecompLauncher Easy Setup (local):** `CraftedRecomp.exe --prepare` / `--play` / `--game` / `--base` / `--update` / `--keys` exercised through tests A-E; `wrong-input game` classification, `Already built` fast path, exit code `20`, and GUI `--shot` all pass. RecompLauncher Developer tab inspection, a live retail `.nup`/extracted folder prepare, and native Linux runtime validation remain pending.
+
+**`v0.4.6` validation (`GTX 1650 4 GiB`, `1920x1080` Docked and Handheld, `RECOMPLAUNCHER=1`):**
+- **Build and unit tests:** `0` compiler warnings on both `yoshi_game.exe` and `CraftedRecomp.exe`; `recomplauncher_test.py` `9/9 PASS` (including Draft-07 schema, zip-root manifest packaging, and `RECOMPLAUNCHER=1` suppression/version sync), `scene_res_test.py` `5/5`, `nvn_tex_test.py`, `kernel_stall_test.py` `5/5`, `diag_bundle_test.py`, `game_profile_c_test.py`, `prefs_test.py` (`390/234` keys `0/0/0/0`), and `check_content.py` all pass.
+- **Live smoke (Docked and Handheld):** pause/unpause runs at `1920x1080` (`game resolution x1, 3D x1.50838`), `0` `VK_ERROR`, `0` `FATAL`, `0` stalls, `audio: summary (close)` `reopens=0 errs=0`, and clean window close; `RECOMPLAUNCHER=1` `--play` launch verification passes. Live Intel HD 620 / 8 GB UMA / i5-7200U confirmation remains tracked in [Issue #6](https://github.com/kirianL/CraftedRecomp/issues/6).
 
 Install-time shader precompilation (`TKSPB001`) extracts all **23,497** unique Maxwell shader stages from `PJ033-Switch.pak` into a **196.5 MiB** per-entry zlib-compressed pack in **211.6 s** on Ryzen 5 4600H (8 workers), cutting cold-run shader prewarm from `17.9 s` to `1.6 s` on GTX 1650 while keeping exact `.use` mask equivalence.
 
@@ -198,6 +202,7 @@ See [`docs/building.md`](docs/building.md) for full prerequisites (MSYS2 CLANG64
 
 ## Documentation and Credits
 
+- [`docs/releases/0.4.6.md`](docs/releases/0.4.6.md): `v0.4.6` release notes and asset checksums.
 - [`docs/releases/0.4.5.md`](docs/releases/0.4.5.md): `v0.4.5` release notes and asset checksums.
 - [`docs/releases/0.4.4.md`](docs/releases/0.4.4.md): `v0.4.4` release notes and asset checksums (preserved).
 - [`docs/building.md`](docs/building.md): source build prerequisites and flags.
