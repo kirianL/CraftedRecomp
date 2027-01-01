@@ -3163,6 +3163,23 @@ static int scratch_ring_holds(VkBuffer buf) {
     return 0;
 }
 
+// cmd_lock held.
+static int scratch_ring_take(VkDeviceSize need, VkBuffer *buf) {
+    if (!open_active) return 0;
+    for (int i = 0; i < SCR_RING_SLOTS; i++) {
+        ScratchSlot *s = &scr_ring[i];
+        if (!s->buf || s->size < need) continue;
+        if (s->busy && s->holder_seq <= done_seq) s->busy = 0;   // defensive: retire() clears completed slots
+        if (s->busy) continue;
+        s->busy = 1;
+        s->holder_seq = open_b.seq;
+        open_b.held += need;
+        *buf = s->buf;
+        return 1;
+    }
+    return 0;
+}
+
 VkResult vk_scratch_buffer(VkDeviceSize size, VkBuffer *buf, VmaAllocation *alloc) {
     VkCtx *c = vk_ctx();
     VkDeviceSize need = size ? size : 16;
@@ -3170,25 +3187,27 @@ VkResult vk_scratch_buffer(VkDeviceSize size, VkBuffer *buf, VmaAllocation *allo
     plat_once(&cmd_once, cmd_init, NULL);
     plat_rmutex_lock(&cmd_lock);
     if (!scr_ring_tried) scr_ring_init(c);
-    if (open_active) {
-        for (int i = 0; i < SCR_RING_SLOTS; i++) {
-            ScratchSlot *s = &scr_ring[i];
-            if (!s->buf || s->size < need) continue;
-            if (s->busy && s->holder_seq <= done_seq) s->busy = 0;   // defensive: retire() clears completed slots
-            if (s->busy) continue;
-            s->busy = 1;
-            s->holder_seq = open_b.seq;
-            open_b.held += need;
-            *buf = s->buf;
-            plat_rmutex_unlock(&cmd_lock);
-            return VK_SUCCESS;
-        }
+    if (scratch_ring_take(need, buf)) {
+        plat_rmutex_unlock(&cmd_lock);
+        return VK_SUCCESS;
     }
     VkBufferCreateInfo bi = scratch_info(size);
     VmaAllocationCreateInfo aci = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
     if (c->has_memory_priority) aci.priority = 0.3f;
     if (scr_pool && bi.size <= SCR_BLOCK / 2) aci.pool = scr_pool;
     VkResult r = vmaCreateBuffer(c->vma, &bi, &aci, buf, alloc, NULL);
+    if (r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY) {
+        vk_oom_release();
+        if (scratch_ring_take(need, buf)) {
+            plat_rmutex_unlock(&cmd_lock);
+            return VK_SUCCESS;
+        }
+        r = vmaCreateBuffer(c->vma, &bi, &aci, buf, alloc, NULL);
+        if ((r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY) && aci.pool) {
+            aci.pool = NULL;
+            r = vmaCreateBuffer(c->vma, &bi, &aci, buf, alloc, NULL);
+        }
+    }
     if (r == VK_SUCCESS && open_active) open_b.held += bi.size;   // the caller defers its free to the open batch
     plat_rmutex_unlock(&cmd_lock);
     return r;

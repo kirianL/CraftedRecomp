@@ -48,6 +48,7 @@ typedef struct Tex {
     VmaAllocation bound_to;       // the pool memory it is bound into
     uint32_t wgen;                // page generation of the last upload check
     uint32_t checked;             // submit_epoch of the last check from a draw binding
+    uint32_t up_fail_epoch;       // submit_epoch of the last failed upload (throttles retries to once per submit)
     int uploaded, released;
     uint32_t rev_epoch, rev_pos;  // the state scan made it live in that submission at that op (vk_texture_revive)
     uint32_t own_epoch, own_pos;  // a chunk made it GPU-owned in that submission at that op (vk_texture_gpu_written)
@@ -1216,10 +1217,11 @@ static void astc_check(const Tex *e, const uint8_t *raw, const VkAstcRegion *ar,
 // images) and lets the GPU finish and return the buffers sooner.
 #define UPLOAD_HELD_MAX (48ull << 20)
 
-static int upload_gpu(Tex *e, uint32_t mip_mask);
+static int upload_gpu(Tex *e, uint32_t mip_mask, uint32_t *failed_mips_out);
 
 // The CPU side of upload: deswizzles (and decodes or expands) into staging buffers, then copies them into the image.
-static void upload_cpu(Tex *e, uint32_t mip_mask) {
+// Returns 1 when every requested region was uploaded, 0 when GPU ASTC decode failed.
+static int upload_cpu(Tex *e, uint32_t mip_mask, int force_cpu_astc) {
     static volatile int32_t n_bad, n_undecoded, n_split;
     const tex_t *t = &e->t;
     const nvn_texdesc *d = &t->d;
@@ -1227,7 +1229,7 @@ static void upload_cpu(Tex *e, uint32_t mip_mask) {
     int linear = nvn_tex_is_linear(d), is3d = d->target == NVN_TEXTURE_TARGET_3D, one_d = e->pub.type == VK_IMAGE_TYPE_1D;
     uint32_t levels = linear ? 1 : e->pub.levels, layers = linear ? 1 : e->pub.layers;
     int astc = e->f.astc_bw != 0, rgb = e->f.expand_rgb;
-    int agpu = astc && vk_astc_gpu(), acheck = agpu && vk_astc_mode() == VK_ASTC_CHECK;   // raw blocks to the GPU
+    int agpu = astc && !force_cpu_astc && vk_astc_gpu(), acheck = agpu && vk_astc_mode() == VK_ASTC_CHECK;   // raw blocks to the GPU
     uint32_t n = levels * layers, k = 0;
     VkBufferImageCopy *rg = calloc(n, sizeof *rg);
     VkAstcRegion *ar = agpu ? calloc(n, sizeof *ar) : NULL;
@@ -1244,12 +1246,12 @@ static void upload_cpu(Tex *e, uint32_t mip_mask) {
             decoded += texels * 4;
         }
     }
-    if (!k) { free(ar); free(rg); return; }
+    if (!k) { free(ar); free(rg); return 1; }
     n = k;
     VkBuffer sb, rbuf = VK_NULL_HANDLE;
     VmaAllocation ralloc = NULL;
     uint8_t *rmap = NULL, *raw_copy = NULL;
-    int checked = 0, parts = 1;
+    int checked = 0, all_ok = 1, parts = 1;
     // A CPU decode or copy stages at most UPLOAD_PART bytes per staging buffer (a region larger than that alone) and
     // records one copy per buffer; every part stays in the same upload batch, submitted as before. The GPU decoder
     // takes the raw blocks of every region from one buffer.
@@ -1300,9 +1302,12 @@ static void upload_cpu(Tex *e, uint32_t mip_mask) {
             checked = vk_astc_record(cb, sb, size, ar, (int)n, e->f.astc_bw, e->f.astc_bh, e->f.astc_srgb, e->f.astc_bc,
                                      e->pub.image, e->pub.aspect, rbuf, 0);
             perf_end(PERF_ASTC, a0);
-            if (!checked)
-                log_limited(&n_undecoded, "ASTC texture %#llx (fmt %#x %ux%u) not decoded on the GPU: left as it was",
-                            (unsigned long long)e->pub.addr, d->format, d->width, d->height);
+            if (!checked) {
+                all_ok = 0;
+                log_limited(&n_undecoded, "ASTC texture %#llx (fmt %#x %ux%u) not decoded on the GPU%s",
+                            (unsigned long long)e->pub.addr, d->format, d->width, d->height,
+                            e->f.astc_bc ? "; will retry next submission" : "; falling back to CPU decode");
+            }
         } else {
             vkCmdCopyBufferToImage(cb, sb, e->pub.image, VK_IMAGE_LAYOUT_GENERAL, k1 - k0, rg + k0);
         }
@@ -1324,6 +1329,7 @@ static void upload_cpu(Tex *e, uint32_t mip_mask) {
     free(raw_copy);
     free(ar);
     free(rg);
+    return all_ok;
 }
 
 // Block-linear storage in an imported pool, deswizzled by the GPU (vk_deswizzle.c): the replay thread only records
@@ -1342,9 +1348,10 @@ static const char *const up_why_name[UP_WHY] = {"gpu", "cpu mode", "linear", "rg
 static uint64_t up_n[UP_WHY], up_bytes[UP_WHY], up_ns[UP_WHY];
 static int up_why;   // upload_gpu's reason for returning 0 (texture lock held)
 
-static int upload_gpu(Tex *e, uint32_t mip_mask) {
+static int upload_gpu(Tex *e, uint32_t mip_mask, uint32_t *failed_mips_out) {
     static volatile int32_t n_scratch_fail, n_undecoded, n_bad;
     static volatile int64_t n_checked, n_differ;
+    if (failed_mips_out) *failed_mips_out = 0;
     const tex_t *t = &e->t;
     const nvn_texdesc *d = &t->d;
     int mode = vk_deswz_mode();
@@ -1401,6 +1408,7 @@ static int upload_gpu(Tex *e, uint32_t mip_mask) {
     n = k;
     VkCtx *c = vk_ctx();
     VkCommandBuffer cb = vk_upload_begin();
+    uint32_t failed_mips = 0;
     barrier(cb, ALL_RW, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT,
             VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT);
     // Batch start visibility and ordering come from the global barrier vk_memory.c records when it opens a batch.
@@ -1418,17 +1426,25 @@ static int upload_gpu(Tex *e, uint32_t mip_mask) {
         if (vk_scratch_buffer(size, &sb, &sa) != VK_SUCCESS) {
             log_limited(&n_scratch_fail, "texture %#llx: deswizzle scratch of %llu bytes failed%s",
                         (unsigned long long)e->pub.addr, (unsigned long long)size,
-                        k0 ? "; its later levels left as they were" : "; deswizzled on the CPU");
+                        k0 ? "; remaining levels handed to fallback or retry" : "; deswizzled on the CPU");
             if (!k0) {
                 vk_upload_end();
                 free(dr), free(rg), free(ar);
                 return up_why = UP_SCRATCH, 0;
             }
+            for (uint32_t fi = k0; fi < n; fi++) {
+                uint32_t flv = rg[fi].imageSubresource.mipLevel;
+                failed_mips |= flv < 32 ? (1u << flv) : mip_mask;
+            }
             break;
         }
         if (!vk_deswz_record(cb, sp.buffer, sp.offset, t->L.size, sb, size, dr + k0, (int)(k1 - k0))) {
-            log_limited(&n_bad, "texture %#llx: deswizzle of levels %u-%u not recorded; left as they were",
+            log_limited(&n_bad, "texture %#llx: deswizzle of levels %u-%u not recorded; handed to fallback or retry",
                         (unsigned long long)e->pub.addr, k0, k1 - 1);   // vk_deswz_fits passed: not expected
+            for (uint32_t fi = k0; fi < n; fi++) {
+                uint32_t flv = rg[fi].imageSubresource.mipLevel;
+                failed_mips |= flv < 32 ? (1u << flv) : mip_mask;
+            }
             vk_defer_buffer(sb, sa);
             break;
         }
@@ -1443,11 +1459,20 @@ static int upload_gpu(Tex *e, uint32_t mip_mask) {
                     VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
         if (agpu) {
             uint64_t a0 = perf_begin();
-            if (!vk_astc_record(cb, sb, size, ar + k0, (int)(k1 - k0), e->f.astc_bw, e->f.astc_bh, e->f.astc_srgb,
-                                e->f.astc_bc, e->pub.image, e->pub.aspect, VK_NULL_HANDLE, 1))
-                log_limited(&n_undecoded, "ASTC texture %#llx (fmt %#x %ux%u) not decoded on the GPU: left as it was",
-                            (unsigned long long)e->pub.addr, d->format, d->width, d->height);
+            int astc_ok = vk_astc_record(cb, sb, size, ar + k0, (int)(k1 - k0), e->f.astc_bw, e->f.astc_bh,
+                                         e->f.astc_srgb, e->f.astc_bc, e->pub.image, e->pub.aspect, VK_NULL_HANDLE, 1);
             perf_end(PERF_ASTC, a0);
+            if (!astc_ok) {
+                log_limited(&n_undecoded, "ASTC texture %#llx (fmt %#x %ux%u) not decoded on the GPU%s",
+                            (unsigned long long)e->pub.addr, d->format, d->width, d->height,
+                            e->f.astc_bc ? "; will retry next submission" : "; falling back to CPU decode");
+                for (uint32_t fi = k0; fi < n; fi++) {
+                    uint32_t flv = rg[fi].imageSubresource.mipLevel;
+                    failed_mips |= flv < 32 ? (1u << flv) : mip_mask;
+                }
+                vk_defer_buffer(sb, sa);
+                break;
+            }
         } else {
             vkCmdCopyBufferToImage(cb, sb, e->pub.image, VK_IMAGE_LAYOUT_GENERAL, k1 - k0, rg + k0);
         }
@@ -1506,6 +1531,7 @@ static int upload_gpu(Tex *e, uint32_t mip_mask) {
     }
     vk_upload_end();
     if (vk_upload_held() > UPLOAD_HELD_MAX) vk_upload_flush(0);
+    if (failed_mips_out) *failed_mips_out = failed_mips;
     free(dr), free(rg), free(ar);
     return 1;
 }
@@ -1545,11 +1571,28 @@ static void upload(Tex *e, uint32_t mip_mask) {
     const nvn_texdesc *d = &t->d;
     int bw, bh;
     if (!mip_mask || !nvn_fmt_bpb(d->format, &bw, &bh) || !t->mem) return;
+    if (!e->uploaded && e->up_fail_epoch && e->up_fail_epoch == submit_epoch) return;
     uint64_t p0 = perf_begin(), u0 = kern_now_ns();
-    int why = UP_GPU;
-    if (!upload_gpu(e, mip_mask)) why = up_why, upload_cpu(e, mip_mask);
+    int why = UP_GPU, ok = 1;
+    uint32_t failed_mips = 0;
+    if (!upload_gpu(e, mip_mask, &failed_mips)) {
+        why = up_why;
+        ok = upload_cpu(e, mip_mask, 0);
+        if (!ok && e->f.astc_bw && !e->f.astc_bc) ok = upload_cpu(e, mip_mask, 1);
+    } else if (failed_mips) {
+        if (!e->f.astc_bw) ok = upload_cpu(e, failed_mips, 0);
+        else if (!e->f.astc_bc) ok = upload_cpu(e, failed_mips, 1);
+        else ok = 0;
+    }
     uint64_t dt = kern_now_ns() - u0;
     up_n[why]++, up_bytes[why] += t->L.size, up_ns[why] += dt;
+    if (!ok) {
+        e->uploaded = 0;
+        e->up_fail_epoch = submit_epoch ? submit_epoch : 1;
+        perf_end(PERF_TEX, p0);
+        return;
+    }
+    e->up_fail_epoch = 0;
     if (e->uploaded) {
         n_reuploads++, perf_count(PERF_CNT_TEX_REUP);
         ru_n++, ru_bytes += t->L.size, ru_ns += dt;
