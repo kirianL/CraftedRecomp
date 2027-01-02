@@ -18,6 +18,14 @@ static const char *test_language = "en-US";
 const char *ov_language(void) { return test_language; }
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
+static void putenv_kv(const char *k, const char *v) {
+#ifdef _WIN32
+    _putenv_s(k, v ? v : "");
+#else
+    if (v) setenv(k, v, 1);
+    else unsetenv(k);
+#endif
+}
 static int find(int t, const char *label) { for (int r = 0; r < prefs_rows(t); r++) if (!strcmp(prefs_label(t, r), label)) return r; return -1; }
 static unsigned fmt_specs(const char *s, char *out, unsigned cap) {
     unsigned n = 0;
@@ -2693,10 +2701,63 @@ int main(int argc, char **argv) {
         CHECK(strcmp(prefs_shown_value("CRAFTED_LEFT_DEADZONE"), old_dz) != 0);
         prefs_discard();
 
+        // Pad escape chord state machine (LB + RB held >= 700 ms fires once; release resets).
+        PadEscapeHold eh = {0};
+        CHECK(pad_escape_hold_update(&eh, 1, 0, 1000, 700) == 0);
+        CHECK(pad_escape_hold_update(&eh, 1, 1, 1000, 700) == 0);
+        CHECK(pad_escape_hold_update(&eh, 1, 1, 1699, 700) == 0);
+        CHECK(pad_escape_hold_update(&eh, 1, 1, 1700, 700) == 1);
+        CHECK(pad_escape_hold_update(&eh, 1, 1, 2000, 700) == 0);
+        CHECK(pad_escape_hold_update(&eh, 0, 1, 2100, 700) == 0);
+        CHECK(pad_escape_hold_update(&eh, 1, 1, 2200, 700) == 0);
+        CHECK(pad_escape_hold_update(&eh, 1, 1, 2900, 700) == 1);
+        CHECK(pad_flag_on("0") == 0 && pad_flag_on("off") == 0 && pad_flag_on("FALSE") == 0 && pad_flag_on("no") == 0);
+        CHECK(pad_flag_on("1") == 1 && pad_flag_on("on") == 1 && pad_flag_on("true") == 1);
+
+        SDL_FRect rbr = pad_rumble_button_rect(763.0f, 224.0f, 467.0f, 342.0f, 126.0f);
+        CHECK(rbr.x == 1090.0f && rbr.y == 528.0f && rbr.w == 126.0f && rbr.h == 28.0f);
+
+        // prefs.c vs cfg_bool() parity for CRAFTED_AUDIO / CRAFTED_ASSUME_FOCUS / CRAFTED_MOUSE_CAMERA / CRAFTED_FULLSCREEN.
+        int aud_vol = find(2, "Master volume");
+        CHECK(aud_vol >= 0);
+        static const char *const off_vals[] = {"0", "off", "OFF", "false", "no"};
+        for (unsigned i = 0; i < sizeof off_vals / sizeof *off_vals; i++) {
+            putenv_kv("CRAFTED_AUDIO", off_vals[i]);
+            CHECK(prefs_unused(2, aud_vol) != NULL);
+        }
+        static const char *const on_vals[] = {"1", "on", "true"};
+        for (unsigned i = 0; i < sizeof on_vals / sizeof *on_vals; i++) {
+            putenv_kv("CRAFTED_AUDIO", on_vals[i]);
+            CHECK(prefs_unused(2, aud_vol) == NULL);
+        }
+        putenv_kv("CRAFTED_AUDIO", NULL);
+
+        int bg_in = find(4, "Gamepad in background");
+        if (bg_in >= 0) {
+            putenv_kv("CRAFTED_ASSUME_FOCUS", "off");
+            prefs_load();
+            CHECK(prefs_unused(4, bg_in) != NULL);
+            putenv_kv("CRAFTED_ASSUME_FOCUS", NULL);
+            prefs_load();
+        }
+        int ws_row = find(0, "Window size");
+        if (ws_row >= 0) {
+            putenv_kv("CRAFTED_WINDOW_MODE", NULL);
+            putenv_kv("CRAFTED_FULLSCREEN", "on");
+            prefs_load();
+            CHECK(prefs_unused(0, ws_row) != NULL);
+            putenv_kv("CRAFTED_FULLSCREEN", "off");
+            prefs_load();
+            CHECK(prefs_unused(0, ws_row) == NULL);
+            putenv_kv("CRAFTED_FULLSCREEN", NULL);
+            prefs_load();
+        }
+
         static const UiKey pad_keys[] = {
             UI_PAD_TEST_TITLE, UI_PAD_CONNECTED, UI_PAD_DISCONNECTED, UI_PAD_EMPTY_HINT, UI_PAD_GENERIC_BADGE,
             UI_PAD_SLOT_FMT, UI_PAD_DEADZONE_FMT, UI_PAD_TEST_RUMBLE, UI_PAD_RUMBLE_OFF, UI_PAD_NO_RUMBLE,
             UI_PAD_RAW_AXES, UI_PAD_RAW_BUTTONS, UI_PAD_INVERTED_TAG,
+            UI_PAD_TEST_ESCAPE_HINT, UI_DLSS_BY_RECOMPLAUNCHER, UI_RL_SETTINGS_SHARED_NOTE,
         };
         for (unsigned i = 0; i < sizeof pad_keys / sizeof *pad_keys; i++)
             for (int l = 0; l < UI_LANG_COUNT; l++) {

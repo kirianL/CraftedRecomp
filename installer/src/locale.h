@@ -439,6 +439,9 @@ typedef enum {
     UI_PAD_RAW_AXES,
     UI_PAD_RAW_BUTTONS,
     UI_PAD_INVERTED_TAG,
+    UI_PAD_TEST_ESCAPE_HINT,
+    UI_DLSS_BY_RECOMPLAUNCHER,
+    UI_RL_SETTINGS_SHARED_NOTE,
     UI_KEY_COUNT
 } UiKey;
 
@@ -852,6 +855,9 @@ static inline const char *ui_key_name(UiKey k) {
         "ui.pad.raw_axes",   // UI_PAD_RAW_AXES
         "ui.pad.raw_buttons",   // UI_PAD_RAW_BUTTONS
         "ui.pad.inverted_tag",   // UI_PAD_INVERTED_TAG
+        "ui.pad.escape_hint",   // UI_PAD_TEST_ESCAPE_HINT
+        "ui.dlss_by_recomplauncher",   // UI_DLSS_BY_RECOMPLAUNCHER
+        "ui.settings.rl_shared_note",   // UI_RL_SETTINGS_SHARED_NOTE
     };
     return (unsigned)k < UI_KEY_COUNT ? keys[k] : "";
 }
@@ -1261,6 +1267,9 @@ static inline const char *ui_en_text(UiKey k) {
         "Axes",
         "Buttons",
         "R inverted",
+        "Hold LB + RB to leave test, or Q / E",
+        "DLSS is managed in RecompLauncher",
+        "RecompLauncher mode: profile/settings.ini is shared with RecompLauncher.",
     };
     return (unsigned)k < UI_KEY_COUNT ? en[k] : NULL;
 }
@@ -1670,6 +1679,9 @@ static inline const char *ui_es_text(UiKey k) {
         "Ejes",
         "Botones",
         "R invertido",
+        "Mantén LB + RB para salir, o Q / E",
+        "DLSS se gestiona en RecompLauncher",
+        "Modo RecompLauncher: profile/settings.ini se comparte con RecompLauncher.",
     };
     return (unsigned)k < UI_KEY_COUNT ? es[k] : NULL;
 }
@@ -2079,6 +2091,9 @@ static inline const char *ui_fr_text(UiKey k) {
         "Axes",
         "Boutons",
         "R inversé",
+        "Maintenez LB + RB pour quitter, ou Q / E",
+        "DLSS est géré dans RecompLauncher",
+        "Mode RecompLauncher : profile/settings.ini est partagé avec RecompLauncher.",
     };
     return (unsigned)k < UI_KEY_COUNT ? fr[k] : NULL;
 }
@@ -2488,6 +2503,9 @@ static inline const char *ui_de_text(UiKey k) {
         "Achsen",
         "Tasten",
         "R invertiert",
+        "LB + RB halten zum Beenden, oder Q / E",
+        "DLSS wird in RecompLauncher verwaltet",
+        "RecompLauncher-Modus: profile/settings.ini wird mit RecompLauncher geteilt.",
     };
     return (unsigned)k < UI_KEY_COUNT ? de[k] : NULL;
 }
@@ -2897,6 +2915,9 @@ static inline const char *ui_it_text(UiKey k) {
         "Assi",
         "Pulsanti",
         "R invertito",
+        "Tieni LB + RB per uscire, o Q / E",
+        "DLSS è gestito in RecompLauncher",
+        "Modalità RecompLauncher: profile/settings.ini è condiviso con RecompLauncher.",
     };
     return (unsigned)k < UI_KEY_COUNT ? it[k] : NULL;
 }
@@ -3306,6 +3327,9 @@ static inline const char *ui_pt_br_text(UiKey k) {
         "Eixos",
         "Botões",
         "R invertido",
+        "Segure LB + RB para sair, ou Q / E",
+        "DLSS é gerenciado no RecompLauncher",
+        "Modo RecompLauncher: profile/settings.ini é compartilhado com o RecompLauncher.",
     };
     return (unsigned)k < UI_KEY_COUNT ? pt_br[k] : NULL;
 }

@@ -420,7 +420,28 @@ static void draw_raw_joystick(SDL_FRect body, const PadDevice *dev) {
     }
 }
 
-void pad_tester_draw(SDL_FRect area, float mx, float my, int click, int *pointer_out) {
+int pad_tester_shoulders_held(int *lb_out, int *rb_out) {
+    int lb = 0, rb = 0;
+    for (int i = 0; i < g_pad_n; i++) {
+        if (!g_pads[i].is_gamepad || !g_pads[i].gp) continue;
+        if (SDL_GetGamepadButton(g_pads[i].gp, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER)) lb = 1;
+        if (SDL_GetGamepadButton(g_pads[i].gp, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)) rb = 1;
+    }
+    if (lb_out) *lb_out = lb;
+    if (rb_out) *rb_out = rb;
+    return lb && rb;
+}
+
+int pad_tester_can_rumble(void) {
+    int slot_pref = atoi(prefs_shown_value("CRAFTED_CONTROLLER"));
+    int rumble_pct = atoi(prefs_shown_value("CRAFTED_RUMBLE"));
+    int idx = pad_select_index(g_pad_n, slot_pref, g_last_touched);
+    if (idx < 0 || !g_pads[idx].has_rumble) return 0;
+    return pad_rumble_strength(rumble_pct, NULL, NULL);
+}
+
+void pad_tester_draw(SDL_FRect area, float mx, float my, int click, int *pointer_out,
+                     int focused, int activate, int kb, int *consumed_activate, SDL_FRect *out_rumble_rect) {
     static const SDL_Color c_text = {248, 250, 252, 255};
     static const SDL_Color c_dim = {203, 213, 225, 255};
     static const SDL_Color c_faint = {148, 163, 184, 255};
@@ -435,8 +456,8 @@ void pad_tester_draw(SDL_FRect area, float mx, float my, int click, int *pointer
     int slot_pref = atoi(prefs_shown_value("CRAFTED_CONTROLLER"));
     int dz_l_pct = atoi(prefs_shown_value("CRAFTED_LEFT_DEADZONE"));
     int dz_r_pct = atoi(prefs_shown_value("CRAFTED_RIGHT_DEADZONE"));
-    int inv_x = !strcmp(prefs_shown_value("CRAFTED_INVERT_RIGHT_X"), "1");
-    int inv_y = !strcmp(prefs_shown_value("CRAFTED_INVERT_RIGHT_Y"), "1");
+    int inv_x = pad_flag_on(prefs_shown_value("CRAFTED_INVERT_RIGHT_X"));
+    int inv_y = pad_flag_on(prefs_shown_value("CRAFTED_INVERT_RIGHT_Y"));
     int rumble_pct = atoi(prefs_shown_value("CRAFTED_RUMBLE"));
     const char *cfg_glyphs = prefs_shown_value("CRAFTED_GLYPHS");
 
@@ -514,10 +535,15 @@ void pad_tester_draw(SDL_FRect area, float mx, float my, int click, int *pointer
     float rbw = text_width(12.0f, rb_lbl) + 26.0f;
     if (rbw < 104.0f) rbw = 104.0f;
     if (rbw > 176.0f) rbw = 176.0f;
-    SDL_FRect rb = {area.x + area.w - 14.0f - rbw, foot_cy - 14.0f, rbw, 28.0f};
+    SDL_FRect rb = pad_rumble_button_rect(area.x, area.y, area.w, area.h, rbw);
+    if (out_rumble_rect) *out_rumble_rect = rb;
     int hover = can_rumble && mx >= rb.x && mx < rb.x + rb.w && my >= rb.y && my < rb.y + rb.h;
     int pulsing = can_rumble && SDL_GetTicks() < g_rumble_until;
     if (hover && pointer_out) *pointer_out = 1;
+    if (focused && kb && can_rumble) {
+        draw_rrect_line((SDL_FRect){rb.x - 4.0f, rb.y - 4.0f, rb.w + 8.0f, rb.h + 8.0f},
+                        18.0f, 2.5f, (SDL_Color){255, 194, 62, 255});
+    }
     draw_rrect(rb, 14.0f,
                !can_rumble ? (SDL_Color){255, 255, 255, 14}
                : pulsing ? (SDL_Color){110, 231, 130, 80}
@@ -529,7 +555,9 @@ void pad_tester_draw(SDL_FRect area, float mx, float my, int click, int *pointer
     text_center(rb.x + rb.w * 0.5f, rb.y + rb.h * 0.5f, 12.0f,
                 !can_rumble ? pc_a(c_faint, 165) : pulsing ? c_leaf : c_text,
                 text_fit(12.0f, rb_lbl, rb.w - 16.0f, 0, rbfit, sizeof rbfit));
-    if (hover && click) {
+    int pressed = (hover && click) || (focused && activate);
+    if (pressed && can_rumble) {
+        if (focused && activate && consumed_activate) *consumed_activate = 1;
         int ok = dev->is_gamepad ? SDL_RumbleGamepad(dev->gp, lo, hi, 320)
                                  : SDL_RumbleJoystick(dev->joy, lo, hi, 320);
         if (ok) g_rumble_until = SDL_GetTicks() + 340;

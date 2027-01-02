@@ -85,7 +85,55 @@ static inline int pad_rumble_strength(int rumble_pct, uint16_t *low, uint16_t *h
     return 1;
 }
 
+static inline int pad_flag_on(const char *v) {
+    if (!v || !*v) return 0;
+    if (!SDL_strcasecmp(v, "0") || !SDL_strcasecmp(v, "off") || !SDL_strcasecmp(v, "false") || !SDL_strcasecmp(v, "no"))
+        return 0;
+    return 1;
+}
+
+typedef struct {
+    int active;
+    uint64_t start_ms;
+    int fired;
+} PadEscapeHold;
+
+static inline void pad_escape_hold_reset(PadEscapeHold *st) {
+    if (!st) return;
+    st->active = 0;
+    st->start_ms = 0;
+    st->fired = 0;
+}
+
+// Returns 1 exactly once when both LB and RB stay held together for >= hold_ms.
+static inline int pad_escape_hold_update(PadEscapeHold *st, int lb, int rb, uint64_t now_ms, uint64_t hold_ms) {
+    if (!st) return 0;
+    if (lb && rb) {
+        if (!st->active) {
+            st->active = 1;
+            st->start_ms = now_ms;
+            st->fired = 0;
+            return 0;
+        }
+        if (!st->fired && now_ms >= st->start_ms && now_ms - st->start_ms >= hold_ms) {
+            st->fired = 1;
+            return 1;
+        }
+        return 0;
+    }
+    pad_escape_hold_reset(st);
+    return 0;
+}
+
+static inline SDL_FRect pad_rumble_button_rect(float area_x, float area_y, float area_w, float area_h, float btn_w) {
+    float foot_cy = area_y + area_h - 24.0f;
+    return (SDL_FRect){area_x + area_w - 14.0f - btn_w, foot_cy - 14.0f, btn_w, 28.0f};
+}
+
 void pad_tester_init(void);
 void pad_tester_event(const SDL_Event *e);
 void pad_tester_shutdown(void);
-void pad_tester_draw(SDL_FRect area, float mx, float my, int click, int *pointer_out);
+int pad_tester_shoulders_held(int *lb_out, int *rb_out);
+int pad_tester_can_rumble(void);
+void pad_tester_draw(SDL_FRect area, float mx, float my, int click, int *pointer_out,
+                     int focused, int activate, int kb, int *consumed_activate, SDL_FRect *out_rumble_rect);

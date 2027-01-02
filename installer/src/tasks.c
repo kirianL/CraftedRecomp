@@ -820,7 +820,7 @@ static int do_dlss(void) {
     if (is_recomp_launcher()) {
         launcher_log("DLSS download disabled under RecompLauncher");
         SDL_LockMutex(g_status.mu);
-        snprintf(g_status.notice, sizeof g_status.notice, "%s", ui_text(UI_UPDATES_BY_RECOMPLAUNCHER));
+        snprintf(g_status.notice, sizeof g_status.notice, "%s", ui_text(UI_DLSS_BY_RECOMPLAUNCHER));
         SDL_UnlockMutex(g_status.mu);
         return 0;
     }

@@ -63,12 +63,17 @@ static int typing_tab = -1, typing_row, typing_val;   // a frame limit being typ
 
 static const Row *row(int t, int r) { return &settings_tabs[t].rows[rows_of[t][r]]; }
 
+extern int gfx_upscaler_failed(void);
+
+static int flag_is_off(const char *v) { return !strcmp(cfg_flag_canonical(v), "0"); }
+static int flag_is_on(const char *v) { return !strcmp(cfg_flag_canonical(v), "1"); }
+
 static const char *window_mode(void) {
     const char *m = getenv("CRAFTED_WINDOW_MODE");
     if (!m || !*m) m = file_get("CRAFTED_WINDOW_MODE");
     if (m) return m;
     // Unset: the older CRAFTED_FULLSCREEN decides, 1 being borderless (runtime/gfx_present.c gfx_cfg_window_mode)
-    return !strcmp(value_of("CRAFTED_FULLSCREEN"), "1") ? "borderless" : "windowed";
+    return flag_is_on(value_of("CRAFTED_FULLSCREEN")) ? "borderless" : "windowed";
 }
 
 static const char *shown_key(const char *key);
@@ -318,17 +323,18 @@ const char *prefs_unused(int t, int r) {
     if (from_env(rw->key)) return ui_text(UI_UNUSED_ENV);
     if (!strcmp(rw->key, "CRAFTED_WINDOW_SIZE") && !strcmp(shown_key("CRAFTED_WINDOW_MODE"), "borderless"))
         return ui_text(UI_UNUSED_BORDERLESS);
-    if (!strcmp(rw->key, "CRAFTED_BACKGROUND_INPUT") && !strcmp(shown_key("CRAFTED_ASSUME_FOCUS"), "0"))
+    if (!strcmp(rw->key, "CRAFTED_BACKGROUND_INPUT") && flag_is_off(shown_key("CRAFTED_ASSUME_FOCUS")))
         return ui_text(UI_UNUSED_BG_INPUT);
     if (!strcmp(rw->key, "CRAFTED_SCENE_SCALE") && from_env("CRAFTED_RENDER_SCALE"))
         return ui_text(UI_UNUSED_RENDER_SCALE);
-    if (!strcmp(rw->key, "CRAFTED_MOUSE_SENSITIVITY") && !strcmp(shown_key("CRAFTED_MOUSE_CAMERA"), "0"))
+    if (!strcmp(rw->key, "CRAFTED_MOUSE_SENSITIVITY") && flag_is_off(shown_key("CRAFTED_MOUSE_CAMERA")))
         return ui_text(UI_UNUSED_MOUSE_CAMERA);
     if ((rw->apply == audio_apply_volume || !strcmp(rw->key, "CRAFTED_OUTPUT_DEVICE")) &&
-        !strcmp(value_of("CRAFTED_AUDIO"), "0"))
+        flag_is_off(value_of("CRAFTED_AUDIO")))
         return ui_text(UI_UNUSED_AUDIO_OFF);
     if (!strcmp(rw->key, "CRAFTED_FSR_SHARPNESS")) {
         const char *u = shown_key("CRAFTED_UPSCALER");
+        if (!strcmp(u, value_of("CRAFTED_UPSCALER")) && gfx_upscaler_failed()) return NULL;
         if (!strcmp(u, "game")) return ui_text(UI_UNUSED_BILINEAR);
         if (!strcmp(u, "dlss")) return ui_text(UI_UNUSED_DLSS_SHARP);
     }
@@ -414,7 +420,7 @@ void prefs_reset_tab(int t) {
         if (from_env(rw->key) || rw->choices == preset_choices) continue;
         const char *v = cfg_default_of(rw->key);
         if (rw->choices == window_mode_choices)
-            v = !strcmp(cfg_default_of("CRAFTED_FULLSCREEN"), "1") ? "borderless" : "windowed";
+            v = flag_is_on(cfg_default_of("CRAFTED_FULLSCREEN")) ? "borderless" : "windowed";
         if (index_of(rw, v) >= 0) stage(t, r, v);
     }
 }

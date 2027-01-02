@@ -11,4 +11,5 @@ void input_apply_rumble(void) {}
 void settings_bind_reset(void) {}
 void settings_ui_reset_tab(void) {}
 void settings_ui_map_open(void) {}
+int gfx_upscaler_failed(void) { return 0; }
 void rt_log(const char *fmt, ...) { (void)fmt; }

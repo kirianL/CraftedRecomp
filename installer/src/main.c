@@ -399,12 +399,16 @@ static void go(int page) {
     g_focus = page != PAGE_HOME ? SIDEBAR_FOCUS : g_focus < SIDEBAR_FOCUS ? g_focus : 0;
 }
 
+static PadEscapeHold g_pad_escape;
+static SDL_FRect g_rumble_rect;
+
 static void set_tab(int t) {
     int n = prefs_tabs() + 1;
     g_tab = (t + n) % n;
     g_sb_drag = 0;
+    pad_escape_hold_reset(&g_pad_escape);
     prefs_typing_done();
-    g_focus = SIDEBAR_FOCUS;
+    g_focus = (g_tab == 3 && g_kb) ? (SIDEBAR_FOCUS + prefs_rows(3)) : SIDEBAR_FOCUS;
 }
 
 // ---- the sidebar
@@ -1031,6 +1035,7 @@ static void launcher_rows(SDL_FRect area, const UiSettingsLayout *lay, const Sta
 #endif
     const char *dlss_state = have ? ui_text(UI_DLSS_INSTALLED_STATE)
                              : !g_ngx ? no_ngx
+                             : is_recomp_launcher() ? ui_text(UI_DLSS_BY_RECOMPLAUNCHER)
                              : st->running == TASK_DLSS ? progress
                                                         : ui_text(UI_DLSS_NOT_DOWNLOADED);
     struct { const char *title, *desc; int icon; SDL_Color tint; } rows[] = {
@@ -1114,7 +1119,14 @@ static void page_settings(const Status *st) {
         if (hv && g_click && !on) set_tab(t);
         tx += tw + 6;
     }
-    if (g_kb) {
+    if (g_tab == 3) {
+        float max_hw = (x + w - 4.0f) - (tx + 12.0f);
+        if (max_hw > 80.0f) {
+            char hint_fit[128];
+            text_right(x + w - 4, ty + 19, 13, C_DIM,
+                       text_fit(13, ui_text(UI_PAD_TEST_ESCAPE_HINT), max_hw, 0, hint_fit, sizeof hint_fit));
+        }
+    } else if (g_kb) {
         text_right(x + w - 4, ty + 19, 13, C_FAINT, ui_text(UI_SWITCH_TABS));
     }
     draw_rect((SDL_FRect){x, ty + 52, w, 1}, C_LINE);
@@ -1129,7 +1141,12 @@ static void page_settings(const Status *st) {
         SDL_FRect left = {sp.left_x, sp.top_y, sp.left_w, sp.left_h};
         SDL_FRect right = {sp.right_x, sp.stacked ? sp.top_y + sp.left_h + 18.0f : sp.top_y, sp.right_w, sp.right_h};
         settings_rows(left, locked, help, sizeof help, &warn);
-        pad_tester_draw(right, g_mx, g_my, g_click, &g_pointer);
+        SDL_FRect rb_guess = g_rumble_rect.w > 0 ? g_rumble_rect
+                                                 : (SDL_FRect){right.x + right.w - 140.0f, right.y + right.h - 38.0f, 126.0f, 28.0f};
+        int rid = focus_id(rb_guess);
+        int consumed = 0;
+        pad_tester_draw(right, g_mx, g_my, g_click, &g_pointer, rid == g_focus, g_activate, g_kb, &consumed, &g_rumble_rect);
+        if (consumed) g_activate = 0;
     } else {
         settings_rows(area, locked, help, sizeof help, &warn);
     }
@@ -1172,8 +1189,15 @@ static void page_settings(const Status *st) {
             else toast(1, ui_text(UI_SAVE_BAD_TOAST));
         }
         if (pend && button((SDL_FRect){x + w - 360, by, 120, 44}, ui_text(UI_DISCARD), -1, BTN_GHOST, 1)) prefs_discard();
-    } else
-        text_draw(x + 8, text_base(by + 22, 14), 14, C_FAINT, ui_text(UI_LAUNCHER_TAB_NOTE));
+    } else {
+        float fx = tasks_precompile_active() ? x + compact_button_width(ui_text(UI_PRECOMPILE_SKIP)) + 14.0f : x + 8.0f;
+        float fw = (x + w - 8.0f) - fx;
+        char note_fit[192];
+        const char *note = ui_text(is_recomp_launcher() ? UI_RL_SETTINGS_SHARED_NOTE : UI_LAUNCHER_TAB_NOTE);
+        if (fw > 40.0f)
+            text_draw(fx, text_base(by + 22, 14), 14, is_recomp_launcher() ? C_DIM : C_FAINT,
+                      text_fit(14, note, fw, 0, note_fit, sizeof note_fit));
+    }
 }
 
 // ---- the dialog and the toast over everything
@@ -1645,7 +1669,12 @@ int main(int argc, char **argv) {
                 } else if (e.type == SDL_EVENT_MOUSE_WHEEL) {
                     g_wheel_y += e.wheel.y;
                 } else if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
-                    if (!isolate_pad) pad_button(e.gbutton.button);
+                    if (!isolate_pad) {
+                        pad_button(e.gbutton.button);
+                    } else if (e.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH &&
+                               g_kb && g_focus == SIDEBAR_FOCUS + prefs_rows(3) && pad_tester_can_rumble()) {
+                        nav(NAV_OK);
+                    }
                 } else if (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION &&
                            (e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX || e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY)) {
                     if (!isolate_pad) {
@@ -1660,6 +1689,17 @@ int main(int argc, char **argv) {
                     update_scale(0);
                 }
             } while (SDL_PollEvent(&e));
+        }
+        // Chord escape out of Controls test mode: hold LB + RB together for 700 ms (leaves single LB/RB testable).
+        if (g_page == PAGE_SETTINGS && g_tab == 3 && !g_modal.what) {
+            int lb = 0, rb = 0;
+            pad_tester_shoulders_held(&lb, &rb);
+            if (pad_escape_hold_update(&g_pad_escape, lb, rb, SDL_GetTicks(), 700)) {
+                g_kb = 1;
+                set_tab(g_tab + 1);
+            }
+        } else {
+            pad_escape_hold_reset(&g_pad_escape);
         }
         // The game or a task ended: settings.ini may have changed under the Settings page.
         if (was_running && !g_status.running) prefs_load();
