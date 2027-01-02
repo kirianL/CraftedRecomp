@@ -11,7 +11,7 @@
     "license_file": "LICENSE",
     "third_party_notices": "THIRD_PARTY_NOTICES.md",
     "version_file": "VERSION",
-    "version_at_staging": "0.4.7",
+    "version_at_staging": "0.4.8",
     "summary": "Static recompilation of Yoshi's Crafted World (Nintendo Switch 1.0.1, v65536) into a native x86-64 executable with a Vulkan 1.3 renderer.",
     "languages": [
       "en",

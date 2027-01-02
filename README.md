@@ -5,7 +5,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Windows%20x64-0078D4" alt="Platform: Windows x64">
   <img src="https://img.shields.io/badge/renderer-Vulkan%201.3%2B-AC162C" alt="Backend: Vulkan 1.3+">
-  <img src="https://img.shields.io/badge/release-v0.4.7-E69F00" alt="Release: v0.4.7">
+  <img src="https://img.shields.io/badge/release-v0.4.8-E69F00" alt="Release: v0.4.8">
   <img src="https://img.shields.io/badge/license-MIT-3DA639" alt="License: MIT">
   <a href="https://github.com/sponsors/kirianL"><img src="https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-EA4AAA" alt="Sponsor CraftedRecomp on GitHub Sponsors"></a>
 </p>
@@ -92,8 +92,8 @@ All fixes introduced in `v0.4.2` through `v0.4.7` expose reversible environment 
 
 ## Quick Start and Upgrading
 
-### Fresh Install (`v0.4.7`)
-1. Download `CraftedRecomp-0.4.7-windows-x64.zip` from [GitHub Releases](https://github.com/kirianL/CraftedRecomp/releases/latest) and extract it to a short path such as `C:\CraftedRecomp`.
+### Fresh Install (`v0.4.8`)
+1. Download `CraftedRecomp-0.4.8-windows-x64.zip` from [GitHub Releases](https://github.com/kirianL/CraftedRecomp/releases/latest) and extract it to a short path such as `C:\CraftedRecomp`.
 2. Run `CraftedRecomp.exe`.
 3. Open **Game files**, select your game (`.nup` package, extracted `1.0.1` folder with `exefs/main` and `romfs/`, or base NSP/XCI plus optional **Update 1.0.1** NSP and `prod.keys`).
 4. Click **Install**. The launcher downloads the pinned toolchain archive directly from GitHub Releases, verifies its SHA-256, extracts your dump, lifts ARM64 code to C, and builds `game/yoshi_game.exe`.
@@ -101,7 +101,7 @@ All fixes introduced in `v0.4.2` through `v0.4.7` expose reversible environment 
 
 You can also install and launch CraftedRecomp directly through [RecompLauncher](https://recomplauncher.com/game/craftedrecomp): Easy Setup runs `CraftedRecomp.exe --prepare`, Play launches straight into the game with `CraftedRecomp.exe --play`, game settings sync with `profile/settings.ini`, saves (`profile/save`, `profile/settings.ini`, `profile/account.uid`) are backed up automatically, and self-updates stay disabled when `RECOMPLAUNCHER=1` is set.
 
-### Upgrading from `0.1.2` through `0.4.6`
+### Upgrading from `0.1.2` through `0.4.7`
 - Open your existing `CraftedRecomp.exe`: it checks GitHub Releases quietly on startup and offers **Update Available** / **Install Update** in place.
 - Existing installs keep their saves, extracted game files, `settings.ini`, pinned toolchain archive, and shader caches. `TKSPB001` shader packs remain readable.
 
@@ -206,6 +206,7 @@ See [`docs/building.md`](docs/building.md) for full prerequisites (MSYS2 CLANG64
 
 ## Documentation and Credits
 
+- [`docs/releases/0.4.8.md`](docs/releases/0.4.8.md): `v0.4.8` release notes and asset checksums.
 - [`docs/releases/0.4.7.md`](docs/releases/0.4.7.md): `v0.4.7` release notes and asset checksums.
 - [`docs/releases/0.4.6.md`](docs/releases/0.4.6.md): `v0.4.6` release notes and asset checksums.
 - [`docs/releases/0.4.5.md`](docs/releases/0.4.5.md): `v0.4.5` release notes and asset checksums.
