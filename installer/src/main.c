@@ -14,6 +14,7 @@
 //   --after PID                                    wait up to 15 s for that process to end first (relaunch)
 #include "launcher.h"
 #include "locale.h"
+#include "pad_tester.h"
 #include "ui_layout.h"
 #include "../../runtime/game_profile.h"
 #include "../../runtime/settings_ini.h"
@@ -1005,11 +1006,11 @@ static void settings_rows(SDL_FRect area, int locked, char *help, size_t help_ca
     }
 
     if (t == 3) {   // Controls: pinned below the scrollable list so it never collides with rows.
-        float ny = list.y + list.h + 14.0f;
+        float ny = list.y + list.h + 18.0f;
         char nfit[240];
-        draw_icon(ICON_INFO, area.x + 12, ny, 15, C_FAINT);
-        text_draw(area.x + 28, text_base(ny, 13), 13, C_FAINT,
-                  text_fit(13, ui_text(UI_CONTROLS_NOTE), area.w - 34.0f, 0, nfit, sizeof nfit));
+        draw_icon(ICON_INFO, area.x + 12, ny, 14, C_FAINT);
+        text_draw(area.x + 28, text_base(ny, 12), 12, C_FAINT,
+                  text_fit(12, ui_text(UI_CONTROLS_NOTE), area.w - 34.0f, 0, nfit, sizeof nfit));
     }
 }
 
@@ -1121,8 +1122,17 @@ static void page_settings(const Status *st) {
     char help[600] = "";
     int warn = 0;
     SDL_FRect area = {lay.area_x, lay.area_y, lay.area_w, lay.area_h};
-    if (g_tab == TAB_LAUNCHER) launcher_rows(area, &lay, st, locked, help, sizeof help);
-    else settings_rows(area, locked, help, sizeof help, &warn);
+    if (g_tab == TAB_LAUNCHER) {
+        launcher_rows(area, &lay, st, locked, help, sizeof help);
+    } else if (g_tab == 3) {
+        UiControlsSplit sp = ui_controls_split(area.x, area.y, area.w, area.h);
+        SDL_FRect left = {sp.left_x, sp.top_y, sp.left_w, sp.left_h};
+        SDL_FRect right = {sp.right_x, sp.stacked ? sp.top_y + sp.left_h + 18.0f : sp.top_y, sp.right_w, sp.right_h};
+        settings_rows(left, locked, help, sizeof help, &warn);
+        pad_tester_draw(right, g_mx, g_my, g_click, &g_pointer);
+    } else {
+        settings_rows(area, locked, help, sizeof help, &warn);
+    }
 
     // Notice banner sized cleanly to 1 or 2 wrapped lines and anchored strictly above the footer.
     if (help[0]) {
@@ -1582,12 +1592,13 @@ int main(int argc, char **argv) {
     prefs_load();
     if (headless) return first == TASK_NONE ? 2 : task_run(first) ? 1 : 0;
 
-    // The gamepad drives the window; the audio subsystem only names the output devices on the Settings page.
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
+    // The gamepad drives the window and feeds the live Controls tab tester; audio names output devices.
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK)) {
         launcher_log("SDL_Init: %s", SDL_GetError());
         return 1;
     }
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) launcher_log("SDL audio (device names only): %s", SDL_GetError());
+    pad_tester_init();
     if (!SDL_CreateWindowAndRenderer(CRAFTED_GAME_TITLE, W, H, SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN, &g_win, &g_ren)) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, CRAFTED_GAME_TITLE, SDL_GetError(), NULL);
         return 1;
@@ -1612,6 +1623,9 @@ int main(int argc, char **argv) {
         if (SDL_WaitEventTimeout(&e, 33)) {
             do {
                 SDL_ConvertEventToRenderCoordinates(g_ren, &e);
+                pad_tester_event(&e);
+                int isolate_pad = (g_page == PAGE_SETTINGS && g_tab == 3 && !g_modal.what);
+                if (isolate_pad) stick[0] = stick[1] = 0.0f;
                 if (e.type == SDL_EVENT_QUIT) {
                     if (!g_status.running || g_status.running == TASK_PLAY) g_quit = 1;
                     else
@@ -1630,18 +1644,18 @@ int main(int argc, char **argv) {
                     if (e.button.button == SDL_BUTTON_LEFT) g_mouse_held = 0, g_sb_drag = 0;
                 } else if (e.type == SDL_EVENT_MOUSE_WHEEL) {
                     g_wheel_y += e.wheel.y;
-                } else if (e.type == SDL_EVENT_GAMEPAD_ADDED) {
-                    SDL_OpenGamepad(e.gdevice.which);
                 } else if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
-                    pad_button(e.gbutton.button);
+                    if (!isolate_pad) pad_button(e.gbutton.button);
                 } else if (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION &&
                            (e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX || e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY)) {
-                    // The left stick as the d-pad: one move each time it is pushed past the middle.
-                    int ax = e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY;
-                    float v = (float)e.gaxis.value / 32767.0f;
-                    if (fabsf(v) > 0.6f && fabsf(stick[ax]) <= 0.6f)
-                        nav(ax ? (v < 0 ? NAV_UP : NAV_DOWN) : (v < 0 ? NAV_LEFT : NAV_RIGHT));
-                    stick[ax] = v;
+                    if (!isolate_pad) {
+                        // The left stick as the d-pad: one move each time it is pushed past the middle.
+                        int ax = e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY;
+                        float v = (float)e.gaxis.value / 32767.0f;
+                        if (fabsf(v) > 0.6f && fabsf(stick[ax]) <= 0.6f)
+                            nav(ax ? (v < 0 ? NAV_UP : NAV_DOWN) : (v < 0 ? NAV_LEFT : NAV_RIGHT));
+                        stick[ax] = v;
+                    }
                 } else if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED || e.type == SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED) {
                     update_scale(0);
                 }
@@ -1660,6 +1674,7 @@ int main(int argc, char **argv) {
         frame();
     }
     // A running build ends with us (the job); the game keeps running.
+    pad_tester_shutdown();
     SDL_DestroyRenderer(g_ren);
     SDL_DestroyWindow(g_win);
     SDL_Quit();

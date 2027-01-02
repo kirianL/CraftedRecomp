@@ -120,6 +120,8 @@ static const char *shown_key(const char *key) {
     return value_of(key);
 }
 
+const char *prefs_shown_value(const char *key) { return shown_key(key); }
+
 // The preset the seven dependent Graphics settings shown match, or "custom".
 static const char *preset_shown(void) {
     int k = cfg_preset_match(shown_key("CRAFTED_SCENE_SCALE"), shown_key("CRAFTED_UPSCALER"),

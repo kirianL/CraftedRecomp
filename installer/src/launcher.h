@@ -222,6 +222,7 @@ void draw_rrect_line(SDL_FRect r, float radius, float width, SDL_Color c);
 void draw_shadow(SDL_FRect r, float radius, float blur, float dy, SDL_Color c);
 void draw_circle(float cx, float cy, float radius, SDL_Color c);
 void draw_circle_line(float cx, float cy, float radius, float width, SDL_Color c);
+void draw_line(float x0, float y0, float x1, float y1, float width, SDL_Color c);
 void draw_clip(SDL_FRect r);
 void draw_clip_reset(void);
 void draw_icon(int icon, float cx, float cy, float size, SDL_Color c);
@@ -257,3 +258,4 @@ int prefs_pending_count(void);
 void prefs_discard(void);
 int prefs_apply(void);                    // 1 when saved
 const char *prefs_file_value(const char *name);   // name's value in settings.ini as last read, else NULL
+const char *prefs_shown_value(const char *key);   // staged value if pending, else current active value

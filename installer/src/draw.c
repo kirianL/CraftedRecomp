@@ -147,6 +147,23 @@ void draw_circle_line(float cx, float cy, float radius, float width, SDL_Color c
     draw_rrect_line((SDL_FRect){cx - radius, cy - radius, 2 * radius, 2 * radius}, radius, width, c);
 }
 
+void draw_line(float x0, float y0, float x1, float y1, float width, SDL_Color c) {
+    float dx = x1 - x0, dy = y1 - y0;
+    float len = sqrtf(dx * dx + dy * dy);
+    if (len < 0.001f) return;
+    float nx = (-dy / len) * (width * 0.5f);
+    float ny = (dx / len) * (width * 0.5f);
+    SDL_FColor fc = fcol(c);
+    SDL_Vertex v[4] = {
+        {{x0 + nx, y0 + ny}, fc, {0, 0}},
+        {{x1 + nx, y1 + ny}, fc, {0, 0}},
+        {{x1 - nx, y1 - ny}, fc, {0, 0}},
+        {{x0 - nx, y0 - ny}, fc, {0, 0}},
+    };
+    int idx[6] = {0, 1, 2, 0, 2, 3};
+    SDL_RenderGeometry(R, NULL, v, 4, idx, 6);
+}
+
 void draw_clip(SDL_FRect r) {
     int x0 = (int)floorf(r.x), y0 = (int)floorf(r.y);
     int x1 = (int)ceilf(r.x + r.w), y1 = (int)ceilf(r.y + r.h);

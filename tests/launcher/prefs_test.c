@@ -3,6 +3,7 @@
 // effect, a typed frame limit, Apply keeping comments and other lines, and Restore defaults. Run by prefs_test.py.
 #include "launcher.h"
 #include "../../installer/src/locale.h"
+#include "../../installer/src/pad_tester.h"
 #include "../../installer/src/ui_layout.h"
 #include "../../runtime/cfg.h"
 #include "../../runtime/cfg_defaults.h"
@@ -2642,6 +2643,67 @@ int main(int argc, char **argv) {
                   !strstr(s, "\xE2\x80\x94") && !strstr(s, "\xE2\x80\x93") &&
                   !strstr(s, " - ") && !strstr(s, "\xC2\xB7"));
         }
+
+        for (int l = 0; l < UI_LANG_COUNT; l++) {
+            const char *s = ui_lang_text(l, UI_UPDATES_BY_RECOMPLAUNCHER);
+            CHECK(s && *s && strlen(s) <= 30 &&
+                  !strstr(s, "\xE2\x80\x94") && !strstr(s, "\xE2\x80\x93") &&
+                  !strstr(s, " - ") && !strstr(s, "\xC2\xB7"));
+        }
+
+        // Gamepad visualizer pure helpers (deadzone, right-stick inversion, glyphs, slot selection, rumble scaling).
+        PadStickOut dz0 = pad_apply_deadzone(0.14f, 0.0f, 0.15f);
+        CHECK(!dz0.active && dz0.x == 0.0f && dz0.y == 0.0f && dz0.mag == 0.0f);
+        PadStickOut dz1 = pad_apply_deadzone(0.6f, 0.0f, 0.2f);
+        CHECK(dz1.active && dz1.x > 0.49f && dz1.x < 0.51f && dz1.y == 0.0f && dz1.mag > 0.49f && dz1.mag < 0.51f);
+        PadStickOut dzc = pad_apply_deadzone(1.5f, 0.0f, 0.2f);
+        CHECK(dzc.active && dzc.mag <= 1.0001f && dzc.x <= 1.0001f);
+        PadStickOut inv_x = pad_apply_right_invert(dz1, 1, 0);
+        CHECK(inv_x.x < -0.49f && inv_x.y == 0.0f);
+        PadStickOut inv_xy = pad_apply_right_invert((PadStickOut){0.4f, -0.3f, 0.5f, 1}, 1, 1);
+        CHECK(inv_xy.x == -0.4f && inv_xy.y == 0.3f);
+
+        CHECK(pad_resolve_glyph_style("switch", SDL_GAMEPAD_TYPE_XBOXONE) == PAD_STYLE_NINTENDO);
+        CHECK(pad_resolve_glyph_style("dualsense", SDL_GAMEPAD_TYPE_XBOXONE) == PAD_STYLE_PLAYSTATION);
+        CHECK(pad_resolve_glyph_style("xbox", SDL_GAMEPAD_TYPE_PS5) == PAD_STYLE_XBOX);
+        CHECK(pad_resolve_glyph_style("steamdeck", SDL_GAMEPAD_TYPE_PS5) == PAD_STYLE_XBOX);
+        CHECK(pad_resolve_glyph_style("generic", SDL_GAMEPAD_TYPE_PS5) == PAD_STYLE_GENERIC);
+        CHECK(pad_resolve_glyph_style("auto", SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO) == PAD_STYLE_NINTENDO);
+        CHECK(pad_resolve_glyph_style("auto", SDL_GAMEPAD_TYPE_PS5) == PAD_STYLE_PLAYSTATION);
+        CHECK(pad_resolve_glyph_style("auto", SDL_GAMEPAD_TYPE_XBOX360) == PAD_STYLE_XBOX);
+        CHECK(pad_resolve_glyph_style("auto", SDL_GAMEPAD_TYPE_STANDARD) == PAD_STYLE_GENERIC);
+
+        CHECK(pad_select_index(0, 0, 0) == -1);
+        CHECK(pad_select_index(3, 0, 2) == 2);
+        CHECK(pad_select_index(3, 0, 9) == 0);
+        CHECK(pad_select_index(3, 2, 0) == 1);
+        CHECK(pad_select_index(2, 4, 1) == 1);
+
+        uint16_t lo0 = 1, hi0 = 1, lo50 = 0, hi50 = 0, lo100 = 0, hi100 = 0, lo150 = 0, hi150 = 0;
+        CHECK(pad_rumble_strength(0, &lo0, &hi0) == 0 && lo0 == 0 && hi0 == 0);
+        CHECK(pad_rumble_strength(50, &lo50, &hi50) == 1 && lo50 > 0 && hi50 > 0);
+        CHECK(pad_rumble_strength(100, &lo100, &hi100) == 1 && lo100 > lo50 && hi100 > hi50);
+        CHECK(pad_rumble_strength(150, &lo150, &hi150) == 1 && lo150 == 65535 && hi150 > hi100);
+
+        // prefs_shown_value reflects staged (unapplied) edits immediately for the live tester.
+        int ldz = find(3, "Left stick dead zone");
+        CHECK(ldz >= 0);
+        const char *old_dz = prefs_shown_value("CRAFTED_LEFT_DEADZONE");
+        prefs_step(3, ldz, 1, 1);
+        CHECK(strcmp(prefs_shown_value("CRAFTED_LEFT_DEADZONE"), old_dz) != 0);
+        prefs_discard();
+
+        static const UiKey pad_keys[] = {
+            UI_PAD_TEST_TITLE, UI_PAD_CONNECTED, UI_PAD_DISCONNECTED, UI_PAD_EMPTY_HINT, UI_PAD_GENERIC_BADGE,
+            UI_PAD_SLOT_FMT, UI_PAD_DEADZONE_FMT, UI_PAD_TEST_RUMBLE, UI_PAD_RUMBLE_OFF, UI_PAD_NO_RUMBLE,
+            UI_PAD_RAW_AXES, UI_PAD_RAW_BUTTONS, UI_PAD_INVERTED_TAG,
+        };
+        for (unsigned i = 0; i < sizeof pad_keys / sizeof *pad_keys; i++)
+            for (int l = 0; l < UI_LANG_COUNT; l++) {
+                const char *s = ui_lang_text(l, pad_keys[i]);
+                CHECK(s && *s && !strstr(s, "\xE2\x80\x94") && !strstr(s, "\xE2\x80\x93") &&
+                      !strstr(s, " - ") && !strstr(s, "\xC2\xB7"));
+            }
     }
 
     printf(fails ? "%d failed\n" : "Launcher settings tests passed\n", fails);

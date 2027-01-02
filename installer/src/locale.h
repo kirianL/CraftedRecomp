@@ -426,6 +426,19 @@ typedef enum {
     UI_STAR_GITHUB,
     UI_UPDATES_BY_RECOMPLAUNCHER,
     UI_BADGE_RECOMPLAUNCHER,
+    UI_PAD_TEST_TITLE,
+    UI_PAD_CONNECTED,
+    UI_PAD_DISCONNECTED,
+    UI_PAD_EMPTY_HINT,
+    UI_PAD_GENERIC_BADGE,
+    UI_PAD_SLOT_FMT,
+    UI_PAD_DEADZONE_FMT,
+    UI_PAD_TEST_RUMBLE,
+    UI_PAD_RUMBLE_OFF,
+    UI_PAD_NO_RUMBLE,
+    UI_PAD_RAW_AXES,
+    UI_PAD_RAW_BUTTONS,
+    UI_PAD_INVERTED_TAG,
     UI_KEY_COUNT
 } UiKey;
 
@@ -826,6 +839,19 @@ static inline const char *ui_key_name(UiKey k) {
         "github.star",   // UI_STAR_GITHUB
         "ui.updates_by_recomplauncher",   // UI_UPDATES_BY_RECOMPLAUNCHER
         "ui.badge_recomplauncher",   // UI_BADGE_RECOMPLAUNCHER
+        "ui.pad.test_title",   // UI_PAD_TEST_TITLE
+        "ui.pad.connected",   // UI_PAD_CONNECTED
+        "ui.pad.disconnected",   // UI_PAD_DISCONNECTED
+        "ui.pad.empty_hint",   // UI_PAD_EMPTY_HINT
+        "ui.pad.generic_badge",   // UI_PAD_GENERIC_BADGE
+        "ui.pad.slot_fmt",   // UI_PAD_SLOT_FMT
+        "ui.pad.deadzone_fmt",   // UI_PAD_DEADZONE_FMT
+        "ui.pad.test_rumble",   // UI_PAD_TEST_RUMBLE
+        "ui.pad.rumble_off",   // UI_PAD_RUMBLE_OFF
+        "ui.pad.no_rumble",   // UI_PAD_NO_RUMBLE
+        "ui.pad.raw_axes",   // UI_PAD_RAW_AXES
+        "ui.pad.raw_buttons",   // UI_PAD_RAW_BUTTONS
+        "ui.pad.inverted_tag",   // UI_PAD_INVERTED_TAG
     };
     return (unsigned)k < UI_KEY_COUNT ? keys[k] : "";
 }
@@ -1222,6 +1248,19 @@ static inline const char *ui_en_text(UiKey k) {
         "Star on GitHub",
         "Updates in RecompLauncher",
         "Managed",
+        "Controller test",
+        "Connected",
+        "No controller",
+        "Connect any controller to test buttons, sticks, triggers and dead zone live.",
+        "Generic HID",
+        "Slot %d",
+        "Dead zone L %d%% / R %d%%",
+        "Test rumble",
+        "Rumble off",
+        "No rumble",
+        "Axes",
+        "Buttons",
+        "R inverted",
     };
     return (unsigned)k < UI_KEY_COUNT ? en[k] : NULL;
 }
@@ -1618,6 +1657,19 @@ static inline const char *ui_es_text(UiKey k) {
         "Estrella en GitHub",
         "Actualiza en RecompLauncher",
         "Gestionado",
+        "Prueba de mando",
+        "Conectado",
+        "Sin mando",
+        "Conecta cualquier mando para probar botones, sticks, gatillos y zona muerta en tiempo real.",
+        "HID genérico",
+        "Ranura %d",
+        "Zona muerta I %d%% / D %d%%",
+        "Probar vibración",
+        "Sin vibración",
+        "No tiene motor",
+        "Ejes",
+        "Botones",
+        "R invertido",
     };
     return (unsigned)k < UI_KEY_COUNT ? es[k] : NULL;
 }
@@ -2014,6 +2066,19 @@ static inline const char *ui_fr_text(UiKey k) {
         "Étoile sur GitHub",
         "MAJ dans RecompLauncher",
         "Géré",
+        "Test de manette",
+        "Connecté",
+        "Sans manette",
+        "Connectez une manette pour tester boutons, sticks, gâchettes et zone morte en direct.",
+        "HID générique",
+        "Emplacement %d",
+        "Zone morte G %d%% / D %d%%",
+        "Tester la vibration",
+        "Vibration coupée",
+        "Pas de moteur",
+        "Axes",
+        "Boutons",
+        "R inversé",
     };
     return (unsigned)k < UI_KEY_COUNT ? fr[k] : NULL;
 }
@@ -2410,6 +2475,19 @@ static inline const char *ui_de_text(UiKey k) {
         "Stern auf GitHub",
         "Updates via RecompLauncher",
         "Verwaltet",
+        "Controller-Test",
+        "Verbunden",
+        "Kein Controller",
+        "Verbinde einen Controller, um Tasten, Sticks, Trigger und Totzone live zu testen.",
+        "HID generisch",
+        "Steckplatz %d",
+        "Totzone L %d%% / R %d%%",
+        "Vibration testen",
+        "Vibration aus",
+        "Kein Motor",
+        "Achsen",
+        "Tasten",
+        "R invertiert",
     };
     return (unsigned)k < UI_KEY_COUNT ? de[k] : NULL;
 }
@@ -2806,6 +2884,19 @@ static inline const char *ui_it_text(UiKey k) {
         "Stella su GitHub",
         "Aggiorna con RecompLauncher",
         "Gestito",
+        "Test controller",
+        "Connesso",
+        "Nessun controller",
+        "Collega un controller per provare pulsanti, stick, trigger e zona morta in tempo reale.",
+        "HID generico",
+        "Slot %d",
+        "Zona morta S %d%% / D %d%%",
+        "Prova vibrazione",
+        "Senza vibrazione",
+        "Nessun motore",
+        "Assi",
+        "Pulsanti",
+        "R invertito",
     };
     return (unsigned)k < UI_KEY_COUNT ? it[k] : NULL;
 }
@@ -3202,6 +3293,19 @@ static inline const char *ui_pt_br_text(UiKey k) {
         "Estrela no GitHub",
         "Atualiza no RecompLauncher",
         "Gerenciado",
+        "Teste de controle",
+        "Conectado",
+        "Sem controle",
+        "Conecte qualquer controle para testar botões, sticks, gatilhos e zona morta em tempo real.",
+        "HID genérico",
+        "Slot %d",
+        "Zona morta E %d%% / D %d%%",
+        "Testar vibração",
+        "Vibração desligada",
+        "Sem motor",
+        "Eixos",
+        "Botões",
+        "R invertido",
     };
     return (unsigned)k < UI_KEY_COUNT ? pt_br[k] : NULL;
 }

@@ -20,7 +20,7 @@ typedef struct {
 #define UI_SETTINGS_ROW_H 50.0f
 #define UI_SETTINGS_ROW_GAP 6.0f
 #define UI_SETTINGS_ROW_PITCH (UI_SETTINGS_ROW_H + UI_SETTINGS_ROW_GAP)
-#define UI_CONTROLS_NOTE_H 28.0f
+#define UI_CONTROLS_NOTE_H 32.0f
 
 static inline UiSettingsLayout ui_settings_layout(float card_x, float card_y, float card_w, float card_h,
                                                   int notice_lines) {
