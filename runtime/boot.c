@@ -179,7 +179,7 @@ void rt_write_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h)
     uint8_t *z = malloc(zn);
     if (!z) rt_fatal("boot: out of memory for the shot");
     if (compress2(z, &zn, raw, (uLong)raw_n, 6) != Z_OK) rt_fatal("boot: cannot compress the shot");
-    FILE *f = fopen(path, "wb");
+    FILE *f = plat_fopen(path, "wb");
     if (!f) rt_fatal("boot: cannot write %s", path);
     static const uint8_t sig[8] = {0x89, 'P', 'N', 'G', 13, 10, 26, 10};
     uint8_t ihdr[13] = {(uint8_t)(w >> 24), (uint8_t)(w >> 16), (uint8_t)(w >> 8), (uint8_t)w,

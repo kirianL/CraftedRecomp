@@ -3772,7 +3772,7 @@ static void pass_probe(VkExec *ex, const GfxShader *fs, int32_t count) {
             char path[512];
             snprintf(path, sizeof path, "%s/ub-f%llu-p%llu-%d-%d.bin", dir, (unsigned long long)f,
                      (unsigned long long)ex->pass_serial, st, k);
-            FILE *fp = fopen(path, "wb");
+            FILE *fp = plat_fopen(path, "wb");
             if (fp) fwrite(b, 1, u->size, fp), fclose(fp);
             free(b);
         }

@@ -1367,7 +1367,7 @@ static void crit_frame(RtThread *self, uint64_t frame) {
     if (frame < g_crit_hi) return;
     g_crit_on = 0;
     const char *path = cfg_get("CRAFTED_CRIT_OUT");
-    FILE *f = fopen(path && *path ? path : "crit.bin", "wb");
+    FILE *f = plat_fopen(path && *path ? path : "crit.bin", "wb");
     if (!f) {
         rt_log("crit: cannot write %s", path && *path ? path : "crit.bin");
         return;

@@ -188,7 +188,7 @@ static void cache_load(VkCtx *c) {
     cache_path_init();
     void *data = NULL;
     size_t size = 0;
-    FILE *f = P.cache_path[0] ? fopen(P.cache_path, "rb") : NULL;
+    FILE *f = P.cache_path[0] ? plat_fopen(P.cache_path, "rb") : NULL;
     if (f) {
         fseek(f, 0, SEEK_END);
         long len = ftell(f);
@@ -2108,7 +2108,7 @@ static void keys_flush(void) {
     K.pend = NULL, K.pend_n = K.pend_cap = 0;
     plat_mutex_unlock(&P.lock);
     if (n) {
-        FILE *f = fopen(K.path, K.header_ok ? "ab" : "wb");
+        FILE *f = plat_fopen(K.path, K.header_ok ? "ab" : "wb");
         int ok = f != NULL;
         if (ok && !K.header_ok) {
             KeysHeader h = {{'T', 'O', 'T', 'K', 'P', 'K', 'E', 'Y'}, KEYS_VERSION, sizeof(KeyRec)};
@@ -2131,7 +2131,7 @@ static void keys_open(void) {
     char *slash = strrchr(K.path, '\\'), *fslash = strrchr(K.path, '/');
     if (fslash > slash) slash = fslash;
     snprintf(slash ? slash + 1 : K.path, sizeof K.path - (size_t)(slash ? slash + 1 - K.path : 0), "pipeline-keys.bin");
-    FILE *f = fopen(K.path, "rb");
+    FILE *f = plat_fopen(K.path, "rb");
     if (!f) return;
     KeysHeader h;
     fseek(f, 0, SEEK_END);

@@ -920,7 +920,7 @@ static const uint8_t *font_data(Cpu *c, const char *fn, int64_t t) {
     if (!fonts.file[t]) {
         char dir[PLAT_PATH_MAX], path[PLAT_PATH_MAX + 64], lr[96];
         snprintf(path, sizeof path, "%s/%s", ov_shared_font_dir(dir, sizeof dir), font_files[t]);
-        FILE *f = fopen(path, "rb");
+        FILE *f = plat_fopen(path, "rb");
         if (!f)
             rt_fatal("nn::pl::%s(%lld) from %s: no shared font %s (needed for Chinese and Korean text); run "
                      "tools/extract_fonts.py --firmware <firmware NCA dir> or set CRAFTED_SHARED_FONTS", fn, (long long)t,

@@ -19,6 +19,7 @@
 
 #include "cfg.h"
 #include "platform.h"
+#include "win32_path.h"
 
 // Hybrid laptops: the drivers read these exports of the executable when it starts and run it on the dedicated GPU.
 // NVIDIA Optimus can otherwise hide its GPU from a program it put on the integrated one, whatever the Windows and NVIDIA
@@ -500,18 +501,50 @@ static int widen(const char *s, wchar_t *w, int cap) {
     return n;
 }
 
-#define WPATH 2048
+#define WPATH 4096
+
+// Converts a UTF-8 filesystem path to a canonical UTF-16 path with \\?\ or \\?\UNC\ when length >= 240.
+static int widen_path(const char *path, wchar_t *out, int cap) {
+    if (!path || !*path || !out || cap <= 1) return 0;
+    wchar_t raw[WPATH];
+    if (!widen(path, raw, WPATH)) return 0;
+    if (plat_win32_is_ext_or_dev(raw)) {
+        size_t len = wcslen(raw);
+        if (len + 1 > (size_t)cap) { out[0] = 0; return 0; }
+        wmemcpy(out, raw, len + 1);
+        return (int)(len + 1);
+    }
+    for (wchar_t *q = raw; *q; q++)
+        if (*q == L'/') *q = L'\\';
+    wchar_t full[WPATH];
+    DWORD n = GetFullPathNameW(raw, WPATH, full, NULL);
+    const wchar_t *src = (n > 0 && n < WPATH) ? full : raw;
+    return plat_win32_format_ext_path(src, out, cap);
+}
+
+static void strip_trailing_sep(wchar_t *p) {
+    size_t root = plat_win32_root_prefix_len(p);
+    size_t len = wcslen(p);
+    while (len > root && (p[len - 1] == L'\\' || p[len - 1] == L'/')) p[--len] = 0;
+}
+
+FILE *plat_fopen(const char *path, const char *mode) {
+    if (!path || !mode) return NULL;
+    wchar_t wpath[WPATH], wmode[16];
+    if (!widen_path(path, wpath, WPATH) || !widen(mode, wmode, 16)) return NULL;
+    return _wfopen(wpath, wmode);
+}
 
 int plat_file_exists(const char *path) {
     wchar_t w[WPATH];
-    if (!widen(path, w, WPATH)) return 0;
+    if (!widen_path(path, w, WPATH)) return 0;
     DWORD a = GetFileAttributesW(w);
     return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
 int plat_dir_exists(const char *path) {
     wchar_t w[WPATH];
-    if (!widen(path, w, WPATH)) return 0;
+    if (!widen_path(path, w, WPATH)) return 0;
     DWORD a = GetFileAttributesW(w);
     return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
 }
@@ -519,6 +552,8 @@ int plat_dir_exists(const char *path) {
 int plat_full_path(const char *path, char *out, size_t cap) {
     wchar_t w[WPATH], full[WPATH];
     if (!widen(path, w, WPATH)) return 0;
+    for (wchar_t *q = w; *q; q++)
+        if (*q == L'/') *q = L'\\';
     DWORD n = GetFullPathNameW(w, WPATH, full, NULL);
     if (!n || n >= WPATH) return 0;
     return WideCharToMultiByte(CP_UTF8, 0, full, -1, out, (int)cap, NULL, NULL) != 0;
@@ -526,8 +561,9 @@ int plat_full_path(const char *path, char *out, size_t cap) {
 
 void plat_file_mkdir_p(const char *path) {
     wchar_t tmp[WPATH];
-    if (!widen(path, tmp, WPATH)) return;
-    for (wchar_t *p = tmp + 1; *p; p++) {
+    if (!widen_path(path, tmp, WPATH)) return;
+    size_t start = plat_win32_root_prefix_len(tmp);
+    for (wchar_t *p = tmp + start; *p; p++) {
         if (*p == L'\\' || *p == L'/') {
             wchar_t c = *p;
             *p = 0;
@@ -540,7 +576,7 @@ void plat_file_mkdir_p(const char *path) {
 
 uint8_t *plat_file_read(const char *path, uint64_t *size) {
     wchar_t w[WPATH];
-    if (!widen(path, w, WPATH)) return NULL;
+    if (!widen_path(path, w, WPATH)) return NULL;
     HANDLE h = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
                            FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) return NULL;
@@ -564,7 +600,7 @@ uint8_t *plat_file_read(const char *path, uint64_t *size) {
 
 int plat_file_write(const char *path, const void *data, size_t n) {
     wchar_t w[WPATH];
-    if (!widen(path, w, WPATH)) return 0;
+    if (!widen_path(path, w, WPATH)) return 0;
     HANDLE h = CreateFileW(w, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) return 0;
     DWORD put = 0;
@@ -575,7 +611,7 @@ int plat_file_write(const char *path, const void *data, size_t n) {
 
 PlatAppend *plat_append_open(const char *path) {
     wchar_t w[WPATH];
-    if (!widen(path, w, WPATH)) return NULL;
+    if (!widen_path(path, w, WPATH)) return NULL;
     HANDLE h = CreateFileW(w, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, CREATE_ALWAYS,
                            FILE_ATTRIBUTE_NORMAL, NULL);
     return h == INVALID_HANDLE_VALUE ? NULL : (PlatAppend *)h;
@@ -590,7 +626,7 @@ int plat_append_write(PlatAppend *f, const void *data, size_t n) {
 
 int plat_file_replace(const char *from, const char *to) {
     wchar_t a[WPATH], b[WPATH];
-    if (!widen(from, a, WPATH) || !widen(to, b, WPATH)) return 0;
+    if (!widen_path(from, a, WPATH) || !widen_path(to, b, WPATH)) return 0;
     return MoveFileExW(a, b, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
 }
 
@@ -598,7 +634,7 @@ int plat_file_write_atomic(const char *path, const void *data, size_t n) {
     char tmp[WPATH + 48];
     wchar_t a[WPATH], b[WPATH];
     int len = snprintf(tmp, sizeof tmp, "%s.%u.%u.tmp", path, (unsigned)GetCurrentProcessId(), (unsigned)GetCurrentThreadId());
-    if (len < 0 || len >= (int)sizeof tmp || !widen(tmp, a, WPATH) || !widen(path, b, WPATH)) return 0;
+    if (len < 0 || len >= (int)sizeof tmp || !widen_path(tmp, a, WPATH) || !widen_path(path, b, WPATH)) return 0;
     HANDLE h = CreateFileW(a, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) return 0;
     DWORD put = 0;
@@ -612,7 +648,7 @@ int plat_file_write_atomic(const char *path, const void *data, size_t n) {
 // Caches only: no FlushFileBuffers and no MOVEFILE_WRITE_THROUGH (platform.h).
 int plat_file_replace_fast(const char *from, const char *to) {
     wchar_t a[WPATH], b[WPATH];
-    if (!widen(from, a, WPATH) || !widen(to, b, WPATH)) return 0;
+    if (!widen_path(from, a, WPATH) || !widen_path(to, b, WPATH)) return 0;
     return MoveFileExW(a, b, MOVEFILE_REPLACE_EXISTING) != 0;
 }
 
@@ -620,7 +656,7 @@ int plat_file_write_atomic_fast(const char *path, const void *data, size_t n) {
     char tmp[WPATH + 48];
     wchar_t a[WPATH], b[WPATH];
     int len = snprintf(tmp, sizeof tmp, "%s.%u.%u.tmp", path, (unsigned)GetCurrentProcessId(), (unsigned)GetCurrentThreadId());
-    if (len < 0 || len >= (int)sizeof tmp || !widen(tmp, a, WPATH) || !widen(path, b, WPATH)) return 0;
+    if (len < 0 || len >= (int)sizeof tmp || !widen_path(tmp, a, WPATH) || !widen_path(path, b, WPATH)) return 0;
     HANDLE h = CreateFileW(a, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) return 0;
     DWORD put = 0;
@@ -633,7 +669,7 @@ int plat_file_write_atomic_fast(const char *path, const void *data, size_t n) {
 
 int plat_file_flush(const char *path) {
     wchar_t w[WPATH];
-    if (!widen(path, w, WPATH)) return 0;
+    if (!widen_path(path, w, WPATH)) return 0;
     HANDLE h = CreateFileW(w, GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     if (h == INVALID_HANDLE_VALUE) return 0;
     int ok = FlushFileBuffers(h) != 0;
@@ -645,12 +681,12 @@ int plat_file_sync(FILE *f) { return !fflush(f) && !_commit(_fileno(f)); }
 
 void plat_file_delete(const char *path) {
     wchar_t w[WPATH];
-    if (widen(path, w, WPATH)) DeleteFileW(w);
+    if (widen_path(path, w, WPATH)) DeleteFileW(w);
 }
 
 int plat_file_truncate(const char *path, uint64_t size) {
     wchar_t w[WPATH];
-    if (!widen(path, w, WPATH)) return 0;
+    if (!widen_path(path, w, WPATH)) return 0;
     HANDLE h = CreateFileW(w, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
     if (h == INVALID_HANDLE_VALUE) return 0;
     LARGE_INTEGER at = {.QuadPart = (LONGLONG)size};
@@ -662,13 +698,13 @@ int plat_file_truncate(const char *path, uint64_t size) {
 int64_t plat_file_size(const char *path) {
     wchar_t w[WPATH];
     WIN32_FILE_ATTRIBUTE_DATA d;
-    if (!widen(path, w, WPATH) || !GetFileAttributesExW(w, GetFileExInfoStandard, &d)) return -1;
+    if (!widen_path(path, w, WPATH) || !GetFileAttributesExW(w, GetFileExInfoStandard, &d)) return -1;
     return (int64_t)(((uint64_t)d.nFileSizeHigh << 32) | d.nFileSizeLow);
 }
 
 int plat_file_set_readonly(const char *path, int on) {
     wchar_t w[WPATH];
-    if (!widen(path, w, WPATH)) return 0;
+    if (!widen_path(path, w, WPATH)) return 0;
     DWORD a = GetFileAttributesW(w);
     if (a == INVALID_FILE_ATTRIBUTES) return 0;
     return SetFileAttributesW(w, on ? a | FILE_ATTRIBUTE_READONLY : a & ~(DWORD)FILE_ATTRIBUTE_READONLY) != 0;
@@ -676,7 +712,8 @@ int plat_file_set_readonly(const char *path, int on) {
 
 int plat_file_list(const char *dir, const char *ext, int (*cb)(const char *name, void *ctx), void *ctx) {
     wchar_t wd[WPATH], we[64], pat[WPATH + 64];
-    if (!widen(dir, wd, WPATH) || !widen(ext, we, 64)) return 0;
+    if (!widen_path(dir, wd, WPATH) || !widen(ext, we, 64)) return 0;
+    strip_trailing_sep(wd);
     swprintf(pat, WPATH + 64, L"%ls\\*%ls", wd, we);
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW(pat, &fd);
@@ -1128,7 +1165,7 @@ int plat_random(void *out, size_t n) {
 // reads on one handle do not share the file pointer or the event.
 PlatFile *plat_file_open(const char *path) {
     wchar_t w[WPATH];
-    if (!widen(path, w, WPATH)) return NULL;
+    if (!widen_path(path, w, WPATH)) return NULL;
     HANDLE h = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
                            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, NULL);
     return h == INVALID_HANDLE_VALUE ? NULL : (PlatFile *)h;
@@ -1136,7 +1173,7 @@ PlatFile *plat_file_open(const char *path) {
 
 PlatFile *plat_file_open_unbuffered(const char *path) {
     wchar_t w[WPATH];
-    if (!widen(path, w, WPATH)) return NULL;
+    if (!widen_path(path, w, WPATH)) return NULL;
     HANDLE h = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
                            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED | FILE_FLAG_NO_BUFFERING, NULL);
     return h == INVALID_HANDLE_VALUE ? NULL : (PlatFile *)h;
@@ -1207,7 +1244,7 @@ static int fs_kind_of(const WIN32_FIND_DATAW *fd) {
 
 int plat_fs_kind(const char *path) {
     wchar_t w[WPATH];
-    if (!widen(path, w, WPATH)) return PLAT_FS_MISSING;
+    if (!widen_path(path, w, WPATH)) return PLAT_FS_MISSING;
     DWORD a = GetFileAttributesW(w);
     if (a == INVALID_FILE_ATTRIBUTES) return PLAT_FS_MISSING;
     if (!(a & FILE_ATTRIBUTE_REPARSE_POINT)) return a & FILE_ATTRIBUTE_DIRECTORY ? PLAT_FS_DIR : PLAT_FS_FILE;
@@ -1222,13 +1259,13 @@ int plat_fs_kind(const char *path) {
 
 int plat_fs_mkdir(const char *path) {
     wchar_t w[WPATH];
-    if (!widen(path, w, WPATH)) return PLAT_FS_ERROR;
+    if (!widen_path(path, w, WPATH)) return PLAT_FS_ERROR;
     return CreateDirectoryW(w, NULL) ? PLAT_FS_OK : fs_err(GetLastError());
 }
 
 int plat_fs_rmdir(const char *path) {
     wchar_t w[WPATH];
-    if (!widen(path, w, WPATH)) return PLAT_FS_ERROR;
+    if (!widen_path(path, w, WPATH)) return PLAT_FS_ERROR;
     if (RemoveDirectoryW(w)) return PLAT_FS_OK;
     DWORD e = GetLastError(), a = GetFileAttributesW(w);
     if (e == ERROR_ACCESS_DENIED && a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_READONLY)) {
@@ -1242,7 +1279,7 @@ int plat_fs_rmdir(const char *path) {
 
 int plat_fs_unlink(const char *path) {
     wchar_t w[WPATH];
-    if (!widen(path, w, WPATH)) return PLAT_FS_ERROR;
+    if (!widen_path(path, w, WPATH)) return PLAT_FS_ERROR;
     DWORD a = GetFileAttributesW(w);
     if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_READONLY))
         SetFileAttributesW(w, a & ~(DWORD)FILE_ATTRIBUTE_READONLY);
@@ -1251,19 +1288,19 @@ int plat_fs_unlink(const char *path) {
 
 int plat_fs_rename(const char *from, const char *to, int durable) {
     wchar_t a[WPATH], b[WPATH];
-    if (!widen(from, a, WPATH) || !widen(to, b, WPATH)) return PLAT_FS_ERROR;
+    if (!widen_path(from, a, WPATH) || !widen_path(to, b, WPATH)) return PLAT_FS_ERROR;
     return MoveFileExW(a, b, durable ? MOVEFILE_WRITE_THROUGH : 0) ? PLAT_FS_OK : fs_err(GetLastError());
 }
 
 int plat_fs_link(const char *existing, const char *path) {
     wchar_t a[WPATH], b[WPATH];
-    if (!widen(existing, a, WPATH) || !widen(path, b, WPATH)) return PLAT_FS_ERROR;
+    if (!widen_path(existing, a, WPATH) || !widen_path(path, b, WPATH)) return PLAT_FS_ERROR;
     return CreateHardLinkW(b, a, NULL) ? PLAT_FS_OK : fs_err(GetLastError());
 }
 
 int plat_fs_links(const char *path) {
     wchar_t w[WPATH];
-    if (!widen(path, w, WPATH)) return 0;
+    if (!widen_path(path, w, WPATH)) return 0;
     HANDLE f = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     BY_HANDLE_FILE_INFORMATION fi;
     int links = f != INVALID_HANDLE_VALUE && GetFileInformationByHandle(f, &fi) ? (int)fi.nNumberOfLinks : 0;
@@ -1274,7 +1311,7 @@ int plat_fs_links(const char *path) {
 // NTFS journals directory entries; flushing the directory handle is as far as Windows goes.
 void plat_fs_sync_dir(const char *path) {
     wchar_t w[WPATH];
-    if (!widen(path, w, WPATH)) return;
+    if (!widen_path(path, w, WPATH)) return;
     HANDLE h = CreateFileW(w, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
                            OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
     if (h != INVALID_HANDLE_VALUE) {
@@ -1335,9 +1372,8 @@ void plat_fs_busy_reason(const char *dir, char *out, size_t cap) {
     if (!cap) return;
     *out = 0;
     wchar_t w[WPATH];
-    if (!widen(dir, w, WPATH)) return;
-    for (wchar_t *q = w; *q; q++)
-        if (*q == L'/') *q = L'\\';
+    if (!widen_path(dir, w, WPATH)) return;
+    strip_trailing_sep(w);
     // a rename needs DELETE access to the directory: a folder made by an elevated run can refuse it
     HANDLE h = CreateFileW(w, DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
                            FILE_FLAG_BACKUP_SEMANTICS, NULL);
@@ -1373,7 +1409,8 @@ void plat_fs_busy_reason(const char *dir, char *out, size_t cap) {
 
 int plat_fs_list(const char *dir, int (*cb)(const char *name, int kind, uint64_t size, void *ctx), void *ctx) {
     wchar_t wd[WPATH], pat[WPATH + 4];
-    if (!widen(dir, wd, WPATH)) return PLAT_FS_ERROR;
+    if (!widen_path(dir, wd, WPATH)) return PLAT_FS_ERROR;
+    strip_trailing_sep(wd);
     swprintf(pat, WPATH + 4, L"%ls\\*", wd);
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW(pat, &fd);
@@ -1391,7 +1428,7 @@ int plat_fs_list(const char *dir, int (*cb)(const char *name, int kind, uint64_t
 
 static PlatFile *fs_open(const char *path, DWORD access, DWORD share, DWORD how, int *err) {
     wchar_t w[WPATH];
-    if (!widen(path, w, WPATH)) {
+    if (!widen_path(path, w, WPATH)) {
         if (err) *err = PLAT_FS_ERROR;
         return NULL;
     }

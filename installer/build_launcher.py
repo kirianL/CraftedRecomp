@@ -7,6 +7,7 @@ Standard library only.
 
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -85,6 +86,20 @@ def resource_compiler() -> tuple[str | None, Path | None]:
     return None, None
 
 
+def version_rc_header(version: str, desc: str, orig: str, internal: str) -> str:
+    nums = [int(x) for x in re.findall(r"\d+", version)[:4]]
+    while len(nums) < 4:
+        nums.append(0)
+    csv = ",".join(str(x) for x in nums)
+    return (
+        f'#define CRAFTED_VER_CSV {csv}\n'
+        f'#define CRAFTED_VER_STR "{version}"\n'
+        f'#define CRAFTED_RC_DESC "{desc}"\n'
+        f'#define CRAFTED_RC_ORIG "{orig}"\n'
+        f'#define CRAFTED_RC_INTERNAL "{internal}"\n'
+    )
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", type=Path, default=ROOT / "build" / "launcher" / "bin")
@@ -101,24 +116,33 @@ def main() -> None:
     exe = out / launcher_name(win=True)
     extra: list[str] = []
     res: Path | None = None
+    ver_h: Path | None = None
     rc = SRC / "app.rc"
     if rc.is_file():
         kind, rc_tool = resource_compiler()
         if not rc_tool:
             sys.exit("cannot embed the launcher icon: llvm-windres or Windows SDK rc.exe not found")
+        ver_h = out / "ver_rc.h"
+        ver_h.write_text(
+            version_rc_header(a.version, "CraftedRecomp Launcher", "CraftedRecomp.exe", "CraftedRecomp"),
+            encoding="utf-8", newline="\n",
+        )
         res = out / "app.res"
         if kind == "windres":
-            rc_cmd = [str(rc_tool), "-I", str(SRC), str(rc), "-O", "coff", "-o", str(res)]
+            rc_cmd = [str(rc_tool), "-I", str(out), "-I", str(SRC), str(rc), "-O", "coff", "-o", str(res)]
         else:
-            rc_cmd = [str(rc_tool), "/nologo", "/fo", str(res), rc.name]
+            rc_cmd = [str(rc_tool), "/nologo", "/I", str(out), "/fo", str(res), rc.name]
         print(" ".join(rc_cmd), flush=True)
         if subprocess.run(rc_cmd, cwd=str(SRC)).returncode:
+            if ver_h.is_file():
+                ver_h.unlink()
             sys.exit("the launcher resource file did not compile")
         extra.append(str(res))
     cmd = [cc, "-std=gnu11", "-O2", "-g0", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-missing-field-initializers",
            "-D_WIN32_WINNT=0x0A00", "-DUNICODE", f'-DCRAFTED_VERSION="{a.version}"', f'-DCRAFTED_REPO="{a.repo}"',
            "-DSETTINGS_TABLE_ONLY",
-           "-idirafter", str(CLANG64 / "include"), "-fuse-ld=lld", "-L", str(CLANG64 / "lib"),
+           "-idirafter", str(CLANG64 / "include"), "-fuse-ld=lld", "-Wl,--no-insert-timestamp",
+           "-L", str(CLANG64 / "lib"),
            *sources(), *extra, "-o", str(exe),
            "-lSDL3", "-l:libz.a", "-lwinhttp", "-ladvapi32", "-lshell32", "-lole32", "-luser32", "-l:libwinpthread.a",
            "-static-libgcc", "-mconsole" if a.console else "-mwindows"]
@@ -126,6 +150,8 @@ def main() -> None:
     rc_exit = subprocess.run(cmd).returncode
     if res and res.is_file():
         res.unlink()
+    if ver_h and ver_h.is_file():
+        ver_h.unlink()
     if rc_exit:
         sys.exit("the launcher did not build")
     for dll in DLLS:

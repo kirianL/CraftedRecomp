@@ -1252,7 +1252,7 @@ int vk_present_captured(const uint8_t **px, int *w, int *h, VkFormat *fmt) {
 // The captured swapchain image as a PNG, RGBA with opaque alpha (gfx_present_shot).
 static void save_capture(const char *path) {
     if (cfg_get("CRAFTED_SHOT_RAW")) {   // tests: raw BGRA frames, no PNG encode cost
-        FILE *f = fopen(path, "wb");
+        FILE *f = plat_fopen(path, "wb");
         if (f) {
             int wh[2] = {g_cap_w, g_cap_h};
             fwrite(wh, sizeof wh, 1, f);

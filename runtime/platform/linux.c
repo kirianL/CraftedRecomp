@@ -635,6 +635,10 @@ void plat_cond_broadcast(PlatCond *c) {
 
 // ---- files
 
+FILE *plat_fopen(const char *path, const char *mode) {
+    return (!path || !mode) ? NULL : fopen(path, mode);
+}
+
 int plat_file_exists(const char *path) {
     struct stat st;
     return !stat(path, &st) && !S_ISDIR(st.st_mode);

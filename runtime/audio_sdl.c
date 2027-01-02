@@ -524,7 +524,7 @@ int audio_dump_on(void) {
         plat_mutex_init(&D.lock);
         const char *path = cfg_get("CRAFTED_AUDIO_DUMP");
         if (path) {
-            D.f = fopen(path, "wb");
+            D.f = plat_fopen(path, "wb");
             if (!D.f) rt_log("audio: cannot write the dump %s", path);
             else rt_log("audio: dumping the output to %s", path);
         }

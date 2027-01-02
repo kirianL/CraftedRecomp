@@ -85,7 +85,7 @@ GEN_FLAGS = ['-O1', '-fno-strict-aliasing', '-Wno-return-type', '-Wno-unused-lab
 RT_FLAGS = ['-O2', '-Wall', '-Wno-unused-function', '-fno-strict-aliasing', '-march=x86-64-v3', '-std=gnu11']
 if WIN:
     RT_FLAGS.append('-D_WIN32_WINNT=0x0A00')   # Windows 10 APIs (CPU sets, stack limits); llvm-mingw defaults lower
-LINK_FLAGS = ['-fuse-ld=lld'] + (['-Wl,--stack,8388608'] if WIN else ['-pthread'])
+LINK_FLAGS = ['-fuse-ld=lld'] + (['-Wl,--stack,8388608', '-Wl,--no-insert-timestamp'] if WIN else ['-pthread'])
 CXX_FLAGS = ['-O2', '-march=x86-64-v3', '-std=c++17', '-Wno-nullability-completeness']   # vk_vma.cpp, vk_fsr3.cpp, the FidelityFX SDK
 if WIN:
     RT_FLAGS += ['-idirafter', str(CLANG64 / 'include'), '-idirafter', str(CLANG64 / 'include' / 'vma')]
@@ -248,7 +248,72 @@ def write_if_changed(path, text):
         path.write_text(text, encoding='utf-8')
 
 
-def ninja_file(gen, out, mods, depth, cc, cxx, runtime_only, defines=()):
+def resource_compiler():
+    """Toolchain llvm-windres first, then the Windows SDK rc.exe."""
+    for name in ('llvm-windres.exe', 'llvm-windres'):
+        p = CLANG64 / 'bin' / name
+        if p.is_file():
+            return 'windres', p
+    w = shutil.which('llvm-windres')
+    if w:
+        return 'windres', Path(w)
+    sdk = Path(os.environ.get('ProgramFiles(x86)', r'C:\Program Files (x86)')) / 'Windows Kits' / '10' / 'bin'
+    choices = []
+    if sdk.is_dir():
+        for d in sdk.iterdir():
+            exe = d / 'x64' / 'rc.exe'
+            if exe.is_file():
+                try:
+                    key = tuple(int(x) for x in d.name.split('.'))
+                except ValueError:
+                    key = (0,)
+                choices.append((key, exe))
+    if choices:
+        return 'rc', max(choices, key=lambda x: x[0])[1]
+    w = shutil.which('rc.exe')
+    if w:
+        return 'rc', Path(w)
+    return None, None
+
+
+def version_rc_header(version, desc, orig, internal):
+    import re
+    nums = [int(x) for x in re.findall(r'\d+', version)[:4]]
+    while len(nums) < 4:
+        nums.append(0)
+    csv = ','.join(str(x) for x in nums)
+    return (
+        f'#define CRAFTED_VER_CSV {csv}\n'
+        f'#define CRAFTED_VER_STR "{version}"\n'
+        f'#define CRAFTED_RC_DESC "{desc}"\n'
+        f'#define CRAFTED_RC_ORIG "{orig}"\n'
+        f'#define CRAFTED_RC_INTERNAL "{internal}"\n'
+    )
+
+
+def compile_game_res(out):
+    """Compile runtime/platform/game.rc into out/game.res on Windows if a resource compiler is available."""
+    rc_file = RUNTIME / 'platform' / 'game.rc'
+    if not WIN or not rc_file.is_file():
+        return None
+    kind, rc_tool = resource_compiler()
+    if not rc_tool:
+        print('build: note: llvm-windres / rc.exe not found; skipping Windows manifest/version resource', flush=True)
+        return None
+    version = (ROOT / 'VERSION').read_text(encoding='utf-8').strip() if (ROOT / 'VERSION').is_file() else '0.0.0'
+    write_if_changed(out / 'ver_rc.h', version_rc_header(version, 'CraftedRecomp Game Runtime', EXE, 'yoshi_game'))
+    res = out / 'game.res'
+    if kind == 'windres':
+        cmd = [str(rc_tool), '-I', str(out), '-I', str(rc_file.parent), str(rc_file), '-O', 'coff', '-o', str(res)]
+    else:
+        cmd = [str(rc_tool), '/nologo', '/I', str(out), '/fo', str(res), rc_file.name]
+    r = subprocess.run(cmd, cwd=str(rc_file.parent))
+    if r.returncode:
+        sys.exit('build: failed to compile runtime/platform/game.rc')
+    return res
+
+
+def ninja_file(gen, out, mods, depth, cc, cxx, runtime_only, defines=(), extra_link=()):
     inc = f'-I {cmd_path(RUNTIME)} -I {cmd_path(gen)}'
     defs = ' '.join(cmd_path(d) for d in defines)
     lines = [
@@ -291,7 +356,7 @@ def ninja_file(gen, out, mods, depth, cc, cxx, runtime_only, defines=()):
         rule = 'cxx_ffx' if src.is_relative_to(FFX) else 'cxx_rt' if src.suffix == '.cpp' else 'cc_rt'
         lines.append(f'build {ninja_path(o)}: {rule} {ninja_path(src)}')
         rt_objs.append(o)
-    every = gen_objs + rt_objs
+    every = gen_objs + rt_objs + list(extra_link)
     lines.append('build runtime: phony ' + ' '.join(ninja_path(o) for o in rt_objs))
     if runtime_only:
         lines += ['default runtime', '']
@@ -458,8 +523,10 @@ def main():
     stale = stale_shaders(RUNTIME)
     if stale:
         sys.exit(f'{stale[0]}: its SPIR-V header no longer matches; run python tools/build_shaders.py')
+    res = compile_game_res(out) if not args.runtime_only else None
+    extra_link = [res] if res is not None else []
     write_if_changed(out / 'build.ninja', ninja_file(gen_for_inc, out, mods, jobs, cc, cxx, args.runtime_only,
-                                                      defines))
+                                                      defines, extra_link))
     cmd = [tool('ninja'), '-C', str(out), '-j', str(max(jobs, cpus))]
     if args.keep_going:
         cmd += ['-k', '0']

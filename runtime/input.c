@@ -1394,7 +1394,7 @@ static int script_slot_prefix(const char *s, char **rest) {
 }
 
 void input_script_load(const char *path) {
-    FILE *f = fopen(path, "r");
+    FILE *f = plat_fopen(path, "r");
     if (!f) rt_fatal("input: cannot open the input script %s", path);
     char buf[512];
     int ln = 0, cap = 0;

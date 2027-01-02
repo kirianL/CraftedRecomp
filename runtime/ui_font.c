@@ -207,7 +207,7 @@ static uint32_t glyph_index(const Face *f, uint32_t cp) {
 }
 
 static int face_open(Face *f, const char *path) {
-    FILE *fp = fopen(path, "rb");
+    FILE *fp = plat_fopen(path, "rb");
     if (!fp) return 0;
     fseek(fp, 0, SEEK_END);
     long n = ftell(fp);

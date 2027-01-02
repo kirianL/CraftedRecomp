@@ -284,6 +284,7 @@ int plat_run_self(const char *env_name, const char *env_value, char *out, size_t
 int plat_random(void *out, size_t n);     // cryptographically random bytes; 1 on success
 
 // ---- files. Paths are UTF-8 with either separator; each implementation converts to what the OS wants.
+FILE *plat_fopen(const char *path, const char *mode);     // fopen with a UTF-8 path (extended-length safe on Windows)
 int plat_file_exists(const char *path);                   // 1 for a file (not a directory)
 int plat_dir_exists(const char *path);                    // 1 for a directory
 // path made absolute against the working directory (not resolved further); 0 when it does not fit cap.

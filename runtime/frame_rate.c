@@ -130,7 +130,12 @@ static int game_profile_parse_build_id(const uint8_t *hdr, size_t len, char out[
 
 // Reads only the header of exefs/main (path) and extracts its NSO0 Build ID.
 static int game_profile_read_build_id(const char *path, char out[65]) {
+#ifdef CRAFTED_GAME_PROFILE_TEST
     FILE *f = fopen(path, "rb");
+#else
+    extern FILE *plat_fopen(const char *path, const char *mode);
+    FILE *f = plat_fopen(path, "rb");
+#endif
     if (!f) return -1;
     uint8_t hdr[0x60];
     size_t n = fread(hdr, 1, sizeof hdr, f);
