@@ -505,6 +505,8 @@ void plat_sleep_ns(uint64_t ns) {
     while (plat_now_ns() < end) sched_yield();
 }
 
+int plat_wait_is_high_res(void) { return 1; }
+
 void plat_wait_ns(uint64_t ns) {
     struct timespec ts = {(time_t)(ns / 1000000000u), (long)(ns % 1000000000u)};
     while (nanosleep(&ts, &ts) == -1 && errno == EINTR) {}

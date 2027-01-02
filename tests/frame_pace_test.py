@@ -90,6 +90,44 @@ int main(void) {
     p = fr_present_period_ns(25.0, 2, 60, 1, &thz);
     check("legacy 25 Hz iv=2 kept at 25 Hz", p == 40000000ull && near(thz, 25.0, 1e-6));
 
+    // Low VRAM override parsing and UMA auto-selection.
+    check("low vram parse auto",
+          fr_low_vram_parse_override(NULL) == -1 && fr_low_vram_parse_override("") == -1 &&
+          fr_low_vram_parse_override("auto") == -1 && fr_low_vram_parse_override("AUTO") == -1);
+    check("low vram parse off/on",
+          fr_low_vram_parse_override("0") == 0 && fr_low_vram_parse_override("off") == 0 &&
+          fr_low_vram_parse_override("false") == 0 && fr_low_vram_parse_override("no") == 0 &&
+          fr_low_vram_parse_override("1") == 1 && fr_low_vram_parse_override("on") == 1 &&
+          fr_low_vram_parse_override("true") == 1 && fr_low_vram_parse_override("yes") == 1);
+
+    const uint64_t thr = (uint64_t)3840 << 20;
+    const char *why = NULL;
+    check("discrete 4 GiB skips low vram",
+          fr_low_vram_should_enable((uint64_t)4096 << 20, thr, 0, 0, -1, &why) == 0);
+    check("discrete 3 GiB enables low vram",
+          fr_low_vram_should_enable((uint64_t)3072 << 20, thr, 0, 0, -1, &why) == 1);
+    check("UMA 8 GiB enables low vram",
+          fr_low_vram_should_enable((uint64_t)8192 << 20, thr, 1, 0, -1, &why) == 1);
+    check("UMA with manual keys preserves settings",
+          fr_low_vram_should_enable((uint64_t)8192 << 20, thr, 1, 1, -1, &why) == 0);
+    check("UMA with CRAFTED_LOW_VRAM=0 disables",
+          fr_low_vram_should_enable((uint64_t)8192 << 20, thr, 1, 0, 0, &why) == 0);
+    check("discrete 4 GiB with CRAFTED_LOW_VRAM=1 forces",
+          fr_low_vram_should_enable((uint64_t)4096 << 20, thr, 0, 0, 1, &why) == 1);
+
+    // High-res wait plan (trimmed spin tail).
+    uint64_t w = 0;
+    check("wait plan 4T high-res 1ms -> 950us",
+          fr_pace_wait_plan(1000000ull, 4, 1, &w) == 1 && w == 950000ull);
+    check("wait plan 12T high-res 1ms -> 920us",
+          fr_pace_wait_plan(1000000ull, 12, 1, &w) == 1 && w == 920000ull);
+    check("wait plan high-res tiny -> spin only",
+          fr_pace_wait_plan(120000ull, 4, 1, &w) == 0 && w == 0ull);
+    check("wait plan fallback 3ms -> 2ms",
+          fr_pace_wait_plan(3000000ull, 4, 0, &w) == 1 && w == 2000000ull);
+    check("wait plan fallback 1ms -> spin only",
+          fr_pace_wait_plan(1000000ull, 4, 0, &w) == 0 && w == 0ull);
+
     return failures ? 1 : 0;
 }
 """

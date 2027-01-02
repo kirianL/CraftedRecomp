@@ -16,6 +16,7 @@
 #include <string.h>
 
 #include "cfg.h"
+#include "frame_pace.h"
 #include "gfx.h"
 #include "host.h"
 #include "nvn_api.h"
@@ -778,24 +779,28 @@ static uint64_t device_local_budget_bytes(const VkCtx *c) {
 // even with a WDDM budget near 3.3-3.5 GiB) is not below the line, so it keeps its normal defaults.
 #define LOW_VRAM_HEAP_MAX ((uint64_t)3840 << 20)
 static volatile int32_t low_vram_profile;
+static const char *volatile low_vram_reason_str = "not initialized";
 
 int vk_mem_low_vram_profile(void) { return __atomic_load_n(&low_vram_profile, __ATOMIC_RELAXED); }
+const char *vk_mem_low_vram_reason(void) { return __atomic_load_n(&low_vram_reason_str, __ATOMIC_ACQUIRE); }
 
 static const char *const low_vram_keys[] = {
     "CRAFTED_SCENE_SCALE", "CRAFTED_UPSCALER", "CRAFTED_AA", "CRAFTED_DOF",
     "CRAFTED_SHADOWS", "CRAFTED_BLOOM", "CRAFTED_DYNAMIC_RES",
 };
 
-// vk_device.c calls this after the logical device exists. Sets the Low VRAM profile as runtime overrides only (never
-// writes settings.ini), and only when the user has not saved or set any of the graphics settings explicitly.
+// vk_device.c calls this after the logical device exists (and after vk_mem_class_log sets UMA classification).
+// Sets the Low VRAM profile as runtime overrides only (never writes settings.ini), unless manual graphics settings
+// exist or CRAFTED_LOW_VRAM=0 disables it.
 void vk_mem_low_vram_init(void) {
     VkCtx *c = vk_ctx();
     if (!c) return;
     uint64_t heap = device_local_heap_bytes(c), budget = device_local_budget_bytes(c), cap = vram_test_cap();
     if (cap) heap = budget = cap;   // the test override replaces both the detected heap and the budget
-    rt_log("vram: device-local heap %llu MiB, budget %llu MiB (%s)", (unsigned long long)(heap >> 20),
-           (unsigned long long)(budget >> 20), c->props.deviceName);
-    if (heap >= LOW_VRAM_HEAP_MAX) return;
+    int uma = vk_mem_uma();
+    int ovr = fr_low_vram_parse_override(cfg_get("CRAFTED_LOW_VRAM"));
+    rt_log("vram: device-local heap %llu MiB, budget %llu MiB, uma=%d (%s)", (unsigned long long)(heap >> 20),
+           (unsigned long long)(budget >> 20), uma, c->props.deviceName);
     char explicit_keys[256];
     size_t k = 0;
     explicit_keys[0] = 0;
@@ -803,14 +808,20 @@ void vk_mem_low_vram_init(void) {
         if (cfg_explicit(low_vram_keys[i]) && k < sizeof explicit_keys - 32)
             k += (size_t)snprintf(explicit_keys + k, sizeof explicit_keys - k, "%s%s", k ? "," : "",
                                   low_vram_keys[i] + 8);
-    if (k) {
-        rt_log("vram: low-VRAM GPU detected (%s, %llu MiB device-local, %llu MiB budget); manual graphics settings "
-               "preserved (%s)", c->props.deviceName, (unsigned long long)(heap >> 20),
-               (unsigned long long)(budget >> 20), explicit_keys);
+    const char *reason = "not needed";
+    int enable = fr_low_vram_should_enable(heap, LOW_VRAM_HEAP_MAX, uma, k != 0, ovr, &reason);
+    __atomic_store_n(&low_vram_reason_str, reason, __ATOMIC_RELEASE);
+    if (!enable) {
+        if (k)
+            rt_log("vram: Low VRAM profile skipped (%s; %s, %llu MiB device-local, %llu MiB budget; manual: %s)",
+                   reason, c->props.deviceName, (unsigned long long)(heap >> 20), (unsigned long long)(budget >> 20),
+                   explicit_keys);
+        else
+            rt_log("vram: Low VRAM profile skipped (%s)", reason);
         return;
     }
-    rt_log("vram: low-VRAM GPU detected (%s, %llu MiB device-local, %llu MiB budget), applying Low VRAM profile",
-           c->props.deviceName, (unsigned long long)(heap >> 20), (unsigned long long)(budget >> 20));
+    rt_log("vram: applying Low VRAM profile (%s; %s, %llu MiB device-local, %llu MiB budget)",
+           reason, c->props.deviceName, (unsigned long long)(heap >> 20), (unsigned long long)(budget >> 20));
     cfg_override_set("CRAFTED_SCENE_SCALE", "75");
     cfg_override_set("CRAFTED_UPSCALER", "fsr");
     cfg_override_set("CRAFTED_AA", "off");

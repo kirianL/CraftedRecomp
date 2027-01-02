@@ -78,6 +78,7 @@ extern const char *mod_loader_name(int index) __attribute__((weak));
 extern void audio_sdl_health(AudioHealth *out) __attribute__((weak));
 extern void audio_mixer_health(AudioHealth *out) __attribute__((weak));
 extern void audout_health(AudioHealth *out) __attribute__((weak));
+extern const char *vk_mem_low_vram_reason(void) __attribute__((weak));
 
 // ---------------------------------------------------------------- growable byte buffer
 
@@ -1264,7 +1265,16 @@ static int build_system_info(Buf *b, const struct tm *tm, const LogItem *logs, i
         if (vram_budget && !buf_fmt(b, "VRAM budget = %.0f MiB\n", vram_budget / 1048576.0)) return 0;
         if (vram_peak && !buf_fmt(b, "VRAM peak used = %.0f MiB\n", vram_peak / 1048576.0)) return 0;
         if (vram_peak_budget && !buf_fmt(b, "VRAM peak budget = %.0f MiB\n", vram_peak_budget / 1048576.0)) return 0;
-        if (!buf_fmt(b, "Low VRAM profile = %s\n", vk_mem_low_vram_profile() ? "active" : "no")) return 0;
+        const char *lv_why = vk_mem_low_vram_reason ? vk_mem_low_vram_reason() : NULL;
+        if (vk_mem_low_vram_profile()) {
+            if (!buf_fmt(b, "Low VRAM profile = active%s%s%s\n", lv_why && *lv_why ? " (" : "",
+                         lv_why && *lv_why ? lv_why : "", lv_why && *lv_why ? ")" : ""))
+                return 0;
+        } else {
+            if (!buf_fmt(b, "Low VRAM profile = no%s%s%s\n", lv_why && *lv_why ? " (" : "",
+                         lv_why && *lv_why ? lv_why : "", lv_why && *lv_why ? ")" : ""))
+                return 0;
+        }
         if (!buf_fmt(b, "Unified memory (UMA) = %s\n", vk_mem_uma() ? "yes" : "no")) return 0;
     } else {
         if (!buf_fmt(b, "Vulkan device = not initialized%s\n", (rc && rc->null_gfx) ? " (null graphics back end)" : ""))

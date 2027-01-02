@@ -450,14 +450,22 @@ uint64_t plat_now_ns(void) {
 static __thread HANDLE sleep_timer;
 static __thread int sleep_timer_tried;
 
-void plat_wait_ns(uint64_t ns) {
+int plat_wait_is_high_res(void) {
     if (!sleep_timer_tried) {
         sleep_timer_tried = 1;
         sleep_timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     }
+    return sleep_timer != NULL;
+}
+
+void plat_wait_ns(uint64_t ns) {
+    if (!plat_wait_is_high_res()) {
+        Sleep((DWORD)((ns + 999999) / 1000000));
+        return;
+    }
     LARGE_INTEGER due = {.QuadPart = -(LONGLONG)(ns / 100)};   // relative, 100 ns units
     if (!due.QuadPart) due.QuadPart = -1;
-    if (sleep_timer && SetWaitableTimerEx(sleep_timer, &due, 0, NULL, NULL, NULL, 0))
+    if (SetWaitableTimerEx(sleep_timer, &due, 0, NULL, NULL, NULL, 0))
         WaitForSingleObject(sleep_timer, INFINITE);
     else Sleep((DWORD)((ns + 999999) / 1000000));
 }

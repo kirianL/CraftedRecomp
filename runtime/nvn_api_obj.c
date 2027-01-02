@@ -738,10 +738,12 @@ static void sleep_until(uint64_t deadline) {
     uint64_t now = kern_now_ns();
     if (now >= deadline) return;
     uint64_t p0 = perf_begin();
-    if (deadline > now + 500000) plat_wait_ns(deadline - now - 350000);
+    uint64_t wait_ns = 0;
+    if (fr_pace_wait_plan(deadline - now, plat_cpu_usable(), plat_wait_is_high_res(), &wait_ns))
+        plat_wait_ns(wait_ns);
     uint32_t it = 0;
     while (1) {
-        if ((it++ & 15u) == 0 && kern_now_ns() >= deadline) break;
+        if ((it++ & 7u) == 0 && kern_now_ns() >= deadline) break;
         plat_pause();
     }
     perf_end(PERF_PACE, p0);

@@ -249,6 +249,7 @@ uint64_t vk_mem_test_vram_cap(void);
 // CRAFTED_DOF=off, CRAFTED_DYNAMIC_RES=1) without writing settings.ini.
 void vk_mem_low_vram_init(void);
 int vk_mem_low_vram_profile(void);   // 1 when the Low VRAM profile was applied automatically
+const char *vk_mem_low_vram_reason(void);   // short status reason ("UMA", "low heap (<3840 MiB)", "not needed", ...)
 // Bytes the system can still give device memory beyond a reserve (CRAFTED_MEM_RESERVE_MIB) where device memory takes host
 // memory: a UMA GPU (commit and physical memory), or a discrete GPU whose device-local memory took process commit in
 // vk_mem_host_probe (commit). UINT64_MAX elsewhere.

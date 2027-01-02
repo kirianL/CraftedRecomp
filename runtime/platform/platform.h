@@ -119,6 +119,7 @@ static inline uint64_t plat_scaled(PlatScale s, uint64_t t) {
 void plat_sleep_ns(uint64_t ns);          // returns no earlier than ns later; overshoot well under 1 ms
 // Sleeps about ns on the OS's high-resolution timer without spinning: wakes up to PLAT_WAIT_LATE_NS late, never early.
 void plat_wait_ns(uint64_t ns);
+int plat_wait_is_high_res(void);          // 1 when plat_wait_ns uses a sub-ms high-resolution timer on this thread
 #ifdef _WIN32
 #define PLAT_WAIT_LATE_NS 500000u   // high-resolution waitable timer
 #else

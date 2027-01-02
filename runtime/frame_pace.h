@@ -62,3 +62,63 @@ static inline double fr_fixed_base_step_sec(double target_hz, int guest_interval
     }
     return base;
 }
+
+// Parse CRAFTED_LOW_VRAM override: -1 = auto (NULL/empty/"auto"), 0 = force off, 1 = force on.
+static inline int fr_low_vram_parse_override(const char *val) {
+    if (!val || !*val || fr_ci_eq_ascii(val, "auto")) return -1;
+    if (fr_ci_eq_ascii(val, "0") || fr_ci_eq_ascii(val, "off") || fr_ci_eq_ascii(val, "false") ||
+        fr_ci_eq_ascii(val, "no"))
+        return 0;
+    if (fr_ci_eq_ascii(val, "1") || fr_ci_eq_ascii(val, "on") || fr_ci_eq_ascii(val, "true") ||
+        fr_ci_eq_ascii(val, "yes"))
+        return 1;
+    return -1;
+}
+
+// Decide whether Low VRAM profile should engage automatically (UMA/host-backed or heap < threshold).
+static inline int fr_low_vram_should_enable(uint64_t heap_bytes, uint64_t threshold_bytes, int is_uma,
+                                            int explicit_gfx_keys, int override_mode, const char **reason_out) {
+    if (override_mode == 0) {
+        if (reason_out) *reason_out = "disabled (CRAFTED_LOW_VRAM=0)";
+        return 0;
+    }
+    if (override_mode == 1) {
+        if (explicit_gfx_keys) {
+            if (reason_out) *reason_out = "manual graphics settings preserved";
+            return 0;
+        }
+        if (reason_out) *reason_out = "forced (CRAFTED_LOW_VRAM=1)";
+        return 1;
+    }
+    if (!is_uma && heap_bytes >= threshold_bytes) {
+        if (reason_out) *reason_out = "not needed";
+        return 0;
+    }
+    if (explicit_gfx_keys) {
+        if (reason_out) *reason_out = is_uma ? "UMA detected; manual settings preserved" : "low heap; manual settings preserved";
+        return 0;
+    }
+    if (reason_out) *reason_out = is_uma ? (heap_bytes < threshold_bytes ? "UMA + low heap" : "UMA") : "low heap (<3840 MiB)";
+    return 1;
+}
+
+// Compute sleep duration before the tight final spin in sleep_until().
+// Trims the Windows spin tail to 50 us on <= 4 logical CPUs (80 us otherwise) when a high-res timer exists.
+static inline int fr_pace_wait_plan(uint64_t rem_ns, uint32_t cpus, int high_res_timer, uint64_t *wait_ns_out) {
+    if (high_res_timer) {
+        uint64_t tail_ns = (cpus > 0 && cpus <= 4) ? 50000ull : 80000ull;
+        uint64_t min_wait_ns = tail_ns + 100000ull;
+        if (rem_ns > min_wait_ns) {
+            if (wait_ns_out) *wait_ns_out = rem_ns - tail_ns;
+            return 1;
+        }
+        if (wait_ns_out) *wait_ns_out = 0;
+        return 0;
+    }
+    if (rem_ns > 1500000ull) {
+        if (wait_ns_out) *wait_ns_out = rem_ns - 1000000ull;
+        return 1;
+    }
+    if (wait_ns_out) *wait_ns_out = 0;
+    return 0;
+}
