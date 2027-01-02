@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "kind": "recomp-launcher-staging",
   "status": "draft_not_submitted",
-  "updated": "2026-12-31",
+  "updated": "2027-01-01",
   "project": {
     "id": "craftedrecomp",
     "name": "CraftedRecomp",
@@ -11,7 +11,7 @@
     "license_file": "LICENSE",
     "third_party_notices": "THIRD_PARTY_NOTICES.md",
     "version_file": "VERSION",
-    "version_at_staging": "0.4.6",
+    "version_at_staging": "0.4.7",
     "summary": "Static recompilation of Yoshi's Crafted World (Nintendo Switch 1.0.1, v65536) into a native x86-64 executable with a Vulkan 1.3 renderer.",
     "languages": [
       "en",
@@ -33,7 +33,7 @@
       "Opt-in RomFS mod loader disabled by default",
       "Diagnostic report bundle with a strict file whitelist"
     ],
-    "updated": "2026-12-31"
+    "updated": "2027-01-01"
   },
   "supported_platforms": [
     {

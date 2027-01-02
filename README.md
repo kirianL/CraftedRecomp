@@ -5,7 +5,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Windows%20x64-0078D4" alt="Platform: Windows x64">
   <img src="https://img.shields.io/badge/renderer-Vulkan%201.3%2B-AC162C" alt="Backend: Vulkan 1.3+">
-  <img src="https://img.shields.io/badge/release-v0.4.6-E69F00" alt="Release: v0.4.6">
+  <img src="https://img.shields.io/badge/release-v0.4.7-E69F00" alt="Release: v0.4.7">
   <img src="https://img.shields.io/badge/license-MIT-3DA639" alt="License: MIT">
   <a href="https://github.com/sponsors/kirianL"><img src="https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-EA4AAA" alt="Sponsor CraftedRecomp on GitHub Sponsors"></a>
 </p>
@@ -32,7 +32,7 @@ Screenshots captured from the standalone SDL3 launcher (`CraftedRecomp.exe`) wit
 - Native 60 FPS default pacing plus fixed engine step modes at `120`, `144`, `165`, `240`, `Display` refresh rate, and `Unlimited` (variable delta).
 - Bounded clock debt, a `1/30 s` frame-time cap, and direct fixed-step writes to `ENGINE_NEW_FRC_AVG_TIME` (`UEngine + 0xbe0`, `BLEND = 0.0f`) eliminate fast-forwarding and per-tick jitter in high frame rate modes.
 - Opt-in fixed-step 60 FPS mode via `CRAFTED_FPS_60_NATIVE=0` (default `1` preserves native 60 pacing).
-- NVN present-interval enforcement (`CRAFTED_FR_RESPECT_INTERVAL=1`, default): honors `interval >= 2` (capping menus and loading screens at `30 Hz`) even when a higher finite display cap such as `180 Hz` is configured.
+- NVN present-interval handling (`CRAFTED_FR_RESPECT_INTERVAL=0`, default): unlocks Title Screen, World Map, stage cards, and menus to match your configured FPS limit (`60` default, `120+`, display refresh, or unlimited) at 1x real-time speed while still honoring explicit caps such as `CRAFTED_FPS_LIMIT=30`; set `1` to restore the original `30 Hz` menu cap.
 - High-refresh hysteresis (`CRAFTED_FR_HYSTERESIS=1`, default): smooths frame-step adaptation when the GPU cannot sustain targets above `60 Hz`, and avoids spurious `resets` storms across focus changes when `CRAFTED_ASSUME_FOCUS=1`.
 - Launcher display detection derives refresh rates from SDL's rational numerator/denominator (falling back to float) up to `1000 Hz`, supporting `360 Hz` and faster monitors without clamping to `240 Hz`.
 - Detailed `pacing:`, `frametime:` (active/wall split with worst-frame breakdown), and `shown:` telemetry (`p50`, `p99`, max interval, dropped/held present counts, and refresh phase jitter).
@@ -68,14 +68,14 @@ Screenshots captured from the standalone SDL3 launcher (`CraftedRecomp.exe`) wit
 - Local 2-player co-op (`CRAFTED_P2_INPUT`: `auto`, `gamepad`, `keyboard`, `off`) with clean Player 2 reconnect state resets, configurable `CRAFTED_HID_LOG` (`0`, `1`, `2`), independent per-player SDL rumble, and optional DualSense HD Rumble (`CRAFTED_HD_RUMBLE`: `auto`, `off`) powered by upstream **RenHDrum** (`trzz1214/RenHDrum`, MIT) over USB 4-channel haptics and Bluetooth HID `0x32` with automatic SDL fallback.
 - Clean-room procedural controller button glyphs with automatic SDL detection (`Xbox`, `DualSense`, `Switch`, `Steam Deck`, `Legion Go`, `Generic`), manual override via `CRAFTED_GLYPHS`, and full mouse navigation inside the `F1` overlay. Native `Switch` mode adds zero GPU overhead.
 - Unified 6-language UI string tables (`English`, `Spanish`, `French`, `German`, `Italian`, `Brazilian Portuguese`) across both the `F1` overlay (`234` keys with real Latin-1 diacritics) and the Windows launcher (`390` keys) with OS locale auto-detection, live `CRAFTED_UI_LANG` switching, and all 14 NACP `0x7bff` game languages (`CRAFTED_LANG`).
-- Standalone Windows launcher (`CraftedRecomp.exe`) with direct GitHub Releases toolchain downloads, SHA-256 verification, automatic retries, `Safe Display` (`60 FPS` windowed) recovery, minimalist non-overlapping shader precompilation progress bar (`44 px` tall, `3 px` track) with a compact dynamic-width skip button, top-bar **Star on GitHub** link, hand pointer cursor, and full RecompLauncher Easy Setup support (`recomplauncher.json` at repository root and release zip root, `--prepare` / `--play`, `.nup` and extracted `1.0.1` folder support without keys, and self-updates disabled under `RECOMPLAUNCHER=1`).
+- Standalone Windows launcher (`CraftedRecomp.exe`) with direct GitHub Releases toolchain downloads, SHA-256 verification, automatic retries, `Safe Display` (`60 FPS` windowed) recovery, minimalist non-overlapping shader precompilation progress bar (`44 px` tall, `3 px` track) with a compact dynamic-width skip button, fixed-height scrollable settings rows with slim sliders and clear dot spacing, live SDL3 physical gamepad visualizer in `Settings -> Controls` (hot-plug, button glyphs, analog triggers, live deadzone rings, rumble test, and generic HID fallback), fitted `RecompLauncher` Home card subtitles across all 6 locales, top-bar **Star on GitHub** link, hand pointer cursor, and full RecompLauncher Easy Setup support (`recomplauncher.json` at repository root and release zip root, `--prepare` / `--play`, `.nup` and extracted `1.0.1` folder support without keys, and self-updates disabled under `RECOMPLAUNCHER=1`).
 - Optional opt-in RomFS mod loader (`CRAFTED_MODS`, disabled by default) scanning `profile/mods/<name>/romfs/` in alphabetical order with strict path traversal and symlink protection.
 - Build ID profile detection across the launcher, tooling, and runtime: Update `1.0.1` (`44ae9fd12897c7028bdc393bb0d833d3`) is active and verified; base `1.0.0` (`7253a3bbe715d0922d83a27f62b9e065`) is catalogued and blocked with a localized error until its offsets are mapped.
 - Updated Linux and Proton packaging scripts (`installer/src/plat_linux.c`, `tools/package_linux.py`, `tools/setup_linux.sh`) and a dedicated `Steam Deck` (`800p 60`) preset.
 
 ## Runtime Environment Switches (`CRAFTED_*`)
 
-All fixes introduced in `v0.4.2` through `v0.4.6` expose reversible environment switches (most users can leave defaults as-is):
+All fixes introduced in `v0.4.2` through `v0.4.7` expose reversible environment switches (most users can leave defaults as-is):
 
 | Switch | Default | Purpose |
 | :--- | :---: | :--- |
@@ -83,7 +83,7 @@ All fixes introduced in `v0.4.2` through `v0.4.6` expose reversible environment 
 | `CRAFTED_VRAM_SCALE_CAP` | `auto` | On `<= 4 GiB` GPUs, applies `85% / 72%` preventive VRAM scaling thresholds and caps borderless 3D render scale to the configured height (`off`/`0` disables). |
 | `CRAFTED_STALL_WATCH` | `1` | Enables the present stall watchdog (`5 / 10 / 20 / 40 s`) and `20 s` trylock thread dump. |
 | `CRAFTED_STALL_RECOVER` | `1` | Enables bounded virtual-core stall recovery nudges at `10 s` / `20 s` without touching WASAPI (`0`/`off` disables). |
-| `CRAFTED_FR_RESPECT_INTERVAL` | `1` | Honors NVN `interval >= 2` (`30 Hz` cap in menus/loading) under finite high-refresh frame limits. |
+| `CRAFTED_FR_RESPECT_INTERVAL` | `0` | `0` unlocks NVN `interval >= 2` menus/world map to your configured FPS limit (`CRAFTED_FPS_LIMIT=30` still caps at 30); `1` restores the original `30 Hz` cap. |
 | `CRAFTED_FR_HYSTERESIS` | `1` | Enables frame-step EMA hysteresis when the GPU cannot sustain targets above `60 Hz`. |
 | `CRAFTED_WIN_SEED_FIFO` | `1` | Seeds new Windows Vulkan surfaces with FIFO before switching to `immediate` or `mailbox`. |
 | `CRAFTED_ASSUME_FOCUS` | `0` | `1` prevents unfocused-window clock resets and keeps stall recovery active while unfocused. |
@@ -92,8 +92,8 @@ All fixes introduced in `v0.4.2` through `v0.4.6` expose reversible environment 
 
 ## Quick Start and Upgrading
 
-### Fresh Install (`v0.4.6`)
-1. Download `CraftedRecomp-0.4.6-windows-x64.zip` from [GitHub Releases](https://github.com/kirianL/CraftedRecomp/releases/latest) and extract it to a short path such as `C:\CraftedRecomp`.
+### Fresh Install (`v0.4.7`)
+1. Download `CraftedRecomp-0.4.7-windows-x64.zip` from [GitHub Releases](https://github.com/kirianL/CraftedRecomp/releases/latest) and extract it to a short path such as `C:\CraftedRecomp`.
 2. Run `CraftedRecomp.exe`.
 3. Open **Game files**, select your game (`.nup` package, extracted `1.0.1` folder with `exefs/main` and `romfs/`, or base NSP/XCI plus optional **Update 1.0.1** NSP and `prod.keys`).
 4. Click **Install**. The launcher downloads the pinned toolchain archive directly from GitHub Releases, verifies its SHA-256, extracts your dump, lifts ARM64 code to C, and builds `game/yoshi_game.exe`.
@@ -101,7 +101,7 @@ All fixes introduced in `v0.4.2` through `v0.4.6` expose reversible environment 
 
 You can also install and launch CraftedRecomp directly through [RecompLauncher](https://recomplauncher.com/game/craftedrecomp): Easy Setup runs `CraftedRecomp.exe --prepare`, Play launches straight into the game with `CraftedRecomp.exe --play`, game settings sync with `profile/settings.ini`, saves (`profile/save`, `profile/settings.ini`, `profile/account.uid`) are backed up automatically, and self-updates stay disabled when `RECOMPLAUNCHER=1` is set.
 
-### Upgrading from `0.1.2` through `0.4.5`
+### Upgrading from `0.1.2` through `0.4.6`
 - Open your existing `CraftedRecomp.exe`: it checks GitHub Releases quietly on startup and offers **Update Available** / **Install Update** in place.
 - Existing installs keep their saves, extracted game files, `settings.ini`, pinned toolchain archive, and shader caches. `TKSPB001` shader packs remain readable.
 
@@ -137,6 +137,10 @@ All numbers below were measured on real hardware (AMD Ryzen 5 4600H, 16 GB RAM, 
 **`v0.4.6` validation (`GTX 1650 4 GiB`, `1920x1080` Docked and Handheld, `RECOMPLAUNCHER=1`):**
 - **Build and unit tests:** `0` compiler warnings on both `yoshi_game.exe` and `CraftedRecomp.exe`; `recomplauncher_test.py` `9/9 PASS` (including Draft-07 schema, zip-root manifest packaging, and `RECOMPLAUNCHER=1` suppression/version sync), `scene_res_test.py` `5/5`, `nvn_tex_test.py`, `kernel_stall_test.py` `5/5`, `diag_bundle_test.py`, `game_profile_c_test.py`, `prefs_test.py` (`390/234` keys `0/0/0/0`), and `check_content.py` all pass.
 - **Live smoke (Docked and Handheld):** pause/unpause runs at `1920x1080` (`game resolution x1, 3D x1.50838`), `0` `VK_ERROR`, `0` `FATAL`, `0` stalls, `audio: summary (close)` `reopens=0 errs=0`, and clean window close; `RECOMPLAUNCHER=1` `--play` launch verification passes. Live Intel HD 620 / 8 GB UMA / i5-7200U confirmation remains tracked in [Issue #6](https://github.com/kirianL/CraftedRecomp/issues/6).
+
+**`v0.4.7` validation (`GTX 1650 4 GiB`, `60/120/30 FPS` pacing, packaged zip `RECOMPLAUNCHER=1`):**
+- **Build and unit tests:** `0` compiler warnings on both `CraftedRecomp.exe` and `yoshi_game.exe`; `--selftest`, `--probe-loader`, `prefs_test.py` (`403/234` keys `0/0/0/0`), `recomplauncher_test.py` (`9/9`, Draft-07 schema), `frame_pace_test.py` (`23/23`), `scene_res_test.py` (`5/5`), `nvn_tex_test.py`, `kernel_stall_test.py` (`5/5`), `diag_bundle_test.py`, `game_profile_c_test.py`, and `check_content.py` all pass.
+- **Live smoke (frame pacing and launcher):** Title Screen, World Map, stage card, and gameplay verified at `60` (`59.8` to `59.9 FPS`, `appdt 16.67 ms`), `120` (`113.7` to `119.9 FPS`, game clock `100.28%`), and explicit `30 FPS` (`29.9` to `30.0 FPS`); packaged zip `RECOMPLAUNCHER=1 --play` syncs `current.txt` (`0.4.6 -> 0.4.7`), ignores `update.journal`, logs `interval=2 target=60 Hz`, and closes cleanly (`reopens=0 errs=0`, exit code `0`).
 
 Install-time shader precompilation (`TKSPB001`) extracts all **23,497** unique Maxwell shader stages from `PJ033-Switch.pak` into a **196.5 MiB** per-entry zlib-compressed pack in **211.6 s** on Ryzen 5 4600H (8 workers), cutting cold-run shader prewarm from `17.9 s` to `1.6 s` on GTX 1650 while keeping exact `.use` mask equivalence.
 
@@ -202,6 +206,7 @@ See [`docs/building.md`](docs/building.md) for full prerequisites (MSYS2 CLANG64
 
 ## Documentation and Credits
 
+- [`docs/releases/0.4.7.md`](docs/releases/0.4.7.md): `v0.4.7` release notes and asset checksums.
 - [`docs/releases/0.4.6.md`](docs/releases/0.4.6.md): `v0.4.6` release notes and asset checksums.
 - [`docs/releases/0.4.5.md`](docs/releases/0.4.5.md): `v0.4.5` release notes and asset checksums.
 - [`docs/releases/0.4.4.md`](docs/releases/0.4.4.md): `v0.4.4` release notes and asset checksums (preserved).
