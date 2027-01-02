@@ -41,6 +41,7 @@
 #include "cfg.h"
 #include "cfg_defaults.h"
 #include "diag_bundle.h"
+#include "frame_pace.h"
 #include "game_profile.h"
 #include "gfx.h"
 #include "gfx_wsys.h"
@@ -1230,7 +1231,12 @@ static int build_system_info(Buf *b, const struct tm *tm, const LogItem *logs, i
     double fps_hz = frame_limit_hz();
     char fps_eff[96];
     if (isinf(fps_hz)) snprintf(fps_eff, sizeof fps_eff, "unlimited");
-    else if (fps_hz == 0.0) snprintf(fps_eff, sizeof fps_eff, "native %d Hz gameplay (30 Hz on title and map screens)", game_native_hz());
+    else if (fps_hz == 0.0)
+        snprintf(fps_eff, sizeof fps_eff,
+                 fr_parse_respect_interval(cfg_get("CRAFTED_FR_RESPECT_INTERVAL"))
+                     ? "native %d Hz gameplay (30 Hz on title and map screens)"
+                     : "native %d Hz (title, map and gameplay)",
+                 game_native_hz());
     else snprintf(fps_eff, sizeof fps_eff, "%.4g Hz fixed step", fps_hz);
     double refresh = gfx_window_refresh_hz();
     if (!buf_str(b, "\n[display]\n")) return 0;

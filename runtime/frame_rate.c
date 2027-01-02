@@ -4,8 +4,9 @@
 // rejected at boot until verified.
 //
 // Modes, selected from the limit every frame:
-// - Native 60 (default): engine fields restored to the game's own values (Nintendo frame rate control ideal FPS 60 in
-//   levels and 30 on title/map, where the game's 30/60 setter main+0x61c61c asks for it).
+// - Native 60 (default): engine fields follow the game's native 60 Hz path; screens where the game's 30/60 setter
+//   main+0x61c61c asks for 30 Hz (title, world map, menus; nvn.SyncInterval 2) are unlocked to 60 Hz by default
+//   unless CRAFTED_FR_RESPECT_INTERVAL=1 opts back into the Switch 30 Hz cap.
 // - Fixed step (120, 144, 165, 240, Display and any other finite limit): the game's new frame rate control drives the
 //   engine tick. bUseFixedFrameRate and bSmoothFrameRate stay clear, bUseNewFrameRateCtrl is set, and every frame
 //   FrameCtrlIdealFPS (+0x76c) is written as 1 / step. The game's 30/60 setter only writes the smoothing range, the
@@ -157,6 +158,7 @@ static int game_profile_select(const char *build_id, const GameProfile **out) {
 #ifndef CRAFTED_GAME_PROFILE_TEST
 #include "cfg.h"
 #include "dispatch.h"
+#include "frame_pace.h"
 #include "game_profile.h"
 #include "gfx.h"
 #include "host.h"
@@ -261,9 +263,7 @@ static int fps_60_native(void) {
 }
 
 static int fr_respect_interval_on(void) {
-    const char *v = cfg_get("CRAFTED_FR_RESPECT_INTERVAL");
-    if (!v || !*v) return 1;
-    return strcmp(v, "0") != 0 && !cfg_ci_eq(v, "off") && !cfg_ci_eq(v, "false") && !cfg_ci_eq(v, "no");
+    return fr_parse_respect_interval(cfg_get("CRAFTED_FR_RESPECT_INTERVAL"));
 }
 
 static int fr_hysteresis_on(void) {
@@ -724,6 +724,41 @@ static float fr_ideal_of_step(double step) {
     return fps;
 }
 
+// In native 60 mode, unlock 30 Hz title/map/menu screens (where main+0x61c61c wrote ideal=30 and interval=2)
+// up to native 60 Hz unless CRAFTED_FR_RESPECT_INTERVAL=1 opts back into the Switch 30 Hz cap.
+static void fr_native_unlock_apply(uint64_t e) {
+    if (fr_respect_interval_on()) {
+        app_fixed_dt_follow(1);
+        return;
+    }
+    volatile float *ideal = (volatile float *)(uintptr_t)(e + ENGINE_NEW_FRC_IDEAL);
+    volatile float *avg = (volatile float *)(uintptr_t)(e + ENGINE_NEW_FRC_AVG_TIME);
+    volatile float *sm_lo = (volatile float *)(uintptr_t)(e + ENGINE_SMOOTH_LOWER);
+    volatile float *sm_hi = (volatile float *)(uintptr_t)(e + ENGINE_SMOOTH_UPPER);
+    const float nat_dt = 1.0f / ENGINE_NATIVE_HZ;
+    if (*ideal < ENGINE_NATIVE_HZ) {
+        *ideal = ENGINE_NATIVE_HZ;
+        if (*avg > nat_dt) *avg = nat_dt;
+    }
+    if (*sm_lo < 30.0f) *sm_lo = 30.0f;
+    if (*sm_hi < ENGINE_NATIVE_HZ) *sm_hi = ENGINE_NATIVE_HZ;
+    int win_interval = __atomic_load_n(&fr_win_interval, __ATOMIC_RELAXED);
+    app_fixed_dt_follow(win_interval >= 2 ? 0 : 1);
+}
+
+// In unlimited (variable) mode, keep the new-FRC and fixed/smooth clamps off after main+0x61c61c runs.
+static void fr_variable_apply(uint64_t e) {
+    volatile uint8_t *flags = (volatile uint8_t *)(uintptr_t)(e + ENGINE_FLAGS);
+    volatile uint8_t *newfrc = (volatile uint8_t *)(uintptr_t)(e + ENGINE_NEW_FRC);
+    volatile uint8_t *upper_type = (volatile uint8_t *)(uintptr_t)(e + ENGINE_SMOOTH_UPPER_TYPE);
+    uint8_t want_flags = (uint8_t)(*flags & ~(ENGINE_FIXED_BIT | ENGINE_SMOOTH_BIT));
+    if (*flags != want_flags) *flags = want_flags;
+    uint8_t want_newfrc = (uint8_t)(*newfrc & ~ENGINE_NEW_FRC_BIT);
+    if (*newfrc != want_newfrc) *newfrc = want_newfrc;
+    if (*upper_type != 2) *upper_type = 2;
+    app_fixed_dt_follow(0);
+}
+
 // Applies the engine fields for the mode selected by CRAFTED_FPS_LIMIT. Returns the GEngine pointer (0 if not ready).
 static uint64_t frame_rate_engine(uint64_t *e_out) {
     if (!engine_slot || engine_state < 0) return 0;
@@ -774,8 +809,10 @@ static uint64_t frame_rate_engine(uint64_t *e_out) {
             *(volatile float *)(uintptr_t)(e + ENGINE_NEW_FRC_BLEND) = orig_blend;
             *(volatile float *)(uintptr_t)(e + ENGINE_NEW_FRC_AVG_TIME) = orig_avg_time;
             app_fixed_dt_follow(1);
-            if (!period_ns && interval > 0) period_ns = (uint64_t)interval * 1000000000ull / GAME_NATIVE_HZ;
-            double nat_hz = interval > 0 ? (double)GAME_NATIVE_HZ / (double)interval : (double)GAME_NATIVE_HZ;
+            fr_native_unlock_apply(e);
+            int eff_iv = fr_effective_interval(interval, fr_respect_interval_on());
+            if (!period_ns && eff_iv > 0) period_ns = (uint64_t)eff_iv * 1000000000ull / GAME_NATIVE_HZ;
+            double nat_hz = eff_iv > 0 ? (double)GAME_NATIVE_HZ / (double)eff_iv : (double)GAME_NATIVE_HZ;
             snprintf(target_buf, sizeof target_buf, "%.3g Hz", nat_hz);
         } else if (want == FR_VARIABLE) {
             fr_target_hz = INFINITY;
@@ -821,6 +858,8 @@ static uint64_t frame_rate_engine(uint64_t *e_out) {
 void frame_rate_tick(void) {
     uint64_t e = frame_rate_engine(NULL);
     if (!e || fr_mode != FR_FIXED) {
+        if (e && fr_mode == FR_NATIVE) fr_native_unlock_apply(e);
+        else if (e && fr_mode == FR_VARIABLE) fr_variable_apply(e);
         if (fr_debug < 0) fr_debug = cfg_bool("CRAFTED_FR_DEBUG");
         if (e && fr_debug && fr_mode == FR_NATIVE) {
             static uint64_t last;
@@ -836,13 +875,9 @@ void frame_rate_tick(void) {
     }
     if (fr_debug < 0) fr_debug = cfg_bool("CRAFTED_FR_DEBUG");
     uint64_t now = plat_now_ns();
-    double base = 1.0 / fr_target_hz;
     int win_interval = __atomic_load_n(&fr_win_interval, __ATOMIC_RELAXED);
-    if (win_interval >= 2 && fr_respect_interval_on()) {
-        double int_base = (double)win_interval / (double)GAME_NATIVE_HZ;
-        if (int_base > MAX_STEP_SEC) int_base = MAX_STEP_SEC;
-        if (int_base > base) base = int_base;
-    }
+    double base = fr_fixed_base_step_sec(fr_target_hz, win_interval, GAME_NATIVE_HZ, fr_respect_interval_on(),
+                                         MAX_STEP_SEC);
     double dt = fr_last_tick_ns ? (double)(now - fr_last_tick_ns) * 1e-9 : 0.0;
     if (fr_last_tick_ns && dt > 0.0 && dt < base * 0.5) return;   // more than one poll in the same frame
     int unfocused_pause = !gfx_window_focused() && !cfg_bool("CRAFTED_ASSUME_FOCUS");
@@ -939,7 +974,16 @@ void frame_rate_present(void) {
     dof_present();
     cvars_present();
     uint64_t e = frame_rate_engine(NULL);
-    if (!e || fr_mode != FR_FIXED) return;
+    if (!e) return;
+    if (fr_mode == FR_NATIVE) {
+        fr_native_unlock_apply(e);
+        return;
+    }
+    if (fr_mode == FR_VARIABLE) {
+        fr_variable_apply(e);
+        return;
+    }
+    if (fr_mode != FR_FIXED) return;
     volatile uint8_t *flags = (volatile uint8_t *)(uintptr_t)(e + ENGINE_FLAGS);
     volatile uint8_t *newfrc = (volatile uint8_t *)(uintptr_t)(e + ENGINE_NEW_FRC);
     uint8_t want_flags = (uint8_t)(*flags & ~(ENGINE_FIXED_BIT | ENGINE_SMOOTH_BIT));

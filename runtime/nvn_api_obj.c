@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "cfg.h"
+#include "frame_pace.h"
 #include "gfx.h"
 #include "host.h"
 #include "nvn_api.h"
@@ -685,35 +686,27 @@ NVN_API(nvnWindowSetCrop) {
 
 static PlatMutex g_pace_log_lock = PLAT_MUTEX_INIT;
 
-// CRAFTED_FR_RESPECT_INTERVAL (default 1): cap finite frame-limit pacing to VSYNC_HZ / interval when the game
-// requests interval >= 2 (e.g. 30 Hz menus/title/loading).
+// CRAFTED_FR_RESPECT_INTERVAL (default 0): unlock guest interval >= 2 screens (title, world map, menus) to the
+// user's configured framerate. Set to 1 to opt back into the Switch 30 Hz cap on interval >= 2.
 static int fr_respect_interval_on(void) {
-    const char *v = cfg_get("CRAFTED_FR_RESPECT_INTERVAL");
-    if (!v || !*v) return 1;
-    return strcmp(v, "0") != 0 && !cfg_ci_eq(v, "off") && !cfg_ci_eq(v, "false") && !cfg_ci_eq(v, "no");
+    return fr_parse_respect_interval(cfg_get("CRAFTED_FR_RESPECT_INTERVAL"));
 }
 
 static uint64_t present_period(const win_t *o) {
     double hz = frame_limit_hz();
     int interval = o->interval > 0 ? o->interval : 1;
-    double eff_hz = hz;
-    if (!isinf(eff_hz) && eff_hz > 0.0 && interval >= 2 && fr_respect_interval_on()) {
-        double int_hz = (double)VSYNC_HZ / (double)interval;
-        if (eff_hz > int_hz) eff_hz = int_hz;
-    }
-    uint64_t period = isinf(eff_hz) ? 0
-                    : eff_hz > 0.0  ? (uint64_t)(1e9 / eff_hz)
-                                    : (uint64_t)interval * 1000000000ull / VSYNC_HZ;
+    double target_hz = 0.0;
+    uint64_t period = fr_present_period_ns(hz, interval, VSYNC_HZ, fr_respect_interval_on(), &target_hz);
     frame_rate_note_window_interval(interval, period);
     static int last_interval = -1;
     static uint64_t last_period = UINT64_MAX;
     static double last_hz = -1.0;
     int changed = 0;
     plat_mutex_lock(&g_pace_log_lock);
-    if (interval != last_interval || period != last_period || eff_hz != last_hz) {
+    if (interval != last_interval || period != last_period || target_hz != last_hz) {
         last_interval = interval;
         last_period = period;
-        last_hz = eff_hz;
+        last_hz = target_hz;
         changed = 1;
     }
     plat_mutex_unlock(&g_pace_log_lock);
@@ -722,7 +715,6 @@ static uint64_t present_period(const win_t *o) {
             rt_log("pacing: window interval=%d limit=%s target=unlimited period=0.000 ms (0 ns)",
                    interval, cfg_value("CRAFTED_FPS_LIMIT"));
         } else {
-            double target_hz = eff_hz > 0 ? eff_hz : (double)VSYNC_HZ / (double)interval;
             rt_log("pacing: window interval=%d limit=%s target=%.3g Hz period=%.3f ms (%llu ns)",
                    interval, cfg_value("CRAFTED_FPS_LIMIT"), target_hz,
                    period / 1e6, (unsigned long long)period);
