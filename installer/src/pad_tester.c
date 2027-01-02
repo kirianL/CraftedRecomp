@@ -8,6 +8,19 @@
 
 #define PAD_MAX 8
 
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wc23-extensions"
+static const unsigned char pad_shell_nintendo_png[] = {
+#embed "../assets/pad_shell_nintendo.png"
+};
+static const unsigned char pad_shell_xbox_png[] = {
+#embed "../assets/pad_shell_xbox.png"
+};
+static const unsigned char pad_shell_playstation_png[] = {
+#embed "../assets/pad_shell_playstation.png"
+};
+#pragma clang diagnostic pop
+
 typedef struct {
     SDL_JoystickID id;
     int is_gamepad;
@@ -22,6 +35,21 @@ static PadDevice g_pads[PAD_MAX];
 static int g_pad_n;
 static int g_last_touched;
 static Uint64 g_rumble_until;
+static SDL_Texture *g_shells[PAD_SHELL_COUNT];
+
+static SDL_Texture *pad_shell_tex(PadShellKind kind) {
+    if (kind < 0 || kind >= PAD_SHELL_COUNT) kind = PAD_SHELL_XBOX;
+    if (!g_shells[kind]) {
+        const void *src = kind == PAD_SHELL_NINTENDO ? pad_shell_nintendo_png
+                        : kind == PAD_SHELL_PLAYSTATION ? pad_shell_playstation_png
+                        : pad_shell_xbox_png;
+        size_t len = kind == PAD_SHELL_NINTENDO ? sizeof pad_shell_nintendo_png
+                   : kind == PAD_SHELL_PLAYSTATION ? sizeof pad_shell_playstation_png
+                   : sizeof pad_shell_xbox_png;
+        g_shells[kind] = draw_load_png_mem(src, len);
+    }
+    return g_shells[kind];
+}
 
 static int pad_find(SDL_JoystickID id) {
     for (int i = 0; i < g_pad_n; i++)
@@ -98,6 +126,10 @@ void pad_tester_init(void) {
 
 void pad_tester_shutdown(void) {
     for (int i = 0; i < g_pad_n; i++) pad_close_slot(i);
+    for (int i = 0; i < PAD_SHELL_COUNT; i++) {
+        if (g_shells[i]) SDL_DestroyTexture(g_shells[i]);
+        g_shells[i] = NULL;
+    }
     g_pad_n = 0;
     g_last_touched = 0;
     g_rumble_until = 0;
@@ -196,7 +228,16 @@ static void draw_face_glyph(float cx, float cy, float r, PadGlyphStyle style, in
     static const char *const xbx_lbl[4] = {"Y", "A", "X", "B"};
     const char *lbl = style == PAD_STYLE_NINTENDO ? nin_lbl[pos] : xbx_lbl[pos];
     SDL_Color ink = pressed ? c_dark : pc_a(c_text, dim ? 120 : 245);
-    text_center(cx, cy, 10.5f, ink, lbl);
+    if (!pressed && style == PAD_STYLE_XBOX) {
+        static const SDL_Color xbx_col[4] = {
+            {255, 206, 86, 255},    // Y (amber)
+            {110, 231, 130, 255},   // A (green)
+            {106, 176, 255, 255},   // X (blue)
+            {255, 118, 112, 255},   // B (red)
+        };
+        ink = pc_a(xbx_col[pos], dim ? 120 : 245);
+    }
+    text_center(cx, cy, fmaxf(9.0f, r * 1.12f), ink, lbl);
 }
 
 static void draw_stick_well(float cx, float cy, float r, float raw_x, float raw_y, float dz_frac, int inv_x, int inv_y,
@@ -204,27 +245,30 @@ static void draw_stick_well(float cx, float cy, float r, float raw_x, float raw_
     static const SDL_Color c_leaf = {110, 231, 130, 255};
     static const SDL_Color c_gold = {255, 194, 62, 255};
     static const SDL_Color c_amber = {255, 196, 92, 255};
-    draw_circle(cx, cy, r, (SDL_Color){10, 14, 22, (Uint8)(connected ? 232 : 176)});
-    draw_circle_line(cx, cy, r, clicked ? 2.4f : 1.4f,
-                     clicked ? c_gold : (SDL_Color){255, 255, 255, (Uint8)(connected ? 62 : 34)});
+
+    // Subtle well ring + L3/R3 press halo (shell PNG provides the recessed cavity underneath).
+    draw_circle_line(cx, cy, r, clicked ? 2.4f : 1.1f,
+                     clicked ? c_gold : (SDL_Color){255, 255, 255, (Uint8)(connected ? 42 : 24)});
 
     // Subtle crosshair ticks
-    draw_line(cx - r + 4.0f, cy, cx + r - 4.0f, cy, 1.0f, (SDL_Color){255, 255, 255, 22});
-    draw_line(cx, cy - r + 4.0f, cx, cy + r - 4.0f, 1.0f, (SDL_Color){255, 255, 255, 22});
+    draw_line(cx - r + 3.0f, cy, cx + r - 3.0f, cy, 1.0f, (SDL_Color){255, 255, 255, 22});
+    draw_line(cx, cy - r + 3.0f, cx, cy + r - 3.0f, 1.0f, (SDL_Color){255, 255, 255, 22});
 
     // Live inner deadzone ring synced directly to settings (always visible so users can preview changes live).
     float dz_r = r * dz_frac;
     if (dz_r > 1.5f) {
         draw_circle(cx, cy, dz_r, pc_a(c_amber, connected ? 44 : 28));
-        draw_circle_line(cx, cy, dz_r, 1.6f, pc_a(c_amber, connected ? 230 : 175));
+        draw_circle_line(cx, cy, dz_r, 1.5f, pc_a(c_amber, connected ? 235 : 170));
     }
 
+    float cap_r = fmaxf(4.5f, r * 0.34f);
     if (!connected) {
-        draw_circle(cx, cy, 3.0f, (SDL_Color){148, 163, 184, 130});
+        draw_circle(cx, cy, cap_r, (SDL_Color){42, 52, 70, 140});
+        draw_circle_line(cx, cy, cap_r, 1.0f, (SDL_Color){255, 255, 255, 42});
         return;
     }
 
-    float travel = r - 4.5f;
+    float travel = r - cap_r * 0.55f;
     float px_raw = raw_x, py_raw = raw_y;
     float raw_mag = sqrtf(px_raw * px_raw + py_raw * py_raw);
     if (raw_mag > 1.0f) px_raw /= raw_mag, py_raw /= raw_mag;
@@ -235,109 +279,159 @@ static void draw_stick_well(float cx, float cy, float r, float raw_x, float raw_
 
     if (out.active) {
         if (inverted) {
-            // Subtle raw ghost dot so inversion preview stays transparent.
             draw_circle(cx + px_raw * travel, cy + py_raw * travel, 3.0f, (SDL_Color){148, 163, 184, 130});
         }
         float sx = cx + shown.x * travel;
         float sy = cy + shown.y * travel;
-        draw_line(cx, cy, sx, sy, 2.0f, pc_a(c_leaf, 190));
-        draw_circle(sx, sy, 5.0f, c_leaf);
-        draw_circle_line(sx, sy, 5.0f, 1.0f, (SDL_Color){14, 34, 20, 220});
+        draw_line(cx, cy, sx, sy, 2.0f, pc_a(c_leaf, 195));
+        draw_circle(sx, sy, cap_r, c_leaf);
+        draw_circle_line(sx, sy, cap_r, 1.2f, (SDL_Color){14, 34, 20, 220});
     } else {
         float sx = cx + px_raw * travel;
         float sy = cy + py_raw * travel;
-        draw_circle(sx, sy, 3.0f, raw_mag > 0.04f ? pc_a(c_amber, 235) : (SDL_Color){196, 208, 224, 210});
+        SDL_Color cap_col = raw_mag > 0.04f ? pc_a(c_amber, 235) : (SDL_Color){68, 82, 108, 220};
+        draw_circle(sx, sy, cap_r * 0.82f, cap_col);
+        draw_circle_line(sx, sy, cap_r * 0.82f, 1.1f, (SDL_Color){255, 255, 255, 90});
     }
 }
 
-static void draw_gamepad_silhouette(SDL_FRect body, const PadDevice *dev, PadGlyphStyle style, float dz_l, float dz_r,
-                                    int inv_x, int inv_y) {
+static void draw_gamepad_silhouette(SDL_FRect body, const PadDevice *dev, PadGlyphStyle style, PadShellKind shell,
+                                    float dz_l, float dz_r, int inv_x, int inv_y) {
     static const SDL_Color c_leaf = {110, 231, 130, 255};
     static const SDL_Color c_gold = {255, 194, 62, 255};
+    static const SDL_Color c_cyan = {106, 205, 255, 255};
     static const SDL_Color c_dim = {203, 213, 225, 255};
     int conn = dev && dev->gp;
     SDL_Gamepad *gp = conn ? dev->gp : NULL;
-    int body_a = conn ? 236 : 155;
 
-    float cx = body.x + body.w * 0.5f;
-    float cy = body.y + body.h * 0.5f - (conn ? 0.0f : 14.0f);
-    float sy = cy - 52.0f;
+    // Fit aspect-locked shell rect cleanly inside body (leave room below for empty hint when disconnected).
+    float avail_w = body.w - 16.0f;
+    float avail_h = body.h - (conn ? 8.0f : 34.0f);
+    float sw = avail_w;
+    float sh = sw / PAD_SHELL_ASPECT;
+    if (sh > avail_h) {
+        sh = avail_h;
+        sw = sh * PAD_SHELL_ASPECT;
+    }
+    SDL_FRect sr = {
+        body.x + (body.w - sw) * 0.5f,
+        body.y + (avail_h - sh) * 0.5f + (conn ? 4.0f : 2.0f),
+        sw, sh,
+    };
 
-    // Labels by style
+    SDL_Texture *tex = pad_shell_tex(shell);
+    if (tex) draw_texture(tex, sr, conn ? 255 : 132);
+
+    const PadShellLayout *L = &PAD_SHELL_LAYOUTS[shell];
     const char *tl = style == PAD_STYLE_NINTENDO ? "ZL" : style == PAD_STYLE_PLAYSTATION ? "L2" : "LT";
     const char *tr = style == PAD_STYLE_NINTENDO ? "ZR" : style == PAD_STYLE_PLAYSTATION ? "R2" : "RT";
     const char *bl = style == PAD_STYLE_NINTENDO ? "L" : style == PAD_STYLE_PLAYSTATION ? "L1" : "LB";
     const char *br = style == PAD_STYLE_NINTENDO ? "R" : style == PAD_STYLE_PLAYSTATION ? "R1" : "RB";
 
-    // Analog triggers
+    // Analog triggers (clean pressure fill bars aligned directly above shell triggers)
     float lt = read_axis_norm(gp, SDL_GAMEPAD_AXIS_LEFT_TRIGGER);
     float rt = read_axis_norm(gp, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
     if (lt < 0.0f) lt = 0.0f;
     if (rt < 0.0f) rt = 0.0f;
-    SDL_FRect ltr = {cx - 116.0f, sy - 30.0f, 70.0f, 13.0f};
-    SDL_FRect rtr = {cx + 46.0f, sy - 30.0f, 70.0f, 13.0f};
-    draw_rrect(ltr, 6.5f, (SDL_Color){10, 14, 22, (Uint8)(conn ? 210 : 140)});
-    draw_rrect(rtr, 6.5f, (SDL_Color){10, 14, 22, (Uint8)(conn ? 210 : 140)});
-    if (lt > 0.02f) draw_rrect((SDL_FRect){ltr.x, ltr.y, fmaxf(ltr.w * lt, 10.0f), ltr.h}, 6.5f, c_leaf);
-    if (rt > 0.02f) draw_rrect((SDL_FRect){rtr.x + rtr.w - fmaxf(rtr.w * rt, 10.0f), rtr.y, fmaxf(rtr.w * rt, 10.0f), rtr.h}, 6.5f, c_leaf);
-    draw_rrect_line(ltr, 6.5f, 1.0f, (SDL_Color){255, 255, 255, (Uint8)(conn ? 48 : 26)});
-    draw_rrect_line(rtr, 6.5f, 1.0f, (SDL_Color){255, 255, 255, (Uint8)(conn ? 48 : 26)});
-    text_right(ltr.x - 8.0f, ltr.y + ltr.h * 0.5f, 10.5f, pc_a(c_dim, conn ? 225 : 130), tl);
-    text_draw(rtr.x + rtr.w + 8.0f, text_base(rtr.y + rtr.h * 0.5f, 10.5f), 10.5f, pc_a(c_dim, conn ? 225 : 130), tr);
+    SDL_FRect ltr = {sr.x + (L->lt_x - L->lt_w * 0.5f) * sr.w, sr.y + (L->lt_y - L->lt_h * 0.5f) * sr.h,
+                     L->lt_w * sr.w, fmaxf(11.0f, L->lt_h * sr.h)};
+    SDL_FRect rtr = {sr.x + (L->rt_x - L->rt_w * 0.5f) * sr.w, sr.y + (L->rt_y - L->rt_h * 0.5f) * sr.h,
+                     L->rt_w * sr.w, fmaxf(11.0f, L->rt_h * sr.h)};
+    draw_rrect(ltr, ltr.h * 0.5f, (SDL_Color){10, 14, 22, (Uint8)(conn ? 215 : 135)});
+    draw_rrect(rtr, rtr.h * 0.5f, (SDL_Color){10, 14, 22, (Uint8)(conn ? 215 : 135)});
+    if (lt > 0.02f) draw_rrect((SDL_FRect){ltr.x, ltr.y, fmaxf(ltr.w * lt, ltr.h), ltr.h}, ltr.h * 0.5f, c_leaf);
+    if (rt > 0.02f) {
+        float rw = fmaxf(rtr.w * rt, rtr.h);
+        draw_rrect((SDL_FRect){rtr.x + rtr.w - rw, rtr.y, rw, rtr.h}, rtr.h * 0.5f, c_leaf);
+    }
+    draw_rrect_line(ltr, ltr.h * 0.5f, 1.0f, (SDL_Color){255, 255, 255, (Uint8)(conn ? 54 : 26)});
+    draw_rrect_line(rtr, rtr.h * 0.5f, 1.0f, (SDL_Color){255, 255, 255, (Uint8)(conn ? 54 : 26)});
+    text_right(ltr.x - 6.0f, ltr.y + ltr.h * 0.5f, 10.0f, pc_a(c_dim, conn ? 230 : 125), tl);
+    text_draw(rtr.x + rtr.w + 6.0f, text_base(rtr.y + rtr.h * 0.5f, 10.0f), 10.0f, pc_a(c_dim, conn ? 230 : 125), tr);
 
-    // Bumpers
+    // Bumpers (aligned with shell shoulder contours)
     int lb_on = gp && SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
     int rb_on = gp && SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
-    SDL_FRect lbr = {cx - 118.0f, sy - 11.0f, 72.0f, 16.0f};
-    SDL_FRect rbr = {cx + 46.0f, sy - 11.0f, 72.0f, 16.0f};
-    draw_rrect(lbr, 8.0f, lb_on ? c_leaf : (SDL_Color){34, 42, 58, (Uint8)(conn ? 230 : 145)});
-    draw_rrect(rbr, 8.0f, rb_on ? c_leaf : (SDL_Color){34, 42, 58, (Uint8)(conn ? 230 : 145)});
-    draw_rrect_line(lbr, 8.0f, 1.0f, (SDL_Color){255, 255, 255, (Uint8)(lb_on ? 200 : conn ? 56 : 26)});
-    draw_rrect_line(rbr, 8.0f, 1.0f, (SDL_Color){255, 255, 255, (Uint8)(rb_on ? 200 : conn ? 56 : 26)});
-    text_center(lbr.x + lbr.w * 0.5f, lbr.y + lbr.h * 0.5f, 10.0f,
-                lb_on ? (SDL_Color){14, 34, 20, 255} : pc_a(c_dim, conn ? 235 : 135), bl);
-    text_center(rbr.x + rbr.w * 0.5f, rbr.y + rbr.h * 0.5f, 10.0f,
-                rb_on ? (SDL_Color){14, 34, 20, 255} : pc_a(c_dim, conn ? 235 : 135), br);
+    SDL_FRect lbr = {sr.x + (L->lb_x - L->lb_w * 0.5f) * sr.w, sr.y + (L->lb_y - L->lb_h * 0.5f) * sr.h,
+                     L->lb_w * sr.w, fmaxf(13.0f, L->lb_h * sr.h)};
+    SDL_FRect rbr = {sr.x + (L->rb_x - L->rb_w * 0.5f) * sr.w, sr.y + (L->rb_y - L->rb_h * 0.5f) * sr.h,
+                     L->rb_w * sr.w, fmaxf(13.0f, L->rb_h * sr.h)};
+    if (lb_on) draw_rrect(lbr, lbr.h * 0.5f, c_leaf);
+    if (rb_on) draw_rrect(rbr, rbr.h * 0.5f, c_leaf);
+    draw_rrect_line(lbr, lbr.h * 0.5f, 1.0f, (SDL_Color){255, 255, 255, (Uint8)(lb_on ? 210 : conn ? 48 : 22)});
+    draw_rrect_line(rbr, rbr.h * 0.5f, 1.0f, (SDL_Color){255, 255, 255, (Uint8)(rb_on ? 210 : conn ? 48 : 22)});
+    text_center(lbr.x + lbr.w * 0.5f, lbr.y + lbr.h * 0.5f, 9.5f,
+                lb_on ? (SDL_Color){14, 34, 20, 255} : pc_a(c_dim, conn ? 230 : 125), bl);
+    text_center(rbr.x + rbr.w * 0.5f, rbr.y + rbr.h * 0.5f, 9.5f,
+                rb_on ? (SDL_Color){14, 34, 20, 255} : pc_a(c_dim, conn ? 230 : 125), br);
 
-    // Grips + central body chassis
-    draw_rrect((SDL_FRect){cx - 136.0f, sy + 20.0f, 70.0f, 122.0f}, 32.0f, (SDL_Color){22, 29, 42, (Uint8)body_a});
-    draw_rrect((SDL_FRect){cx + 66.0f, sy + 20.0f, 70.0f, 122.0f}, 32.0f, (SDL_Color){22, 29, 42, (Uint8)body_a});
-    draw_rrect_line((SDL_FRect){cx - 136.0f, sy + 20.0f, 70.0f, 122.0f}, 32.0f, 1.2f,
-                    (SDL_Color){255, 255, 255, (Uint8)(conn ? 40 : 22)});
-    draw_rrect_line((SDL_FRect){cx + 66.0f, sy + 20.0f, 70.0f, 122.0f}, 32.0f, 1.2f,
-                    (SDL_Color){255, 255, 255, (Uint8)(conn ? 40 : 22)});
+    // PlayStation Touchpad live click + multi-touch finger dot overlay
+    if (L->touch_w > 0.0f && L->touch_h > 0.0f) {
+        SDL_FRect tpr = {sr.x + L->touch_x * sr.w, sr.y + L->touch_y * sr.h, L->touch_w * sr.w, L->touch_h * sr.h};
+        int tp_click = gp && SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_TOUCHPAD);
+        if (tp_click) {
+            draw_rrect(tpr, 6.0f, pc_a(c_leaf, 95));
+            draw_rrect_line(tpr, 6.0f, 1.6f, c_leaf);
+        }
+        if (gp && SDL_GetNumGamepadTouchpads(gp) > 0) {
+            int nf = SDL_GetNumGamepadTouchpadFingers(gp, 0);
+            if (nf > 4) nf = 4;
+            for (int f = 0; f < nf; f++) {
+                bool down = false;
+                float fx = 0.0f, fy = 0.0f, pressure = 0.0f;
+                if (SDL_GetGamepadTouchpadFinger(gp, 0, f, &down, &fx, &fy, &pressure) && down) {
+                    float px = tpr.x + fx * tpr.w;
+                    float py = tpr.y + fy * tpr.h;
+                    draw_circle(px, py, 4.5f, c_cyan);
+                    draw_circle_line(px, py, 6.5f, 1.2f, pc_a(c_cyan, 160));
+                }
+            }
+        }
+    }
 
-    SDL_FRect chassis = {cx - 132.0f, sy + 8.0f, 264.0f, 108.0f};
-    draw_rrect_grad(chassis, 40.0f, (SDL_Color){36, 46, 64, (Uint8)body_a}, (SDL_Color){20, 26, 38, (Uint8)(body_a + 12 > 255 ? 255 : body_a + 12)});
-    draw_rrect_line(chassis, 40.0f, 1.4f, (SDL_Color){255, 255, 255, (Uint8)(conn ? 54 : 28)});
-
-    // Center Back / Start (- / +)
+    // Center Back / Start / Guide buttons
     int back_on = gp && SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_BACK);
     int start_on = gp && SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_START);
-    SDL_FRect bk = {cx - 28.0f, sy + 28.0f, 20.0f, 12.0f};
-    SDL_FRect st = {cx + 8.0f, sy + 28.0f, 20.0f, 12.0f};
-    draw_rrect(bk, 6.0f, back_on ? c_gold : (SDL_Color){56, 68, 88, (Uint8)(conn ? 210 : 120)});
-    draw_rrect(st, 6.0f, start_on ? c_gold : (SDL_Color){56, 68, 88, (Uint8)(conn ? 210 : 120)});
-    text_center(bk.x + 10.0f, bk.y + 6.0f, 10.0f, back_on ? (SDL_Color){16, 20, 28, 255} : pc_a(c_dim, conn ? 220 : 120), "-");
-    text_center(st.x + 10.0f, st.y + 6.0f, 10.0f, start_on ? (SDL_Color){16, 20, 28, 255} : pc_a(c_dim, conn ? 220 : 120), "+");
+    int guide_on = gp && SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_GUIDE);
+    float bkx = sr.x + L->back_x * sr.w, bky = sr.y + L->back_y * sr.h;
+    float stx = sr.x + L->start_x * sr.w, sty = sr.y + L->start_y * sr.h;
+    float gdx = sr.x + L->guide_x * sr.w, gdy = sr.y + L->guide_y * sr.h;
+    if (shell == PAD_SHELL_PLAYSTATION) {
+        SDL_FRect bkr = {bkx - 3.5f, bky - 6.5f, 7.0f, 13.0f};
+        SDL_FRect str = {stx - 3.5f, sty - 6.5f, 7.0f, 13.0f};
+        draw_rrect(bkr, 3.5f, back_on ? c_gold : (SDL_Color){255, 255, 255, (Uint8)(conn ? 40 : 20)});
+        draw_rrect(str, 3.5f, start_on ? c_gold : (SDL_Color){255, 255, 255, (Uint8)(conn ? 40 : 20)});
+    } else {
+        float cr = fmaxf(5.5f, sr.h * 0.024f);
+        draw_circle(bkx, bky, cr, back_on ? c_gold : (SDL_Color){56, 68, 88, (Uint8)(conn ? 200 : 110)});
+        draw_circle(stx, sty, cr, start_on ? c_gold : (SDL_Color){56, 68, 88, (Uint8)(conn ? 200 : 110)});
+        if (shell == PAD_SHELL_NINTENDO) {
+            text_center(bkx, bky, 9.0f, back_on ? (SDL_Color){16, 20, 28, 255} : pc_a(c_dim, conn ? 225 : 115), "-");
+            text_center(stx, sty, 9.0f, start_on ? (SDL_Color){16, 20, 28, 255} : pc_a(c_dim, conn ? 225 : 115), "+");
+        }
+    }
+    if (guide_on) {
+        float gr = fmaxf(7.5f, sr.h * 0.032f);
+        draw_circle(gdx, gdy, gr, pc_a(c_gold, 210));
+        draw_circle_line(gdx, gdy, gr + 2.0f, 1.5f, c_gold);
+    }
 
-    // 4-way D-Pad
-    float dpx = cx - 42.0f, dpy = sy + 78.0f;
+    // 4-way D-Pad directional segment highlights (aligned to shell D-Pad)
+    float dpx = sr.x + L->dpad_x * sr.w, dpy = sr.y + L->dpad_y * sr.h;
+    float dpr = L->dpad_r * sr.h;
     int du = gp && SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_DPAD_UP);
     int dd = gp && SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_DPAD_DOWN);
     int dl = gp && SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_DPAD_LEFT);
     int dr = gp && SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
-    SDL_Color dp_off = {12, 16, 24, (Uint8)(conn ? 225 : 145)};
-    draw_rrect((SDL_FRect){dpx - 6.0f, dpy - 19.0f, 12.0f, 38.0f}, 3.0f, dp_off);
-    draw_rrect((SDL_FRect){dpx - 19.0f, dpy - 6.0f, 38.0f, 12.0f}, 3.0f, dp_off);
-    if (du) draw_rrect((SDL_FRect){dpx - 5.5f, dpy - 18.5f, 11.0f, 14.0f}, 2.5f, c_leaf);
-    if (dd) draw_rrect((SDL_FRect){dpx - 5.5f, dpy + 4.5f, 11.0f, 14.0f}, 2.5f, c_leaf);
-    if (dl) draw_rrect((SDL_FRect){dpx - 18.5f, dpy - 5.5f, 14.0f, 11.0f}, 2.5f, c_leaf);
-    if (dr) draw_rrect((SDL_FRect){dpx + 4.5f, dpy - 5.5f, 14.0f, 11.0f}, 2.5f, c_leaf);
-    draw_circle(dpx, dpy, 4.0f, (SDL_Color){42, 52, 70, (Uint8)(conn ? 220 : 120)});
+    float arm_w = dpr * 0.52f, arm_l = dpr * 0.62f, gap = dpr * 0.30f;
+    if (du) draw_rrect((SDL_FRect){dpx - arm_w * 0.5f, dpy - gap - arm_l, arm_w, arm_l}, 2.5f, c_leaf);
+    if (dd) draw_rrect((SDL_FRect){dpx - arm_w * 0.5f, dpy + gap, arm_w, arm_l}, 2.5f, c_leaf);
+    if (dl) draw_rrect((SDL_FRect){dpx - gap - arm_l, dpy - arm_w * 0.5f, arm_l, arm_w}, 2.5f, c_leaf);
+    if (dr) draw_rrect((SDL_FRect){dpx + gap, dpy - arm_w * 0.5f, arm_l, arm_w}, 2.5f, c_leaf);
 
-    // Face button diamond (adapted to Switch / Xbox / PlayStation / Generic)
-    float fx = cx + 82.0f, fy = sy + 44.0f, fo = 17.5f, fr = 9.5f;
+    // Face button diamond (aligned to shell face bezels)
+    float fx = sr.x + L->face_x * sr.w, fy = sr.y + L->face_y * sr.h;
+    float fo = L->face_off * sr.h, fr = L->face_r * sr.h;
     int bn = gp && SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_NORTH);
     int bs = gp && SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_SOUTH);
     int bw = gp && SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_WEST);
@@ -347,15 +441,15 @@ static void draw_gamepad_silhouette(SDL_FRect body, const PadDevice *dev, PadGly
     draw_face_glyph(fx - fo, fy, fr, style, 2, bw, !conn);
     draw_face_glyph(fx + fo, fy, fr, style, 3, be, !conn);
 
-    // Left & Right analog sticks with live deadzone rings
+    // Left & Right analog sticks with live deadzone rings (aligned to shell stick wells)
     float lx_raw = read_axis_norm(gp, SDL_GAMEPAD_AXIS_LEFTX);
     float ly_raw = read_axis_norm(gp, SDL_GAMEPAD_AXIS_LEFTY);
     float rx_raw = read_axis_norm(gp, SDL_GAMEPAD_AXIS_RIGHTX);
     float ry_raw = read_axis_norm(gp, SDL_GAMEPAD_AXIS_RIGHTY);
     int l3 = gp && SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_LEFT_STICK);
     int r3 = gp && SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_RIGHT_STICK);
-    draw_stick_well(cx - 84.0f, sy + 46.0f, 28.0f, lx_raw, ly_raw, dz_l, 0, 0, l3, conn);
-    draw_stick_well(cx + 42.0f, sy + 80.0f, 28.0f, rx_raw, ry_raw, dz_r, inv_x, inv_y, r3, conn);
+    draw_stick_well(sr.x + L->ls_x * sr.w, sr.y + L->ls_y * sr.h, L->ls_r * sr.h, lx_raw, ly_raw, dz_l, 0, 0, l3, conn);
+    draw_stick_well(sr.x + L->rs_x * sr.w, sr.y + L->rs_y * sr.h, L->rs_r * sr.h, rx_raw, ry_raw, dz_r, inv_x, inv_y, r3, conn);
 }
 
 static void draw_raw_joystick(SDL_FRect body, const PadDevice *dev) {
@@ -463,7 +557,9 @@ void pad_tester_draw(SDL_FRect area, float mx, float my, int click, int *pointer
 
     int idx = pad_select_index(g_pad_n, slot_pref, g_last_touched);
     const PadDevice *dev = idx >= 0 ? &g_pads[idx] : NULL;
-    PadGlyphStyle style = pad_resolve_glyph_style(cfg_glyphs, dev ? dev->type : SDL_GAMEPAD_TYPE_UNKNOWN);
+    SDL_GamepadType dev_type = dev ? dev->type : SDL_GAMEPAD_TYPE_UNKNOWN;
+    PadGlyphStyle style = pad_resolve_glyph_style(cfg_glyphs, dev_type);
+    PadShellKind shell = pad_resolve_shell_kind(cfg_glyphs, dev_type);
 
     // Header row
     float hx = area.x + 16.0f, hw = area.w - 32.0f;
@@ -513,7 +609,7 @@ void pad_tester_draw(SDL_FRect area, float mx, float my, int click, int *pointer
     if (dev && !dev->is_gamepad) {
         draw_raw_joystick(body, dev);
     } else {
-        draw_gamepad_silhouette(body, dev, style, (float)dz_l_pct / 100.0f, (float)dz_r_pct / 100.0f, inv_x, inv_y);
+        draw_gamepad_silhouette(body, dev, style, shell, (float)dz_l_pct / 100.0f, (float)dz_r_pct / 100.0f, inv_x, inv_y);
         if (!dev) {
             text_wrap(body.x + 12.0f, body.y + body.h - 22.0f, body.w - 24.0f, 12.0f, 15.0f, c_faint,
                       ui_text(UI_PAD_EMPTY_HINT), 2, 1);

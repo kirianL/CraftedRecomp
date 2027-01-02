@@ -2680,6 +2680,31 @@ int main(int argc, char **argv) {
         CHECK(pad_resolve_glyph_style("auto", SDL_GAMEPAD_TYPE_PS5) == PAD_STYLE_PLAYSTATION);
         CHECK(pad_resolve_glyph_style("auto", SDL_GAMEPAD_TYPE_XBOX360) == PAD_STYLE_XBOX);
         CHECK(pad_resolve_glyph_style("auto", SDL_GAMEPAD_TYPE_STANDARD) == PAD_STYLE_GENERIC);
+        CHECK(pad_resolve_glyph_style("nintendo", SDL_GAMEPAD_TYPE_XBOXONE) == PAD_STYLE_NINTENDO);
+        CHECK(pad_resolve_glyph_style("playstation", SDL_GAMEPAD_TYPE_XBOXONE) == PAD_STYLE_PLAYSTATION);
+
+        // Hardware shell selection (Auto by SDL type + explicit glyph overrides) & layout anchor bounds.
+        CHECK(pad_resolve_shell_kind("auto", SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO) == PAD_SHELL_NINTENDO);
+        CHECK(pad_resolve_shell_kind("auto", SDL_GAMEPAD_TYPE_PS4) == PAD_SHELL_PLAYSTATION);
+        CHECK(pad_resolve_shell_kind("auto", SDL_GAMEPAD_TYPE_PS5) == PAD_SHELL_PLAYSTATION);
+        CHECK(pad_resolve_shell_kind("auto", SDL_GAMEPAD_TYPE_XBOXONE) == PAD_SHELL_XBOX);
+        CHECK(pad_resolve_shell_kind("auto", SDL_GAMEPAD_TYPE_UNKNOWN) == PAD_SHELL_XBOX);
+        CHECK(pad_resolve_shell_kind("switch", SDL_GAMEPAD_TYPE_XBOXONE) == PAD_SHELL_NINTENDO);
+        CHECK(pad_resolve_shell_kind("nintendo", SDL_GAMEPAD_TYPE_XBOXONE) == PAD_SHELL_NINTENDO);
+        CHECK(pad_resolve_shell_kind("dualsense", SDL_GAMEPAD_TYPE_XBOXONE) == PAD_SHELL_PLAYSTATION);
+        CHECK(pad_resolve_shell_kind("playstation", SDL_GAMEPAD_TYPE_XBOXONE) == PAD_SHELL_PLAYSTATION);
+        CHECK(pad_resolve_shell_kind("xbox", SDL_GAMEPAD_TYPE_PS5) == PAD_SHELL_XBOX);
+        for (int s = 0; s < PAD_SHELL_COUNT; s++) {
+            const PadShellLayout *L = &PAD_SHELL_LAYOUTS[s];
+            CHECK(L->ls_x > 0.0f && L->ls_x < 1.0f && L->ls_y > 0.0f && L->ls_y < 1.0f && L->ls_r > 0.0f);
+            CHECK(L->rs_x > 0.0f && L->rs_x < 1.0f && L->rs_y > 0.0f && L->rs_y < 1.0f && L->rs_r > 0.0f);
+            CHECK(L->dpad_x > 0.0f && L->dpad_x < 1.0f && L->dpad_y > 0.0f && L->dpad_y < 1.0f);
+            CHECK(L->face_x > 0.0f && L->face_x < 1.0f && L->face_y > 0.0f && L->face_y < 1.0f);
+            CHECK(L->back_x > 0.0f && L->back_x < 1.0f && L->start_x > 0.0f && L->start_x < 1.0f);
+            CHECK(L->lb_x > 0.0f && L->rb_x < 1.0f && L->lt_x > 0.0f && L->rt_x < 1.0f);
+            if (s == PAD_SHELL_PLAYSTATION) CHECK(L->touch_w > 0.0f && L->touch_h > 0.0f && L->ls_y == L->rs_y);
+            else CHECK(L->touch_w == 0.0f && L->ls_y < L->rs_y);
+        }
 
         CHECK(pad_select_index(0, 0, 0) == -1);
         CHECK(pad_select_index(3, 0, 2) == 2);

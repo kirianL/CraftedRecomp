@@ -226,6 +226,8 @@ void draw_line(float x0, float y0, float x1, float y1, float width, SDL_Color c)
 void draw_clip(SDL_FRect r);
 void draw_clip_reset(void);
 void draw_icon(int icon, float cx, float cy, float size, SDL_Color c);
+SDL_Texture *draw_load_png_mem(const void *data, size_t len);
+void draw_texture(SDL_Texture *tex, SDL_FRect dst, uint8_t alpha);
 float text_width(float size, const char *s);
 float text_draw(float x, float baseline, float size, SDL_Color c, const char *s);   // returns the x after it
 float text_base(float cy, float size);                                             // the baseline centring caps on cy

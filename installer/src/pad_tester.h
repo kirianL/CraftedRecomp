@@ -1,6 +1,7 @@
 // Live SDL3 physical gamepad visualizer & universal raw joystick tester for the launcher's Controls settings tab.
 // Pure math/selection helpers live inline here so tests/launcher/prefs_test.c can verify them without extra link units.
 #pragma once
+#include "pad_shell_layout.h"
 #include <SDL3/SDL.h>
 #include <math.h>
 #include <stdint.h>
@@ -38,8 +39,8 @@ static inline PadStickOut pad_apply_right_invert(PadStickOut s, int inv_x, int i
 
 static inline PadGlyphStyle pad_resolve_glyph_style(const char *cfg_glyphs, SDL_GamepadType sdl_type) {
     if (cfg_glyphs && *cfg_glyphs && strcmp(cfg_glyphs, "auto") != 0) {
-        if (!strcmp(cfg_glyphs, "switch")) return PAD_STYLE_NINTENDO;
-        if (!strcmp(cfg_glyphs, "dualsense")) return PAD_STYLE_PLAYSTATION;
+        if (!strcmp(cfg_glyphs, "switch") || !strcmp(cfg_glyphs, "nintendo")) return PAD_STYLE_NINTENDO;
+        if (!strcmp(cfg_glyphs, "dualsense") || !strcmp(cfg_glyphs, "playstation")) return PAD_STYLE_PLAYSTATION;
         if (!strcmp(cfg_glyphs, "xbox") || !strcmp(cfg_glyphs, "steamdeck") || !strcmp(cfg_glyphs, "legiongo"))
             return PAD_STYLE_XBOX;
         return PAD_STYLE_GENERIC;
@@ -62,6 +63,13 @@ static inline PadGlyphStyle pad_resolve_glyph_style(const char *cfg_glyphs, SDL_
     default:
         return PAD_STYLE_GENERIC;
     }
+}
+
+static inline PadShellKind pad_resolve_shell_kind(const char *cfg_glyphs, SDL_GamepadType sdl_type) {
+    PadGlyphStyle st = pad_resolve_glyph_style(cfg_glyphs, sdl_type);
+    if (st == PAD_STYLE_NINTENDO) return PAD_SHELL_NINTENDO;
+    if (st == PAD_STYLE_PLAYSTATION) return PAD_SHELL_PLAYSTATION;
+    return PAD_SHELL_XBOX;
 }
 
 static inline int pad_select_index(int count, int slot_pref, int last_touched) {

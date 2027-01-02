@@ -446,3 +446,24 @@ void draw_set_scale(float px) {
 }
 
 float draw_scale(void) { return PX; }
+
+SDL_Texture *draw_load_png_mem(const void *data, size_t len) {
+    if (!R || !data || !len) return NULL;
+    SDL_IOStream *io = SDL_IOFromConstMem(data, len);
+    if (!io) return NULL;
+    SDL_Surface *surf = SDL_LoadPNG_IO(io, true);
+    if (!surf) return NULL;
+    SDL_Texture *tex = SDL_CreateTextureFromSurface(R, surf);
+    SDL_DestroySurface(surf);
+    if (tex) {
+        SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+        SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_LINEAR);
+    }
+    return tex;
+}
+
+void draw_texture(SDL_Texture *tex, SDL_FRect dst, uint8_t alpha) {
+    if (!R || !tex || dst.w <= 0.0f || dst.h <= 0.0f) return;
+    SDL_SetTextureAlphaMod(tex, alpha);
+    SDL_RenderTexture(R, tex, NULL, &dst);
+}
