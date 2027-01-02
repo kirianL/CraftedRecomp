@@ -30,6 +30,7 @@ HARNESS = r"""
 #include <stdio.h>
 #include <string.h>
 
+#include "audio.h"
 #include "cfg.h"
 #include "diag_bundle.h"
 #include "gfx.h"
@@ -65,6 +66,36 @@ int vk_mem_vram(uint64_t *used, uint64_t *budget, int *exact) {
 void vk_mem_vram_peaks(uint64_t *used_peak, uint64_t *budget_peak) { (void)used_peak; (void)budget_peak; }
 int vk_mem_low_vram_profile(void) { return 0; }
 int vk_mem_uma(void) { return 0; }
+void audio_sdl_health(AudioHealth *out) {
+    out->sdl_state = 1;
+    out->device_open = 1;
+    out->active_streams = 2;
+    out->sample_rate = 48000;
+    out->buffer_frames = 480;
+    out->callbacks = 1234;
+    out->reopens = 1;
+    out->api_errors = 0;
+    out->stream_underruns = 3;
+    out->stream_underrun_bytes = 2048;
+    snprintf(out->stall, sizeof out->stall, "dev=open cb=1234 last_cb_ms=4 reopens=1 errs=0");
+}
+void audio_mixer_health(AudioHealth *out) {
+    out->mixers_active = 1;
+    out->mixer_playing = 1;
+    out->mixer_underruns = 2;
+    out->mixer_missing_frames = 320;
+    out->mixer_skipped_frames = 64;
+    out->mixer_overruns = 1;
+    out->mixer_callback_frames = 48000;
+    out->mixer_callback_nonzero = 47000;
+    out->mixer_queued_frames = 960;
+}
+void audout_health(AudioHealth *out) {
+    out->audout_active = 1;
+    out->audout_played_samples = 96000;
+    out->audout_stalls = 0;
+    out->audout_stuck = 0;
+}
 int vk_device_lost(void) { return 0; }
 const char *vk_device_last_step(void) { return NULL; }
 int vk_scene_view_rect(float *w, float *h) { (void)w; (void)h; return 0; }
@@ -281,6 +312,16 @@ def run_bundle(exe: Path, profile: Path, env: dict[str, str], mode: str,
                 failures.append(f"[{label}] logs/runtime.log was not redacted to %USERPROFILE%")
         if "system_info.txt" in contents:
             sys_text = contents["system_info.txt"].decode("utf-8", "replace")
+            for needle in (
+                "[audio]",
+                "Sample rate = 48000 Hz, buffer frames = 480",
+                "Reopens = 1, API errors = 0",
+                "Stream underruns = 3 (2048 bytes)",
+                "Mixer underruns = 2, silence frames = 320, skipped frames = 64, overruns = 1",
+                "[windows_events]",
+            ):
+                if needle not in sys_text:
+                    failures.append(f"[{label}] missing {needle!r} in system_info.txt")
             if expect_unclean:
                 if "[previous_session]" not in sys_text or "unclean_exit = yes" not in sys_text:
                     failures.append(f"[{label}] missing [previous_session] / unclean_exit = yes in system_info.txt")

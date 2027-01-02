@@ -77,6 +77,24 @@ typedef struct Mixer {
 
 static _Atomic float device_volume = 1.0f;
 
+// Process-global lock-free mirrors so diagnostics never dereference live Mixer structs.
+static _Atomic uint64_t g_mix_active, g_mix_playing, g_mix_underruns, g_mix_missing, g_mix_skipped;
+static _Atomic uint64_t g_mix_overruns, g_mix_cb_frames, g_mix_cb_nonzero, g_mix_last_pull_ns, g_mix_queued;
+
+void audio_mixer_health(AudioHealth *out) {
+    if (!out) return;
+    out->mixers_active = atomic_load_explicit(&g_mix_active, memory_order_acquire);
+    out->mixer_playing = atomic_load_explicit(&g_mix_playing, memory_order_acquire);
+    out->mixer_underruns = atomic_load_explicit(&g_mix_underruns, memory_order_relaxed);
+    out->mixer_missing_frames = atomic_load_explicit(&g_mix_missing, memory_order_relaxed);
+    out->mixer_skipped_frames = atomic_load_explicit(&g_mix_skipped, memory_order_relaxed);
+    out->mixer_overruns = atomic_load_explicit(&g_mix_overruns, memory_order_relaxed);
+    out->mixer_callback_frames = atomic_load_explicit(&g_mix_cb_frames, memory_order_relaxed);
+    out->mixer_callback_nonzero = atomic_load_explicit(&g_mix_cb_nonzero, memory_order_relaxed);
+    out->mixer_last_pull_ns = atomic_load_explicit(&g_mix_last_pull_ns, memory_order_acquire);
+    out->mixer_queued_frames = atomic_load_explicit(&g_mix_queued, memory_order_relaxed);
+}
+
 static unsigned audio_revision(const AudioRenderer *r) { unsigned byte = r->revision >> 24; return byte >= '0' ? byte - '0' : 0; }
 static void report_once(Mixer *m, unsigned bit, const char *msg, int value) {
     if (m->reported & (1u << bit)) return;
@@ -89,8 +107,11 @@ static void report_once(Mixer *m, unsigned bit, const char *msg, int value) {
 static void ring_pull(void *ud, float *out, uint32_t frames) {
     Mixer *m = ud;
     const int oc = m->channels;
-    atomic_store_explicit(&m->pulled_ns, kern_now_ns(), memory_order_release);
+    uint64_t pnow = kern_now_ns();
+    atomic_store_explicit(&m->pulled_ns, pnow, memory_order_release);
+    atomic_store_explicit(&g_mix_last_pull_ns, pnow, memory_order_release);
     atomic_fetch_add(&m->callback_frames, frames);
+    atomic_fetch_add_explicit(&g_mix_cb_frames, frames, memory_order_relaxed);
     unsigned epoch = atomic_load_explicit(&m->stop_epoch, memory_order_acquire);
     uint64_t rd = atomic_load(&m->rd), wr = atomic_load_explicit(&m->wr, memory_order_acquire), have = wr - rd;
     if (epoch != m->callback_epoch) {   // the renderer stopped: drop what was queued before the stop
@@ -122,7 +143,9 @@ static void ring_pull(void *ud, float *out, uint32_t frames) {
     uint64_t keep = (prefill > (uint64_t)m->target ? prefill : (uint64_t)m->target) + frames;
     uint64_t slack = (uint64_t)m->rate * QUEUE_SLACK_MS / 1000;
     if (have > keep + slack) {   // piled up while the device stalled: skip the oldest, keep target + request
-        atomic_fetch_add(&m->skipped_frames, have - keep);
+        uint64_t sk = have - keep;
+        atomic_fetch_add(&m->skipped_frames, sk);
+        atomic_fetch_add_explicit(&g_mix_skipped, sk, memory_order_relaxed);
         rd = wr - keep;
         have = keep;
     }
@@ -138,13 +161,18 @@ static void ring_pull(void *ud, float *out, uint32_t frames) {
         nonzero += sound;
     }
     atomic_fetch_add(&m->callback_nonzero, nonzero);
+    atomic_fetch_add_explicit(&g_mix_cb_nonzero, nonzero, memory_order_relaxed);
     if (n < frames) {
-        memset(out + (size_t)oc * n, 0, (size_t)(frames - n) * oc * sizeof(float));
+        uint64_t miss = frames - n;
+        memset(out + (size_t)oc * n, 0, (size_t)miss * oc * sizeof(float));
         atomic_fetch_add(&m->underruns, 1);
-        atomic_fetch_add(&m->missing_frames, frames - n);
+        atomic_fetch_add(&m->missing_frames, miss);
+        atomic_fetch_add_explicit(&g_mix_underruns, 1, memory_order_relaxed);
+        atomic_fetch_add_explicit(&g_mix_missing, miss, memory_order_relaxed);
         m->ready = 0;
     }
     atomic_store_explicit(&m->rd, rd + n, memory_order_release);
+    atomic_store_explicit(&g_mix_queued, wr >= (rd + n) ? wr - (rd + n) : 0, memory_order_relaxed);
 }
 
 // The pacing figures of the device: its period (converted to renderer frames: SDL resamples the stream), the output
@@ -178,6 +206,7 @@ static void output_push(Mixer *m, const float *out, int frames) {
     uint64_t wr = atomic_load(&m->wr), rd = atomic_load_explicit(&m->rd, memory_order_acquire);
     if (wr + (uint64_t)frames - rd > RING_FRAMES) {   // device stalled: drop this frame
         atomic_fetch_add(&m->overruns, 1);
+        atomic_fetch_add_explicit(&g_mix_overruns, 1, memory_order_relaxed);
         return;
     }
     for (int i = 0; i < frames; i++) {
@@ -260,6 +289,8 @@ void audio_mixer_open(AudioRenderer *r) {
     if (!m->sink_address || !m->sink_size || !m->sink_offset || !m->sink_old || !m->sink_written)
         rt_fatal("audio sink state allocation");
     r->mixer = m;
+    atomic_fetch_add_explicit(&g_mix_active, 1, memory_order_release);
+    if (r->state == 0) atomic_fetch_add_explicit(&g_mix_playing, 1, memory_order_release);
     rt_log("audio: renderer mix to the output, %d Hz stereo float (device %u Hz), prefill %d ms, device period %d "
            "frames; the device paces rendering at %.1f ms queued", m->rate, dev_rate, m->prefill * 5, m->period,
            m->target * 1000.0 / m->rate);
@@ -268,16 +299,22 @@ void audio_mixer_open(AudioRenderer *r) {
 void audio_mixer_set_running(AudioRenderer *r, int running) {
     Mixer *m = r->mixer;
     if (!m) return;
+    int was = atomic_load_explicit(&m->playing, memory_order_acquire);
     if (!running) {
         atomic_store_explicit(&m->flush_until, atomic_load_explicit(&m->wr, memory_order_acquire), memory_order_release);
         atomic_fetch_add_explicit(&m->stop_epoch, 1, memory_order_release);
     }
     atomic_store_explicit(&m->playing, running, memory_order_release);
+    if (running && !was) atomic_fetch_add_explicit(&g_mix_playing, 1, memory_order_release);
+    else if (!running && was) atomic_fetch_sub_explicit(&g_mix_playing, 1, memory_order_release);
 }
 
 void audio_mixer_close(AudioRenderer *r) {
     Mixer *m = r->mixer;
     if (!m) return;
+    int was = atomic_exchange_explicit(&m->playing, 0, memory_order_acq_rel);
+    if (was) atomic_fetch_sub_explicit(&g_mix_playing, 1, memory_order_release);
+    atomic_fetch_sub_explicit(&g_mix_active, 1, memory_order_release);
     audio_dev_close(m->dev);   // returns once a running ring_pull has finished
     for (int i = 0; i < m->nsplit; i++) free(m->split[i].ids);
     for (int i = 0; i < r->param.effect_count; i++) {

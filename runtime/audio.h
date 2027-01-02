@@ -12,6 +12,44 @@ void audio_apply_volume(void);
 // Lock-free summary of device callback progress and recovery counters for watchdog / stall dumps.
 void audio_stall_info(char *buf, size_t cap);
 
+// Plain POD snapshot filled lock-free from process-global atomics across audio_sdl.c, audio_mixer.c, and audout.c.
+typedef struct {
+    int32_t sdl_state;              // 0 uninitialised, 1 ready, -1 failed
+    int32_t device_open;
+    uint64_t active_streams;
+    uint32_t sample_rate;
+    uint32_t buffer_frames;
+    uint64_t callbacks;
+    uint64_t last_cb_ns;
+    uint64_t reopens;
+    uint64_t api_errors;
+    uint64_t stream_underruns;
+    uint64_t stream_underrun_bytes;
+    char stall[192];
+
+    uint64_t mixers_active;
+    uint64_t mixer_playing;
+    uint64_t mixer_underruns;
+    uint64_t mixer_missing_frames;
+    uint64_t mixer_skipped_frames;
+    uint64_t mixer_overruns;
+    uint64_t mixer_callback_frames;
+    uint64_t mixer_callback_nonzero;
+    uint64_t mixer_last_pull_ns;
+    uint64_t mixer_queued_frames;
+
+    uint64_t audout_active;
+    uint64_t audout_played_samples;
+    uint64_t audout_stalls;
+    uint64_t audout_stuck;
+} AudioHealth;
+
+void audio_sdl_health(AudioHealth *out);
+void audio_mixer_health(AudioHealth *out);
+void audout_health(AudioHealth *out);
+// Concise single-line lock-free health summary combining all linked audio layers.
+void audio_health_summary(char *buf, size_t cap);
+
 typedef struct AudioDev AudioDev;
 
 // An SDL3 stream of PCM16 at AUDIO_RATE with `channels` channels on the shared playback device, started. NULL when this run plays no audio: --null-gfx, CRAFTED_AUDIO=0, or no device.

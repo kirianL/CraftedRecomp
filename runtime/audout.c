@@ -61,9 +61,22 @@ typedef struct {
     uint64_t stalls, log_ns;
 } AudioOut;
 
+// Process-global lock-free mirrors so diagnostics never dereference live AudioOut structs.
+static volatile int64_t g_out_active, g_out_played, g_out_stalls, g_out_stuck;
+
+void audout_health(AudioHealth *out) {
+    if (!out) return;
+    out->audout_active = (uint64_t)__atomic_load_n(&g_out_active, __ATOMIC_ACQUIRE);
+    out->audout_played_samples = (uint64_t)__atomic_load_n(&g_out_played, __ATOMIC_RELAXED);
+    out->audout_stalls = (uint64_t)__atomic_load_n(&g_out_stalls, __ATOMIC_RELAXED);
+    out->audout_stuck = (uint64_t)__atomic_load_n(&g_out_stuck, __ATOMIC_ACQUIRE);
+}
+
 static void release_head(AudioOut *o) {
     if (o->nreleased < AUDOUT_QUEUE) o->released[o->nreleased++] = o->queued[0];
-    o->played += o->queued_samples[0];
+    uint64_t ns = o->queued_samples[0];
+    o->played += ns;
+    __atomic_add_fetch(&g_out_played, (int64_t)ns, __ATOMIC_RELAXED);
     o->released_at = o->queued_end[0];
     o->nqueued--;
     memmove(o->queued, o->queued + 1, o->nqueued * sizeof *o->queued);
@@ -114,6 +127,7 @@ static int release_on_device(AudioOut *o, uint64_t now) {
             return release_on_host_clock(o, now);
         }
         o->stuck = 0;   // the device takes samples again
+        __atomic_sub_fetch(&g_out_stuck, 1, __ATOMIC_RELEASE);
         device_anchor(o, now);
         rt_log("audout: the output device plays again");
     }
@@ -123,6 +137,8 @@ static int release_on_device(AudioOut *o, uint64_t now) {
     } else if (now - o->progress_ns > STALL_NS) {
         o->stuck = 1;
         o->stalls++;
+        __atomic_add_fetch(&g_out_stuck, 1, __ATOMIC_RELEASE);
+        __atomic_add_fetch(&g_out_stalls, 1, __ATOMIC_RELAXED);
         audio_dev_clear(o->dev);
         o->seen = audio_dev_consumed(o->dev);
         // the host clock takes over from the device's last progress: the buffers due since go back at once
@@ -315,6 +331,8 @@ static void audio_out_close(void *p) {
     int away = kern_core_away();
     plat_thread_join(o->thread);
     kern_core_back(&away);
+    if (o->stuck) __atomic_sub_fetch(&g_out_stuck, 1, __ATOMIC_RELEASE);
+    __atomic_sub_fetch(&g_out_active, 1, __ATOMIC_RELEASE);
     kern_handle_close(o->event);
     if (o->dev) {
         uint64_t n, bytes;
@@ -371,6 +389,7 @@ void audout_manager_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *rs
         o->running = 1;
         o->thread = plat_thread_new(play_thread, o, "audout");
         if (!o->thread) rt_fatal("audout: cannot start the play thread");
+        __atomic_add_fetch(&g_out_active, 1, __ATOMIC_RELEASE);
         IpcBuffer b = out_buffer(rq, &pointer);
         put_name(&b, rs, pointer);
         uint32_t out[4] = {AUDOUT_RATE, o->channels, FORMAT_PCM16, STATE_STOPPED};

@@ -38,6 +38,7 @@
 #include <cpuid.h>
 #endif
 
+#include "audio.h"
 #include "cfg.h"
 #include "cfg_defaults.h"
 #include "diag_bundle.h"
@@ -74,6 +75,9 @@
 extern int mod_loader_enabled(void) __attribute__((weak));
 extern int mod_loader_count(void) __attribute__((weak));
 extern const char *mod_loader_name(int index) __attribute__((weak));
+extern void audio_sdl_health(AudioHealth *out) __attribute__((weak));
+extern void audio_mixer_health(AudioHealth *out) __attribute__((weak));
+extern void audout_health(AudioHealth *out) __attribute__((weak));
 
 // ---------------------------------------------------------------- growable byte buffer
 
@@ -979,51 +983,49 @@ static void xml_collect_data(const char *xml, char *out, size_t cap) {
     }
 }
 
-static int append_windows_crash_events(Buf *b) {
-    if (!buf_str(b, "\n[windows_events]\n")) return 0;
-    HMODULE mod = LoadLibraryExA("wevtapi.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (!mod) return buf_str(b, "events = not available (wevtapi.dll load failed)\n");
+static int xml_tag_text(const char *xml, const char *open_prefix, const char *close_tag, char *out, size_t cap) {
+    if (!out || !cap) return 0;
+    out[0] = 0;
+    const char *t = strstr(xml, open_prefix);
+    if (!t) return 0;
+    const char *gt = strchr(t, '>');
+    if (!gt) return 0;
+    const char *val = gt + 1;
+    const char *end = strstr(val, close_tag);
+    if (!end || end < val) return 0;
+    size_t len = (size_t)(end - val);
+    if (len >= cap) len = cap - 1;
+    memcpy(out, val, len);
+    out[len] = 0;
+    return len > 0;
+}
 
-    PFN_EvtQuery pQuery = (PFN_EvtQuery)(void *)GetProcAddress(mod, "EvtQuery");
-    PFN_EvtNext pNext = (PFN_EvtNext)(void *)GetProcAddress(mod, "EvtNext");
-    PFN_EvtRender pRender = (PFN_EvtRender)(void *)GetProcAddress(mod, "EvtRender");
-    PFN_EvtClose pClose = (PFN_EvtClose)(void *)GetProcAddress(mod, "EvtClose");
-    if (!pQuery || !pNext || !pRender || !pClose) {
-        FreeLibrary(mod);
-        return buf_str(b, "events = not available (missing event log exports)\n");
-    }
+#define DIAG_WEVT_BUDGET_MS 1000u
+#define DIAG_WEVT_NEXT_TIMEOUT_MS 250u
 
-    static const wchar_t kQuery[] =
-        L"*[System[(Provider[@Name='Application Error'] or Provider[@Name='Application Hang']) "
-        L"and TimeCreated[timediff(@SystemTime) <= " L"" DIAG_WEVT_WINDOW_MS L"]]]";
-    DIAG_EVT_HANDLE results = pQuery(NULL, L"Application", kQuery,
+static int query_channel_events(Buf *b, PFN_EvtQuery pQuery, PFN_EvtNext pNext, PFN_EvtRender pRender,
+                                PFN_EvtClose pClose, const wchar_t *channel, const wchar_t *xpath,
+                                const char *target, int require_match, uint64_t deadline_ms,
+                                int *found_total, int *query_failed) {
+    DIAG_EVT_HANDLE results = pQuery(NULL, channel, xpath,
                                      DIAG_EVT_QUERY_CHANNEL_PATH | DIAG_EVT_QUERY_REVERSE_DIRECTION);
     if (!results) {
-        DWORD err = GetLastError();
-        FreeLibrary(mod);
-        return buf_fmt(b, "events = not available (query failed, error %lu)\n", (unsigned long)err);
+        *query_failed = 1;
+        return 1;
     }
-
-    char exe_path[PLAT_PATH_MAX] = "";
-    const char *target = NULL;
-    if (plat_exe_path(exe_path, sizeof exe_path) && exe_path[0])
-        target = path_basename(exe_path);
-
     DWORD xml_cap = 32u * 1024u;
     wchar_t *xml_w = malloc(xml_cap);
     int scanned = 0, found = 0;
+    int ok_buf = 1;
     if (xml_w) {
-        while (scanned < DIAG_WEVT_MAX_SCAN && found < DIAG_WEVT_MAX_EVENTS) {
+        while (scanned < DIAG_WEVT_MAX_SCAN && found < DIAG_WEVT_MAX_EVENTS && plat_now_ms() < deadline_ms) {
             DIAG_EVT_HANDLE batch[16];
             DWORD got = 0;
-            if (!pNext(results, 16, batch, 1000, 0, &got)) {
-                DWORD err = GetLastError();
-                if (err == ERROR_NO_MORE_ITEMS) break;
-                break;
-            }
+            if (!pNext(results, 16, batch, DIAG_WEVT_NEXT_TIMEOUT_MS, 0, &got)) break;
             if (!got) break;
             for (DWORD i = 0; i < got; i++) {
-                if (scanned < DIAG_WEVT_MAX_SCAN && found < DIAG_WEVT_MAX_EVENTS) {
+                if (ok_buf && scanned < DIAG_WEVT_MAX_SCAN && found < DIAG_WEVT_MAX_EVENTS &&
+                    plat_now_ms() < deadline_ms) {
                     scanned++;
                     DWORD used = 0, prop_count = 0;
                     BOOL ok = pRender(NULL, batch[i], DIAG_EVT_RENDER_EVENT_XML, xml_cap, xml_w, &used, &prop_count);
@@ -1043,24 +1045,27 @@ static int append_windows_crash_events(Buf *b) {
                             if (xml) {
                                 WideCharToMultiByte(CP_UTF8, 0, xml_w, chars, xml, utf8_n, NULL, NULL);
                                 xml[utf8_n] = 0;
-                                int match = (target && *target)
-                                                ? ci_contains(xml, target)
-                                                : (ci_contains(xml, "yoshi_game.exe") || ci_contains(xml, "CraftedRecomp"));
+                                char ev_time[64] = "unknown", provider[64] = "unknown", ev_id[16] = "?", data[512] = "";
+                                xml_attr_in_tag(xml, "<TimeCreated", "SystemTime=", ev_time, sizeof ev_time);
+                                xml_attr_in_tag(xml, "<Provider", "Name=", provider, sizeof provider);
+                                xml_tag_text(xml, "<EventID", "</EventID>", ev_id, sizeof ev_id);
+                                int match = 1;
+                                if (require_match) {
+                                    int is_exe = (target && *target)
+                                                     ? ci_contains(xml, target)
+                                                     : (ci_contains(xml, "yoshi_game.exe") || ci_contains(xml, "CraftedRecomp"));
+                                    int is_wer = ci_contains(provider, "Windows Error Reporting");
+                                    int is_lke = is_wer && (ci_contains(xml, "LiveKernelEvent") ||
+                                                            ci_contains(xml, "141") || ci_contains(xml, "117"));
+                                    match = is_wer ? (is_lke || is_exe) : is_exe;
+                                }
                                 if (match) {
-                                    char ev_time[64] = "unknown", provider[64] = "unknown", data[512] = "";
-                                    xml_attr_in_tag(xml, "<TimeCreated", "SystemTime=", ev_time, sizeof ev_time);
-                                    xml_attr_in_tag(xml, "<Provider", "Name=", provider, sizeof provider);
                                     xml_collect_data(xml, data, sizeof data);
                                     found++;
-                                    if (!buf_fmt(b, "event[%d] = %s | %s | %s\n", found, ev_time, provider,
-                                                 data[0] ? data : "(no data)")) {
-                                        free(xml);
-                                        for (DWORD j = i; j < got; j++) pClose(batch[j]);
-                                        free(xml_w);
-                                        pClose(results);
-                                        FreeLibrary(mod);
-                                        return 0;
-                                    }
+                                    (*found_total)++;
+                                    ok_buf = buf_fmt(b, "event[%d] = %s | %s | id=%s | %s\n", *found_total,
+                                                     ev_time, provider, ev_id[0] ? ev_id : "?",
+                                                     data[0] ? data : "(no data)");
                                 }
                                 free(xml);
                             }
@@ -1069,13 +1074,60 @@ static int append_windows_crash_events(Buf *b) {
                 }
                 pClose(batch[i]);
             }
+            if (!ok_buf) break;
         }
         free(xml_w);
     }
-
     pClose(results);
+    return ok_buf;
+}
+
+static int append_windows_crash_events(Buf *b) {
+    if (!buf_str(b, "\n[windows_events]\n")) return 0;
+    HMODULE mod = LoadLibraryExA("wevtapi.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!mod) return buf_str(b, "events = not available (wevtapi.dll load failed)\n");
+
+    PFN_EvtQuery pQuery = (PFN_EvtQuery)(void *)GetProcAddress(mod, "EvtQuery");
+    PFN_EvtNext pNext = (PFN_EvtNext)(void *)GetProcAddress(mod, "EvtNext");
+    PFN_EvtRender pRender = (PFN_EvtRender)(void *)GetProcAddress(mod, "EvtRender");
+    PFN_EvtClose pClose = (PFN_EvtClose)(void *)GetProcAddress(mod, "EvtClose");
+    if (!pQuery || !pNext || !pRender || !pClose) {
+        FreeLibrary(mod);
+        return buf_str(b, "events = not available (missing event log exports)\n");
+    }
+
+    char exe_path[PLAT_PATH_MAX] = "";
+    const char *target = NULL;
+    if (plat_exe_path(exe_path, sizeof exe_path) && exe_path[0])
+        target = path_basename(exe_path);
+
+    static const wchar_t kAppQuery[] =
+        L"*[System[((Provider[@Name='Application Error'] or Provider[@Name='Application Hang']) "
+        L"or (Provider[@Name='Windows Error Reporting'] and EventID=1001)) "
+        L"and TimeCreated[timediff(@SystemTime) <= " L"" DIAG_WEVT_WINDOW_MS L"]]]";
+    static const wchar_t kSysQuery[] =
+        L"*[System[((Provider[@Name='Display'] and (EventID=4101 or EventID=4102)) "
+        L"or Provider[@Name='nvlddmkm'] or Provider[@Name='amdkmdag'] or Provider[@Name='igfx'] "
+        L"or Provider[@Name='BasicDisplay'] "
+        L"or (Provider[@Name='Microsoft-Windows-WER-SystemErrorReporting'] and EventID=1001)) "
+        L"and TimeCreated[timediff(@SystemTime) <= " L"" DIAG_WEVT_WINDOW_MS L"]]]";
+
+    uint64_t deadline_ms = plat_now_ms() + DIAG_WEVT_BUDGET_MS;
+    int found_total = 0, app_failed = 0, sys_failed = 0;
+    int ok = query_channel_events(b, pQuery, pNext, pRender, pClose, L"Application", kAppQuery, target, 1,
+                                  deadline_ms, &found_total, &app_failed);
+    if (ok && plat_now_ms() < deadline_ms)
+        ok = query_channel_events(b, pQuery, pNext, pRender, pClose, L"System", kSysQuery, target, 0,
+                                  deadline_ms, &found_total, &sys_failed);
     FreeLibrary(mod);
-    if (!found) return buf_str(b, "events = none\n");
+    if (!ok) return 0;
+    if (app_failed) {
+        if (!buf_str(b, "application_events = unavailable\n")) return 0;
+    }
+    if (sys_failed) {
+        if (!buf_str(b, "system_gpu_events = unavailable\n")) return 0;
+    }
+    if (!found_total && !app_failed && !sys_failed) return buf_str(b, "events = none\n");
     return 1;
 }
 #else
@@ -1221,6 +1273,53 @@ static int build_system_info(Buf *b, const struct tm *tm, const LogItem *logs, i
     }
     if (!buf_fmt(b, "Device lost = %s\n", vk_device_lost() ? "yes" : "no")) return 0;
     if (!buf_fmt(b, "Last graphics step = %s\n", pick(vk_device_last_step(), "unknown"))) return 0;
+
+    if (!buf_str(b, "\n[audio]\n")) return 0;
+    if (audio_sdl_health || audio_mixer_health || audout_health) {
+        AudioHealth ah;
+        memset(&ah, 0, sizeof ah);
+        if (audio_sdl_health) audio_sdl_health(&ah);
+        if (audio_mixer_health) audio_mixer_health(&ah);
+        if (audout_health) audout_health(&ah);
+        uint64_t now_ns = plat_now_ns();
+        uint64_t cb_age_ms = (ah.last_cb_ns && now_ns > ah.last_cb_ns) ? (now_ns - ah.last_cb_ns) / 1000000ull : 0;
+        uint64_t pull_age_ms = (ah.mixer_last_pull_ns && now_ns > ah.mixer_last_pull_ns)
+                                   ? (now_ns - ah.mixer_last_pull_ns) / 1000000ull : 0;
+        const char *sdl_st = ah.sdl_state > 0 ? "ok" : ah.sdl_state < 0 ? "failed" : "uninitialised";
+        const char *dev_st = ah.device_open ? "open" : (ah.callbacks || ah.reopens || ah.api_errors ? "lost" : "closed");
+        if (!buf_fmt(b, "SDL state = %s\n", sdl_st)) return 0;
+        if (!buf_fmt(b, "Device = %s\n", dev_st)) return 0;
+        if (!buf_fmt(b, "Sample rate = %u Hz, buffer frames = %u\n", (unsigned)ah.sample_rate, (unsigned)ah.buffer_frames))
+            return 0;
+        if (!buf_fmt(b, "Active streams = %llu\n", (unsigned long long)ah.active_streams)) return 0;
+        if (!buf_fmt(b, "Callbacks = %llu (last %llu ms ago)\n", (unsigned long long)ah.callbacks,
+                     (unsigned long long)cb_age_ms))
+            return 0;
+        if (!buf_fmt(b, "Reopens = %llu, API errors = %llu\n", (unsigned long long)ah.reopens,
+                     (unsigned long long)ah.api_errors))
+            return 0;
+        if (!buf_fmt(b, "Stream underruns = %llu (%llu bytes)\n", (unsigned long long)ah.stream_underruns,
+                     (unsigned long long)ah.stream_underrun_bytes))
+            return 0;
+        if (!buf_fmt(b, "Mixers active = %llu, playing = %llu\n", (unsigned long long)ah.mixers_active,
+                     (unsigned long long)ah.mixer_playing))
+            return 0;
+        if (!buf_fmt(b, "Mixer underruns = %llu, silence frames = %llu, skipped frames = %llu, overruns = %llu\n",
+                     (unsigned long long)ah.mixer_underruns, (unsigned long long)ah.mixer_missing_frames,
+                     (unsigned long long)ah.mixer_skipped_frames, (unsigned long long)ah.mixer_overruns))
+            return 0;
+        if (!buf_fmt(b, "Mixer callback frames = %llu (nonzero %llu), last pull %llu ms ago, queued frames = %llu\n",
+                     (unsigned long long)ah.mixer_callback_frames, (unsigned long long)ah.mixer_callback_nonzero,
+                     (unsigned long long)pull_age_ms, (unsigned long long)ah.mixer_queued_frames))
+            return 0;
+        if (!buf_fmt(b, "AudioOut active = %llu, played samples = %llu, stalls = %llu, stuck = %llu\n",
+                     (unsigned long long)ah.audout_active, (unsigned long long)ah.audout_played_samples,
+                     (unsigned long long)ah.audout_stalls, (unsigned long long)ah.audout_stuck))
+            return 0;
+        if (!buf_fmt(b, "Stall summary = %s\n", pick(ah.stall, "n/a"))) return 0;
+    } else if (!buf_str(b, "Telemetry = unavailable\n")) {
+        return 0;
+    }
 
     int ww = 0, wh = 0, cw = 0, ch = 0;
     wsys_client_size(&ww, &wh);

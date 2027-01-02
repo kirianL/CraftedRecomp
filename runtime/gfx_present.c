@@ -155,11 +155,23 @@ void stall_watch_test_tick(uint64_t now_ns, uint64_t presents, uint64_t shown, i
 static void stall_watch_main(void *arg) {
     (void)arg;
     StallWatch sw;
-    stall_watch_init(&sw, kern_now_ns(), rt_presents(), gfx_presents_shown());
+    uint64_t t0 = kern_now_ns();
+    uint64_t last_audio_ns = t0;
+    stall_watch_init(&sw, t0, rt_presents(), gfx_presents_shown());
     for (;;) {
         plat_sleep_ms(500);
         if (plat_cas32(&g_closing, 0, 0)) return;
-        stall_watch_tick(&sw, kern_now_ns(), rt_presents(), gfx_presents_shown(), wsys_minimized());
+        uint64_t now = kern_now_ns();
+        stall_watch_tick(&sw, now, rt_presents(), gfx_presents_shown(), wsys_minimized());
+#ifndef CRAFTED_STALL_WATCH_TEST
+        if (now > last_audio_ns && now - last_audio_ns >= 60000000000ull) {
+            last_audio_ns = now;
+            char hbuf[320];
+            hbuf[0] = 0;
+            audio_health_summary(hbuf, sizeof hbuf);
+            if (hbuf[0] && strncmp(hbuf, "dev=closed ", 11) != 0) rt_log("audio: health: %s", hbuf);
+        }
+#endif
     }
 }
 
@@ -208,6 +220,10 @@ void gfx_window_closed(void) {
     abuf[0] = 0;
     audio_stall_info(abuf, sizeof abuf);
     rt_log("audio: summary (close): %s", abuf[0] ? abuf : "n/a");
+    char hbuf[320];
+    hbuf[0] = 0;
+    audio_health_summary(hbuf, sizeof hbuf);
+    if (hbuf[0]) rt_log("audio: health (close): %s", hbuf);
     rt_log("gfx: window closed; %s", restart ? "restarting" : "exiting");
     fs_save_flush();
     vk_pipeline_save();

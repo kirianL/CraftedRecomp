@@ -48,6 +48,11 @@ static uint64_t g_last_cb_ns;          // monotonic ns of the last SDL device ca
 static uint64_t g_cb_count;            // total SDL device callbacks invoked
 static uint64_t g_reopen_count;        // total successful device reopens
 static uint64_t g_api_err_count;       // total SDL audio API errors
+static uint64_t g_active_streams;      // atomic mirror of live AudioDev streams
+static uint32_t g_dev_rate;            // opened device sample rate (Hz)
+static uint32_t g_dev_frames;          // opened device buffer period (frames)
+static uint64_t g_stream_underruns;    // atomic aggregate of push-stream underruns
+static uint64_t g_stream_underrun_bytes; // atomic aggregate of push-stream silence bytes
 static uint64_t g_open_ns;             // monotonic ns when the current device opened
 static uint64_t g_last_reopen_ns;      // guarded by g_lock: rate-limits reopen attempts
 static int32_t g_test_loss_state;      // 0 unparsed, 1 armed (one-shot), -1 disabled or consumed
@@ -163,6 +168,50 @@ void audio_stall_info(char *buf, size_t cap) {
              (unsigned long long)errs);
 }
 
+// Weak references so standalone harnesses including audio_sdl.c directly still link cleanly.
+extern void audio_mixer_health(AudioHealth *out) __attribute__((weak));
+extern void audout_health(AudioHealth *out) __attribute__((weak));
+
+void audio_sdl_health(AudioHealth *out) {
+    if (!out) return;
+    out->sdl_state = __atomic_load_n(&g_sdl_audio, __ATOMIC_ACQUIRE);
+    out->device_open = __atomic_load_n(&g_device, __ATOMIC_ACQUIRE) != 0;
+    out->active_streams = __atomic_load_n(&g_active_streams, __ATOMIC_RELAXED);
+    out->sample_rate = __atomic_load_n(&g_dev_rate, __ATOMIC_RELAXED);
+    out->buffer_frames = __atomic_load_n(&g_dev_frames, __ATOMIC_RELAXED);
+    out->callbacks = __atomic_load_n(&g_cb_count, __ATOMIC_RELAXED);
+    out->last_cb_ns = __atomic_load_n(&g_last_cb_ns, __ATOMIC_ACQUIRE);
+    out->reopens = __atomic_load_n(&g_reopen_count, __ATOMIC_RELAXED);
+    out->api_errors = __atomic_load_n(&g_api_err_count, __ATOMIC_RELAXED);
+    out->stream_underruns = __atomic_load_n(&g_stream_underruns, __ATOMIC_RELAXED);
+    out->stream_underrun_bytes = __atomic_load_n(&g_stream_underrun_bytes, __ATOMIC_RELAXED);
+    audio_stall_info(out->stall, sizeof out->stall);
+}
+
+void audio_health_summary(char *buf, size_t cap) {
+    if (!buf || !cap) return;
+    AudioHealth h;
+    memset(&h, 0, sizeof h);
+    audio_sdl_health(&h);
+    if (audio_mixer_health) audio_mixer_health(&h);
+    if (audout_health) audout_health(&h);
+    uint64_t now = plat_now_ns();
+    uint64_t cb_age_ms = (h.last_cb_ns && now > h.last_cb_ns) ? (now - h.last_cb_ns) / 1000000ull : 0;
+    snprintf(buf, cap,
+             "dev=%s rate=%u buf=%u streams=%llu cb=%llu last_cb_ms=%llu reopens=%llu errs=%llu "
+             "str_ur=%llu(%lluB) mix_ur=%llu mix_sil=%llu mix_ov=%llu mix_skip=%llu mix_q=%llu "
+             "out_stalls=%llu out_stuck=%llu",
+             h.device_open ? "open" : (h.callbacks || h.reopens || h.api_errors ? "lost" : "closed"),
+             (unsigned)h.sample_rate, (unsigned)h.buffer_frames,
+             (unsigned long long)h.active_streams, (unsigned long long)h.callbacks,
+             (unsigned long long)cb_age_ms, (unsigned long long)h.reopens,
+             (unsigned long long)h.api_errors, (unsigned long long)h.stream_underruns,
+             (unsigned long long)h.stream_underrun_bytes, (unsigned long long)h.mixer_underruns,
+             (unsigned long long)h.mixer_missing_frames, (unsigned long long)h.mixer_overruns,
+             (unsigned long long)h.mixer_skipped_frames, (unsigned long long)h.mixer_queued_frames,
+             (unsigned long long)h.audout_stalls, (unsigned long long)h.audout_stuck);
+}
+
 // The device thread asks the stream for more than it holds: count the bytes of silence it plays instead.
 static void SDLCALL on_get(void *ud, SDL_AudioStream *s, int additional, int total) {
     (void)s, (void)total;
@@ -171,6 +220,8 @@ static void SDLCALL on_get(void *ud, SDL_AudioStream *s, int additional, int tot
     if (additional <= 0 || !plat_cas32(&d->want, 0, 0)) return;
     __atomic_add_fetch(&d->underrun_bytes, additional, __ATOMIC_RELAXED);
     __atomic_add_fetch(&d->underruns, 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&g_stream_underrun_bytes, (uint64_t)additional, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&g_stream_underruns, 1, __ATOMIC_RELAXED);
 }
 
 // A pull stream: the device thread takes `additional` bytes, which the owner's callback fills at once.
@@ -231,10 +282,13 @@ static SDL_AudioDeviceID device_open_locked(void) {
     device_volume();
     SDL_AudioSpec spec;
     int period = 0;
-    if (SDL_GetAudioDeviceFormat(g_device, &spec, &period))
+    if (SDL_GetAudioDeviceFormat(g_device, &spec, &period)) {
+        __atomic_store_n(&g_dev_rate, spec.freq > 0 ? (uint32_t)spec.freq : 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_dev_frames, period > 0 ? (uint32_t)period : 0, __ATOMIC_RELAXED);
         rt_log("audio: output %s, %d Hz x%d, period %d frames; SDL converts and mixes every stream into it",
                SDL_GetAudioDeviceName(g_device) ? SDL_GetAudioDeviceName(g_device) : "default", spec.freq,
                spec.channels, period);
+    }
     if (audio_dump_on()) SDL_SetAudioPostmixCallback(g_device, on_postmix, NULL);
     uint64_t now = plat_now_ns();
     __atomic_store_n(&g_open_ns, now ? now : 1, __ATOMIC_RELEASE);
@@ -377,6 +431,7 @@ static AudioDev *stream_new(SDL_AudioFormat format, unsigned channels, unsigned 
     stream_volume(d);
     d->next = streams;
     streams = d;
+    __atomic_add_fetch(&g_active_streams, 1, __ATOMIC_RELAXED);
     unlock();
     return d;
 }
@@ -499,6 +554,7 @@ void audio_dev_close(AudioDev *d) {
     AudioDev **link = &streams;
     while (*link != d) link = &(*link)->next;
     *link = d->next;
+    __atomic_sub_fetch(&g_active_streams, 1, __ATOMIC_RELAXED);
     unlock();
     SDL_DestroyAudioStream(d->stream);   // unbinds it; returns once a running callback of it has finished
     free(d);
