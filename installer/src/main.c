@@ -14,6 +14,7 @@
 //   --after PID                                    wait up to 15 s for that process to end first (relaunch)
 #include "launcher.h"
 #include "locale.h"
+#include "ui_layout.h"
 #include "../../runtime/game_profile.h"
 #include "../../runtime/settings_ini.h"
 
@@ -52,7 +53,11 @@ static SDL_Color alpha(SDL_Color c, int a) { return (SDL_Color){c.r, c.g, c.b, (
 // ---- input: the mouse, and the keyboard and gamepad as moves between focusable controls
 
 static float g_mx = -1, g_my = -1;
-static int g_click, g_rclick, g_moved;
+static int g_click, g_rclick, g_moved, g_mouse_held;
+static float g_wheel_y;
+static float g_scroll[6];
+static int g_sb_drag;
+static float g_sb_drag_dy;
 enum { NAV_UP, NAV_DOWN, NAV_LEFT, NAV_RIGHT, NAV_OK, NAV_BACK, NAV_TAB_PREV, NAV_TAB_NEXT };
 static int g_nav[16], g_nav_n;
 static int g_kb;             // the last input was the keyboard or a gamepad: draw the focus ring
@@ -396,6 +401,7 @@ static void go(int page) {
 static void set_tab(int t) {
     int n = prefs_tabs() + 1;
     g_tab = (t + n) % n;
+    g_sb_drag = 0;
     prefs_typing_done();
     g_focus = SIDEBAR_FOCUS;
 }
@@ -589,11 +595,16 @@ static int quick_card(SDL_FRect r, const char *badge, const char *title, int ico
         draw_rrect_line(tile, 10, 1, alpha(tint, 110));
         draw_icon(icon, tile.x + 24, tile.y + 24, 21, tint);
     }
-    // Small pill tag + title
-    float tw = text_width(11, badge) + 14;
+    // Small pill tag + title, fitted strictly inside the card width for all locales.
+    float max_tw = r.w - 76.0f;
+    char bfit[64], tfit[128];
+    const char *shown_badge = text_fit(11, badge, max_tw - 14.0f, 0, bfit, sizeof bfit);
+    float tw = text_width(11, shown_badge) + 14.0f;
     draw_rrect((SDL_FRect){r.x + 66, r.y + 12, tw, 18}, 9, (SDL_Color){255, 255, 255, 24});
-    text_center(r.x + 66 + tw / 2, r.y + 21, 11, C_DIM, badge);
-    text_draw(r.x + 66, text_base(r.y + 44, 16), 16, C_TEXT, title);
+    text_center(r.x + 66 + tw / 2, r.y + 21, 11, C_DIM, shown_badge);
+    float tsize = text_width(16, title) <= max_tw ? 16.0f : 15.0f;
+    const char *shown_title = text_fit(tsize, title, max_tw, 0, tfit, sizeof tfit);
+    text_draw(r.x + 66, text_base(r.y + 44, tsize), tsize, C_TEXT, shown_title);
     int chosen = enabled && ((g_click && hover) || (focused && g_activate));
     if (hover) g_pointer = 1;
     if (chosen && focused) g_activate = 0;
@@ -830,62 +841,133 @@ static void page_files(const Status *st, const Settings *se) {
 
 // ---- Settings
 
-static void value_control(SDL_FRect r, int t, int k, int enabled, int focused) {
+static void value_control(SDL_FRect r, int t, int k, int enabled, int focused, int allow_mouse) {
     char buf[96];
     const char *v = prefs_value(t, k, buf, sizeof buf);
     int pending = prefs_pending(t, k), typing = prefs_typing(t, k);
-    SDL_FRect lb = {r.x, r.y + (r.h - 32) / 2, 32, 32}, rb = {r.x + r.w - 32, lb.y, 32, 32};
+    const float btn = 28.0f;
+    SDL_FRect lb = {r.x, r.y + (r.h - btn) * 0.5f, btn, btn}, rb = {r.x + r.w - btn, lb.y, btn, btn};
     int i, n;
     prefs_position(t, k, &i, &n);
     for (int side = 0; side < 2; side++) {
         SDL_FRect b = side ? rb : lb;
         int can = enabled && (side ? i < n - 1 || i < 0 : i > 0 || i < 0);
-        int hv = can && hit(b);
-        draw_circle(b.x + 16, b.y + 16, 16, (SDL_Color){255, 255, 255, (Uint8)(hv ? 46 : focused && can ? 26 : 14)});
-        draw_icon(side ? ICON_RIGHT : ICON_LEFT, b.x + 16, b.y + 16, 16, can ? C_TEXT : alpha(C_FAINT, 120));
+        int hv = allow_mouse && can && hit(b);
+        if (hv) g_pointer = 1;
+        draw_circle(b.x + btn * 0.5f, b.y + btn * 0.5f, btn * 0.5f,
+                    (SDL_Color){255, 255, 255, (Uint8)(hv ? 46 : focused && can ? 26 : 14)});
+        draw_icon(side ? ICON_RIGHT : ICON_LEFT, b.x + btn * 0.5f, b.y + btn * 0.5f, 14,
+                  can ? C_TEXT : alpha(C_FAINT, 120));
         if (hv && g_click) prefs_step(t, k, side ? 1 : -1, 0);
     }
     SDL_Color ink = !enabled ? C_FAINT : typing ? C_GOLD : pending ? C_GOLD : C_TEXT;
     char fit[96];
-    text_center(r.x + r.w / 2, r.y + r.h / 2 - 3, 17, ink, text_fit(17, v, r.w - 84, 0, fit, sizeof fit));
-    // Where the value sits in its list: a dot per choice, or a bar for long lists.
-    float tw = r.w - 110, tx = r.x + 55, ty = r.y + r.h - 7;
+    float val_cy = r.y + 18.0f;
+    text_center(r.x + r.w * 0.5f, val_cy, 16, ink, text_fit(16, v, r.w - 74.0f, 0, fit, sizeof fit));
+    // Indicator track cleanly separated below the value text (descender bottom ~28, track at y=40 on a 50 px row).
+    float tw = r.w - 92.0f;
+    if (tw < 48.0f) tw = 48.0f;
+    float tx = r.x + (r.w - tw) * 0.5f, ty = r.y + r.h - 10.0f;
     if (i >= 0 && n > 1) {
-        if (n <= 14) {
+        int is_range = prefs_is_range(t, k);
+        SDL_Color active = enabled ? (pending ? C_GOLD : C_LEAF) : C_FAINT;
+        if (!is_range && n <= 5) {
             float gap = tw / (float)(n - 1);
-            if (gap > 14) gap = 14, tx = r.x + (r.w - gap * (float)(n - 1)) / 2;
+            if (gap > 16.0f) gap = 16.0f;
+            tx = r.x + (r.w - gap * (float)(n - 1)) * 0.5f;
             for (int d = 0; d < n; d++)
-                draw_circle(tx + gap * (float)d, ty, d == i ? 3.0f : 2.0f,
-                            d == i ? (enabled ? (pending ? C_GOLD : C_LEAF) : C_FAINT) : (SDL_Color){255, 255, 255, 40});
+                draw_circle(tx + gap * (float)d, ty, d == i ? 3.2f : 2.1f,
+                            d == i ? active : (SDL_Color){255, 255, 255, 44});
         } else {
-            draw_rrect((SDL_FRect){tx, ty - 2, tw, 4}, 2, (SDL_Color){255, 255, 255, 34});
-            draw_rrect((SDL_FRect){tx, ty - 2, fmaxf(tw * (float)i / (float)(n - 1), 4), 4}, 2,
-                       enabled ? (pending ? C_GOLD : C_LEAF) : C_FAINT);
+            float frac = (float)i / (float)(n - 1);
+            draw_rrect((SDL_FRect){tx, ty - 2.0f, tw, 4.0f}, 2.0f, (SDL_Color){255, 255, 255, 34});
+            if (frac > 0.0f)
+                draw_rrect((SDL_FRect){tx, ty - 2.0f, fmaxf(tw * frac, 4.0f), 4.0f}, 2.0f, active);
+            draw_circle(tx + tw * frac, ty, 4.5f, active);
         }
     }
     // A click on the value steps forward and goes round.
-    SDL_FRect mid = {lb.x + 36, r.y, r.w - 72, r.h};
-    if (enabled && g_click && hit(mid)) prefs_step(t, k, 1, 1);
+    SDL_FRect mid = {lb.x + btn + 4.0f, r.y, r.w - 2.0f * (btn + 4.0f), r.h};
+    if (allow_mouse && enabled && hit(mid)) {
+        g_pointer = 1;
+        if (g_click) prefs_step(t, k, 1, 1);
+    }
 }
 
 static void settings_rows(SDL_FRect area, int locked, char *help, size_t help_cap, int *help_warn) {
     int t = g_tab;
-    // Rows 46 units apart, closer when the tab has more than fit (Controls).
-    float info = t == 3 ? 28 : 0, pitch = (area.h - info) / (float)(prefs_rows(t) ? prefs_rows(t) : 1);
-    if (pitch > 46) pitch = 46;
-    float y = area.y;
-    for (int k = 0; k < prefs_rows(t); k++, y += pitch) {
-        SDL_FRect r = {area.x, y, area.w, pitch - 4};
-        int id = focus_id(r), focused = id == g_focus;
+    int n_rows = prefs_rows(t);
+    float note_h = t == 3 ? UI_CONTROLS_NOTE_H : 0.0f;
+    SDL_FRect list = {area.x, area.y, area.w, area.h - note_h};
+    if (list.h < 0.0f) list.h = 0.0f;
+    float content_h = n_rows > 0 ? (float)n_rows * UI_SETTINGS_ROW_PITCH - UI_SETTINGS_ROW_GAP : 0.0f;
+    float max_scroll = content_h > list.h ? content_h - list.h : 0.0f;
+    int in_list = hit(list);
+    if (in_list && g_wheel_y != 0.0f && max_scroll > 0.0f) {
+        g_scroll[t] -= g_wheel_y * 42.0f;
+        g_wheel_y = 0.0f;
+    }
+    if (g_scroll[t] < 0.0f) g_scroll[t] = 0.0f;
+    if (g_scroll[t] > max_scroll) g_scroll[t] = max_scroll;
+
+    float bar_reserve = max_scroll > 0.0f ? 14.0f : 0.0f;
+    float vc_w = (list.w - bar_reserve) < 700.0f ? 252.0f : 336.0f;
+
+    // Pre-assign focus IDs and ensure keyboard focus scrolls the active row cleanly into view.
+    int first_id = g_fcount;
+    if (g_kb && g_focus >= first_id && g_focus < first_id + n_rows) {
+        int fk = g_focus - first_id;
+        float ry = (float)fk * UI_SETTINGS_ROW_PITCH;
+        if (ry < g_scroll[t]) g_scroll[t] = ry;
+        else if (ry + UI_SETTINGS_ROW_H > g_scroll[t] + list.h)
+            g_scroll[t] = ry + UI_SETTINGS_ROW_H - list.h;
+        if (g_scroll[t] < 0.0f) g_scroll[t] = 0.0f;
+        if (g_scroll[t] > max_scroll) g_scroll[t] = max_scroll;
+    }
+
+    // Reserve scrollbar track hit area so clicks on the thumb do not interact with rows.
+    SDL_FRect track = {list.x + list.w - 6.0f, list.y + 2.0f, 6.0f, list.h > 4.0f ? list.h - 4.0f : 0.0f};
+    int over_bar = max_scroll > 0.0f && hit((SDL_FRect){track.x - 4.0f, track.y, 12.0f, track.h});
+    if (max_scroll > 0.0f && track.h > 0.0f) {
+        float thumb_h = fmaxf(track.h * (list.h / content_h), 28.0f);
+        if (thumb_h > track.h) thumb_h = track.h;
+        float thumb_range = track.h - thumb_h;
+        float thumb_y = track.y + (max_scroll > 0.0f ? (g_scroll[t] / max_scroll) * thumb_range : 0.0f);
+        SDL_FRect thumb = {track.x, thumb_y, track.w, thumb_h};
+        if (g_click && over_bar) {
+            if (hit((SDL_FRect){thumb.x - 4.0f, thumb.y, 12.0f, thumb.h})) {
+                g_sb_drag = 1;
+                g_sb_drag_dy = g_my - thumb_y;
+            } else if (thumb_range > 0.0f) {
+                float ny = g_my - track.y - thumb_h * 0.5f;
+                g_scroll[t] = fminf(fmaxf(ny / thumb_range, 0.0f), 1.0f) * max_scroll;
+                g_sb_drag = 1;
+                g_sb_drag_dy = thumb_h * 0.5f;
+            }
+            g_click = 0;
+        }
+        if (g_sb_drag && g_mouse_held && thumb_range > 0.0f) {
+            float ny = g_my - g_sb_drag_dy - track.y;
+            g_scroll[t] = fminf(fmaxf(ny / thumb_range, 0.0f), 1.0f) * max_scroll;
+        } else if (!g_mouse_held) {
+            g_sb_drag = 0;
+        }
+    } else {
+        g_sb_drag = 0;
+    }
+
+    int allow_mouse = in_list && !over_bar && !g_sb_drag;
+    draw_clip(list);
+    for (int k = 0; k < n_rows; k++) {
+        float y = list.y + (float)k * UI_SETTINGS_ROW_PITCH - g_scroll[t];
+        SDL_FRect r = {list.x + 2.0f, y, list.w - bar_reserve - 4.0f, UI_SETTINGS_ROW_H};
+        int id = g_fcount++;
+        int visible = r.y + r.h > list.y && r.y < list.y + list.h;
+        if (g_moved && visible && allow_mouse && hit(r)) g_focus = id, g_kb = 0;
+        int focused = id == g_focus;
         const char *unused = prefs_unused(t, k);
-        int enabled = !locked && !unused, hover = hit(r);
-        if (focused || hover) draw_rrect(r, 12, (SDL_Color){255, 255, 255, (Uint8)(focused ? 22 : 14)});
-        if (focused && g_kb) draw_rrect_line(r, 12, 1.5f, alpha(C_GOLD, 200));
-        int pending = prefs_pending(t, k);
-        if (pending) draw_circle(r.x + 12, r.y + r.h / 2, 4, C_GOLD);
-        text_draw(r.x + 26, text_base(r.y + r.h / 2, 18), 18, unused ? C_FAINT : pending ? (SDL_Color){255, 236, 170, 255} : C_TEXT,
-                  prefs_label(t, k));
-        value_control((SDL_FRect){r.x + r.w - 360, r.y, 350, r.h}, t, k, enabled, focused);
+        int enabled = !locked && !unused;
+        int hover = visible && allow_mouse && hit(r);
         if (focused && enabled) {
             if (g_step) prefs_step(t, k, g_step, 0), g_step = 0;
             if (g_activate) prefs_step(t, k, 1, 1), g_activate = 0;
@@ -895,16 +977,45 @@ static void settings_rows(SDL_FRect area, int locked, char *help, size_t help_ca
             if (unused) str_copy(help, help_cap, unused), *help_warn = 1;
             else prefs_help(t, k, help, help_cap), *help_warn = 0;
         }
+        if (!visible) continue;
+        if (focused || hover) draw_rrect(r, 12, (SDL_Color){255, 255, 255, (Uint8)(focused ? 22 : 14)});
+        if (focused && g_kb)
+            draw_rrect_line((SDL_FRect){r.x + 1.0f, r.y + 1.0f, r.w - 2.0f, r.h - 2.0f}, 12, 1.5f, alpha(C_GOLD, 200));
+        int pending = prefs_pending(t, k);
+        if (pending) draw_circle(r.x + 12, r.y + r.h * 0.5f, 4, C_GOLD);
+        char lfit[128];
+        float label_max_w = r.w - vc_w - 44.0f;
+        if (label_max_w < 80.0f) label_max_w = 80.0f;
+        const char *lbl = text_fit(17, prefs_label(t, k), label_max_w, 0, lfit, sizeof lfit);
+        text_draw(r.x + 24, text_base(r.y + r.h * 0.5f, 17), 17,
+                  unused ? C_FAINT : pending ? (SDL_Color){255, 236, 170, 255} : C_TEXT, lbl);
+        value_control((SDL_FRect){r.x + r.w - vc_w - 8.0f, r.y, vc_w, r.h}, t, k, enabled, focused, allow_mouse);
     }
-    if (t == 3) {   // Controls: the bindings are mapped in the game, which captures the inputs
-        y += 2;
-        draw_icon(ICON_INFO, area.x + 16, y + 12, 16, C_FAINT);
-        text_draw(area.x + 32, text_base(y + 12, 14), 14, C_FAINT, ui_text(UI_CONTROLS_NOTE));
+    draw_clip_reset();
+
+    // Slim scrollbar rendered outside the row clip area.
+    if (max_scroll > 0.0f && track.h > 0.0f) {
+        float thumb_h = fmaxf(track.h * (list.h / content_h), 28.0f);
+        if (thumb_h > track.h) thumb_h = track.h;
+        float thumb_y = track.y + (g_scroll[t] / max_scroll) * (track.h - thumb_h);
+        draw_rrect(track, 3.0f, (SDL_Color){255, 255, 255, 24});
+        draw_rrect((SDL_FRect){track.x, thumb_y, track.w, thumb_h}, 3.0f,
+                   (SDL_Color){255, 255, 255, (Uint8)(g_sb_drag || over_bar ? 150 : 92)});
+        if (over_bar || g_sb_drag) g_pointer = 1;
+    }
+
+    if (t == 3) {   // Controls: pinned below the scrollable list so it never collides with rows.
+        float ny = list.y + list.h + 14.0f;
+        char nfit[240];
+        draw_icon(ICON_INFO, area.x + 12, ny, 15, C_FAINT);
+        text_draw(area.x + 28, text_base(ny, 13), 13, C_FAINT,
+                  text_fit(13, ui_text(UI_CONTROLS_NOTE), area.w - 34.0f, 0, nfit, sizeof nfit));
     }
 }
 
 // The Launcher tab: things the launcher does at once rather than settings to apply.
-static void launcher_rows(SDL_FRect area, const Status *st, int locked, char *help, size_t help_cap) {
+static void launcher_rows(SDL_FRect area, const UiSettingsLayout *lay, const Status *st, int locked, char *help,
+                          size_t help_cap) {
     char dll[PATH_CAP];
     path_join(dll, sizeof dll, g_dir, "game/nvngx_dlss.dll");   // any nvngx_dlss.dll counts, ours or the player's
     int have = file_exists(dll), busy = st->running != TASK_NONE;
@@ -927,16 +1038,18 @@ static void launcher_rows(SDL_FRect area, const Status *st, int locked, char *he
         {ui_text(UI_RESET_ALL_SETTINGS), ui_text(UI_RESET_ALL_DESC), ICON_REFRESH, C_RED},
         {ui_text(UI_PROFILE_FOLDER), ui_text(UI_PROFILE_FOLDER_DESC), ICON_FOLDER, C_GOLD},
     };
+    float ch = lay->launcher_card_h, gap = lay->launcher_card_gap;
     float y = area.y;
-    for (int i = 0; i < 4; i++, y += 92) {
-        SDL_FRect r = {area.x, y, area.w, 80};
+    for (int i = 0; i < 4; i++, y += ch + gap) {
+        SDL_FRect r = {area.x, y, area.w, ch};
+        int f_before = g_fcount;
         draw_rrect(r, 18, (SDL_Color){255, 255, 255, 12});
         draw_rrect_line(r, 18, 1, (SDL_Color){255, 255, 255, 16});
-        draw_circle(r.x + 38, r.y + 40, 22, alpha(rows[i].tint, 56));
-        draw_icon(rows[i].icon, r.x + 38, r.y + 40, 22, rows[i].tint);
-        text_draw(r.x + 74, text_base(r.y + 26, 18), 18, C_TEXT, rows[i].title);
-        text_wrap(r.x + 74, r.y + 52, area.w - 360, 14, 18, i == 0 && have ? C_LEAF : C_DIM, rows[i].desc, 2, 1);
-        float bx = r.x + r.w - 16, by = r.y + 19;
+        draw_circle(r.x + 38, r.y + ch * 0.5f, 22, alpha(rows[i].tint, 56));
+        draw_icon(rows[i].icon, r.x + 38, r.y + ch * 0.5f, 22, rows[i].tint);
+        text_draw(r.x + 74, text_base(r.y + 25.0f, 18), 18, C_TEXT, rows[i].title);
+        text_wrap(r.x + 74, r.y + 50.0f, area.w - 360.0f, 14, 18, i == 0 && have ? C_LEAF : C_DIM, rows[i].desc, 2, 1);
+        float bx = r.x + r.w - 16.0f, by = r.y + (ch - 42.0f) * 0.5f;
         if (i == 0) {
             if (button((SDL_FRect){bx - 110, by, 110, 42}, ui_text(UI_LICENSE), -1, BTN_GHOST, 1)) SDL_OpenURL(DLSS_LICENSE_URL);
             if (have) {
@@ -966,7 +1079,8 @@ static void launcher_rows(SDL_FRect area, const Status *st, int locked, char *he
             mkdirs(prof);
             plat_open_folder(prof);
         }
-        if (hit(r)) str_copy(help, help_cap, rows[i].desc);
+        int child_focused = g_focus >= f_before && g_focus < g_fcount;
+        if (hit(r) || child_focused) str_copy(help, help_cap, rows[i].desc);
     }
 }
 
@@ -974,7 +1088,8 @@ static void page_settings(const Status *st) {
     SDL_FRect c = {104, 80, 1150, 616};
     card(c, 26);
     int locked = st->running != TASK_NONE;
-    float x = c.x + 24, w = c.w - 48;
+    UiSettingsLayout lay = ui_settings_layout(c.x, c.y, c.w, c.h, 0);
+    float x = lay.area_x, w = lay.area_w;
     text_draw(x + 8, text_base(c.y + 46, 30), 30, C_TEXT, ui_text(UI_SETTINGS));
     const char *state = locked ? ui_text(st->running == TASK_PLAY ? UI_STATE_CLOSE_GAME : UI_STATE_WAIT_TASK)
                                : ui_text(UI_STATE_CHANGES_NEXT);
@@ -1005,20 +1120,27 @@ static void page_settings(const Status *st) {
 
     char help[600] = "";
     int warn = 0;
-    SDL_FRect area = {x, ty + 64, w, c.y + c.h - 128 - 8 - (ty + 64)};
-    if (g_tab == TAB_LAUNCHER) launcher_rows(area, st, locked, help, sizeof help);
+    SDL_FRect area = {lay.area_x, lay.area_y, lay.area_w, lay.area_h};
+    if (g_tab == TAB_LAUNCHER) launcher_rows(area, &lay, st, locked, help, sizeof help);
     else settings_rows(area, locked, help, sizeof help, &warn);
 
-    // The help for the row under the pointer or focus.
-    SDL_FRect hb = {x, c.y + c.h - 128, w, 56};
+    // Notice banner sized cleanly to 1 or 2 wrapped lines and anchored strictly above the footer.
     if (help[0]) {
-        draw_rrect(hb, 16, warn ? (SDL_Color){255, 196, 92, 26} : (SDL_Color){0, 0, 0, 60});
-        draw_icon(warn ? ICON_ALERT : ICON_INFO, hb.x + 24, hb.y + 18, 18, warn ? C_AMBER : C_LEAF);
-        text_wrap(hb.x + 44, hb.y + 23, hb.w - 60, 15, 20, warn ? (SDL_Color){255, 226, 170, 255} : C_DIM, help, 2, 1);
+        int nlines = text_wrap(0, 0, w - 60.0f, 14, 19, C_DIM, help, 2, 0);
+        if (nlines < 1) nlines = 1;
+        UiSettingsLayout nlay = ui_settings_layout(c.x, c.y, c.w, c.h, nlines);
+        SDL_FRect hb = {x, nlay.notice_y, w, nlay.notice_h};
+        draw_rrect(hb, 14, warn ? (SDL_Color){255, 196, 92, 26} : (SDL_Color){0, 0, 0, 68});
+        draw_rrect_line(hb, 14, 1, warn ? (SDL_Color){255, 196, 92, 54} : (SDL_Color){255, 255, 255, 18});
+        float iy = nlines == 1 ? hb.y + hb.h * 0.5f : hb.y + 19.0f;
+        float ty_base = nlines == 1 ? text_base(hb.y + hb.h * 0.5f, 14) : hb.y + 23.0f;
+        draw_icon(warn ? ICON_ALERT : ICON_INFO, hb.x + 22, iy, 17, warn ? C_AMBER : C_LEAF);
+        text_wrap(hb.x + 42, ty_base, hb.w - 58.0f, 14, 19,
+                  warn ? (SDL_Color){255, 226, 170, 255} : C_DIM, help, 2, 1);
     }
 
     // Restore defaults, Discard, Apply.
-    float by = c.y + c.h - 64;
+    float by = lay.footer_y;
     if (tasks_precompile_active()) {
         const char *skip_lbl = ui_text(UI_PRECOMPILE_SKIP);
         float skip_w = compact_button_width(skip_lbl);
@@ -1276,6 +1398,7 @@ static void frame(void) {
     }
     SDL_RenderPresent(g_ren);
     g_click = g_rclick = g_moved = g_activate = g_step = 0;
+    g_wheel_y = 0.0f;
     g_digit = -2;
 }
 
@@ -1500,8 +1623,13 @@ int main(int argc, char **argv) {
                     g_mx = e.motion.x, g_my = e.motion.y, g_moved = 1;
                 } else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
                     g_mx = e.button.x, g_my = e.button.y, g_moved = 1;
-                    if (e.button.button == SDL_BUTTON_LEFT) g_click = 1;
+                    if (e.button.button == SDL_BUTTON_LEFT) g_click = 1, g_mouse_held = 1;
                     if (e.button.button == SDL_BUTTON_RIGHT) g_rclick = 1;
+                } else if (e.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+                    g_mx = e.button.x, g_my = e.button.y;
+                    if (e.button.button == SDL_BUTTON_LEFT) g_mouse_held = 0, g_sb_drag = 0;
+                } else if (e.type == SDL_EVENT_MOUSE_WHEEL) {
+                    g_wheel_y += e.wheel.y;
                 } else if (e.type == SDL_EVENT_GAMEPAD_ADDED) {
                     SDL_OpenGamepad(e.gdevice.which);
                 } else if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {

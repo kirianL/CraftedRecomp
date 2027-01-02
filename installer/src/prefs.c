@@ -246,6 +246,16 @@ void prefs_position(int t, int r, int *i, int *n) {
     *i = index_of(row(t, r), shown(t, r));
 }
 
+// 1 for numeric/percentage ranges or long lists (drawn with a slim slider bar), 0 for short discrete options (dots).
+int prefs_is_range(int t, int r) {
+    const Row *rw = row(t, r);
+    if (rw->choices == volume_choices || rw->choices == dead_choices || rw->choices == scene_choices ||
+        rw->choices == gain_choices || rw->choices == color_choices || rw->choices == saturation_choices ||
+        rw->choices == sharpness_choices || rw->choices == sharpen_choices)
+        return 1;
+    return rw->n > 5;
+}
+
 static int refresh_rate(void) {
     const SDL_DisplayMode *m = SDL_GetCurrentDisplayMode(SDL_GetPrimaryDisplay());
     double hz = 0.0;

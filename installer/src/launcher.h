@@ -221,6 +221,9 @@ void draw_rrect_grad(SDL_FRect r, float radius, SDL_Color top, SDL_Color bottom)
 void draw_rrect_line(SDL_FRect r, float radius, float width, SDL_Color c);
 void draw_shadow(SDL_FRect r, float radius, float blur, float dy, SDL_Color c);
 void draw_circle(float cx, float cy, float radius, SDL_Color c);
+void draw_circle_line(float cx, float cy, float radius, float width, SDL_Color c);
+void draw_clip(SDL_FRect r);
+void draw_clip_reset(void);
 void draw_icon(int icon, float cx, float cy, float size, SDL_Color c);
 float text_width(float size, const char *s);
 float text_draw(float x, float baseline, float size, SDL_Color c, const char *s);   // returns the x after it
@@ -241,6 +244,7 @@ const char *prefs_label(int t, int r);
 const char *prefs_help(int t, int r, char *buf, size_t cap);
 const char *prefs_value(int t, int r, char *buf, size_t cap);
 void prefs_position(int t, int r, int *i, int *n);
+int prefs_is_range(int t, int r);
 const char *prefs_unused(int t, int r);   // why the row does nothing with the values shown, else NULL
 int prefs_pending(int t, int r);
 int prefs_typing(int t, int r);           // the frame limit being typed, else 0

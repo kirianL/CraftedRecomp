@@ -3,6 +3,7 @@
 // effect, a typed frame limit, Apply keeping comments and other lines, and Restore defaults. Run by prefs_test.py.
 #include "launcher.h"
 #include "../../installer/src/locale.h"
+#include "../../installer/src/ui_layout.h"
 #include "../../runtime/cfg.h"
 #include "../../runtime/cfg_defaults.h"
 #include "../../runtime/menu_locale.h"
@@ -2598,6 +2599,50 @@ int main(int argc, char **argv) {
     test_language = "en-US";
     prefs_discard();
     prefs_load();
+
+    // Layout math, range-vs-discrete classification, and RecompLauncher card text length/hygiene.
+    {
+        UiSettingsLayout l0 = ui_settings_layout(104, 80, 1150, 616, 0);
+        UiSettingsLayout l1 = ui_settings_layout(104, 80, 1150, 616, 1);
+        UiSettingsLayout l2 = ui_settings_layout(104, 80, 1150, 616, 2);
+        CHECK(l1.area_h == l0.area_h && l2.area_h == l0.area_h);
+        CHECK(l1.notice_h == 38.0f && l2.notice_h == 56.0f && l0.notice_h == 0.0f);
+        CHECK(l1.area_y + l1.area_h + 8.0f <= l1.notice_y);
+        CHECK(l2.area_y + l2.area_h + 8.0f <= l2.notice_y);
+        CHECK(l1.notice_y + l1.notice_h + 10.0f <= l1.footer_y);
+        CHECK(l2.notice_y + l2.notice_h + 10.0f <= l2.footer_y);
+        CHECK(l2.footer_y + l2.footer_h <= 80.0f + 616.0f);
+        float cards_bot = l2.area_y + 4.0f * l2.launcher_card_h + 3.0f * l2.launcher_card_gap;
+        CHECK(cards_bot <= l2.area_y + l2.area_h && cards_bot + 8.0f <= l2.notice_y);
+
+        UiControlsSplit wide = ui_controls_split(128, 224, 1102, 342);
+        CHECK(!wide.stacked && wide.left_w > 500.0f && wide.right_w > 400.0f);
+        CHECK(wide.left_x + wide.left_w + 18.0f == wide.right_x);
+        CHECK(wide.right_x + wide.right_w == 128.0f + 1102.0f);
+        UiControlsSplit narrow = ui_controls_split(0, 0, 720, 480);
+        CHECK(narrow.stacked && narrow.left_w == 720.0f && narrow.right_w == 720.0f);
+
+        // Numeric/percent rows and >5-choice lists use slider bars; short discrete toggles/modes use dots.
+        int r;
+        CHECK((r = find(1, "Sharpening")) >= 0 && prefs_is_range(1, r) == 1);
+        CHECK((r = find(1, "FSR sharpness")) >= 0 && prefs_is_range(1, r) == 1);
+        CHECK((r = find(1, "3D render scale")) >= 0 && prefs_is_range(1, r) == 1);
+        CHECK((r = find(1, "Brightness")) >= 0 && prefs_is_range(1, r) == 1);
+        CHECK((r = find(1, "Saturation")) >= 0 && prefs_is_range(1, r) == 1);
+        CHECK((r = find(3, "Left stick dead zone")) >= 0 && prefs_is_range(3, r) == 1);
+        CHECK((r = find(3, "Right stick dead zone")) >= 0 && prefs_is_range(3, r) == 1);
+        CHECK((r = find(1, "Upscaler")) >= 0 && prefs_is_range(1, r) == 0);
+        CHECK((r = find(1, "Anti-aliasing")) >= 0 && prefs_is_range(1, r) == 0);
+        CHECK((r = find(1, "Shadows")) >= 0 && prefs_is_range(1, r) == 0);
+        CHECK((r = find(3, "Rumble")) >= 0 && prefs_is_range(3, r) == 0);
+
+        for (int l = 0; l < UI_LANG_COUNT; l++) {
+            const char *s = ui_lang_text(l, UI_UPDATES_BY_RECOMPLAUNCHER);
+            CHECK(s && *s && strlen(s) <= 30 &&
+                  !strstr(s, "\xE2\x80\x94") && !strstr(s, "\xE2\x80\x93") &&
+                  !strstr(s, " - ") && !strstr(s, "\xC2\xB7"));
+        }
+    }
 
     printf(fails ? "%d failed\n" : "Launcher settings tests passed\n", fails);
     return fails != 0;

@@ -1220,7 +1220,7 @@ static inline const char *ui_en_text(UiKey k) {
         "Italiano",
         "Português (BR)",
         "Star on GitHub",
-        "RecompLauncher keeps this up to date",
+        "Updates in RecompLauncher",
         "Managed",
     };
     return (unsigned)k < UI_KEY_COUNT ? en[k] : NULL;
@@ -1616,7 +1616,7 @@ static inline const char *ui_es_text(UiKey k) {
         "Italiano",
         "Portugués (BR)",
         "Estrella en GitHub",
-        "RecompLauncher lo mantiene al día",
+        "Actualiza en RecompLauncher",
         "Gestionado",
     };
     return (unsigned)k < UI_KEY_COUNT ? es[k] : NULL;
@@ -2012,7 +2012,7 @@ static inline const char *ui_fr_text(UiKey k) {
         "Italien",
         "Portugais (BR)",
         "Étoile sur GitHub",
-        "RecompLauncher le maintient à jour",
+        "MAJ dans RecompLauncher",
         "Géré",
     };
     return (unsigned)k < UI_KEY_COUNT ? fr[k] : NULL;
@@ -2408,7 +2408,7 @@ static inline const char *ui_de_text(UiKey k) {
         "Italienisch",
         "Portugiesisch (BR)",
         "Stern auf GitHub",
-        "RecompLauncher hält dies aktuell",
+        "Updates via RecompLauncher",
         "Verwaltet",
     };
     return (unsigned)k < UI_KEY_COUNT ? de[k] : NULL;
@@ -2804,7 +2804,7 @@ static inline const char *ui_it_text(UiKey k) {
         "Italiano",
         "Portoghese (BR)",
         "Stella su GitHub",
-        "RecompLauncher lo mantiene aggiornato",
+        "Aggiorna con RecompLauncher",
         "Gestito",
     };
     return (unsigned)k < UI_KEY_COUNT ? it[k] : NULL;
@@ -3200,7 +3200,7 @@ static inline const char *ui_pt_br_text(UiKey k) {
         "Italiano",
         "Português (BR)",
         "Estrela no GitHub",
-        "O RecompLauncher mantém isto atualizado",
+        "Atualiza no RecompLauncher",
         "Gerenciado",
     };
     return (unsigned)k < UI_KEY_COUNT ? pt_br[k] : NULL;

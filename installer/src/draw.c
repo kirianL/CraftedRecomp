@@ -143,6 +143,19 @@ void draw_circle(float cx, float cy, float radius, SDL_Color c) {
     draw_rrect((SDL_FRect){cx - radius, cy - radius, 2 * radius, 2 * radius}, radius, c);
 }
 
+void draw_circle_line(float cx, float cy, float radius, float width, SDL_Color c) {
+    draw_rrect_line((SDL_FRect){cx - radius, cy - radius, 2 * radius, 2 * radius}, radius, width, c);
+}
+
+void draw_clip(SDL_FRect r) {
+    int x0 = (int)floorf(r.x), y0 = (int)floorf(r.y);
+    int x1 = (int)ceilf(r.x + r.w), y1 = (int)ceilf(r.y + r.h);
+    SDL_Rect clip = {x0, y0, x1 > x0 ? x1 - x0 : 0, y1 > y0 ? y1 - y0 : 0};
+    SDL_SetRenderClipRect(R, &clip);
+}
+
+void draw_clip_reset(void) { SDL_SetRenderClipRect(R, NULL); }
+
 void draw_rect(SDL_FRect r, SDL_Color c) {
     SDL_SetRenderDrawColor(R, c.r, c.g, c.b, c.a);
     SDL_RenderFillRect(R, &r);
